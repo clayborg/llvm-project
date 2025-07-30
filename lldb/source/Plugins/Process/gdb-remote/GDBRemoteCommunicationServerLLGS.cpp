@@ -43,8 +43,8 @@
 #include "lldb/Utility/StreamString.h"
 #include "lldb/Utility/UnimplementedError.h"
 #include "lldb/Utility/UriParser.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/DynamicLibrary.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/ScopedPrinter.h"
 #include "llvm/TargetParser/Triple.h"
@@ -4409,9 +4409,9 @@ GDBRemoteCommunicationServerLLGS::Handle_jAddressSpacesInfo(
         log,
         "GDBRemoteCommunicationServerLLGS::%s failed, no process available",
         __FUNCTION__);
-    return SendErrorResponse(Status::FromErrorString("invalid process"));        
+    return SendErrorResponse(Status::FromErrorString("invalid process"));
   }
-  std::vector<AddressSpaceInfo> address_spaces = 
+  std::vector<AddressSpaceInfo> address_spaces =
       m_current_process->GetAddressSpaces();
   if (address_spaces.empty())
     return SendUnimplementedResponse(packet.GetStringRef().data());
