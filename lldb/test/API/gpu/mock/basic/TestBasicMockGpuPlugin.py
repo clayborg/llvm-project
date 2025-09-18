@@ -269,6 +269,15 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
         self.runCmd("target switch cpu")
         self.assertTrue(self.dbg.GetSelectedTarget() == self.cpu_target)
 
+        self.runCmd("ts")
+        self.assertTrue(self.dbg.GetSelectedTarget() == self.gpu_target)
+
+        self.runCmd("ts mock-gpu")
+        self.assertTrue(self.dbg.GetSelectedTarget() == self.gpu_target)
+
+        self.runCmd("ts")
+        self.assertTrue(self.dbg.GetSelectedTarget() == self.cpu_target)
+
     def test_mock_gpu_target_delete_keeps_cpu_process(self):
         """
         Test that deleting the GPU target leaves the CPU target running and no
