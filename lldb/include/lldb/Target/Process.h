@@ -1773,6 +1773,8 @@ public:
   llvm::SmallVector<std::optional<lldb::addr_t>>
   ReadPointersFromMemory(llvm::ArrayRef<lldb::addr_t> ptr_locs);
 
+  lldb::addr_t ReadPointerFromMemory(AddressSpec addr, Status &error);
+
   bool WritePointerToMemory(lldb::addr_t vm_addr, lldb::addr_t ptr_value,
                             Status &error);
 
@@ -1834,6 +1836,10 @@ public:
                              size_t size, Status &error);
 
   size_t ReadScalarIntegerFromMemory(lldb::addr_t addr, uint32_t byte_size,
+                                     bool is_signed, Scalar &scalar,
+                                     Status &error);
+
+  size_t ReadScalarIntegerFromMemory(AddressSpec addr, uint32_t byte_size,
                                      bool is_signed, Scalar &scalar,
                                      Status &error);
 

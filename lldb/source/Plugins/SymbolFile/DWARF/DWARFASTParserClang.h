@@ -583,6 +583,7 @@ struct ParsedDWARFTypeAttributes {
   uint32_t encoding = 0;
   /// DW_AT_address_class of a pointer or reference type.
   lldb::addr_space_t address_class = LLDB_DEFAULT_ADDRESS_SPACE_ID;
+  lldb::addr_t addr_space = LLDB_DEFAULT_ADDRESS_SPACE;
 
   ///< Indicates ref-qualifier of C++ member function if present.
   ///< Is RQ_None otherwise.

@@ -119,9 +119,14 @@ bool ValueObjectChild::UpdateValue() {
 
       lldb::addr_space_t address_space = parent->GetChildAddressSpace();
       if (parent->GetCompilerType().ShouldTreatScalarValueAsAddress()) {
-        ProcessAddress pointee = parent->GetPointeeProcessAddress().address;
-        m_value.GetScalar() = pointee.GetValue();
-        address_space = pointee.GetAddressSpace();
+        AddrAndType addr_and_type = parent->GetPointerValue();
+        m_value.GetScalar() = addr_and_type.address;
+        if (addr_and_type.addr_space != LLDB_DEFAULT_ADDRESS_SPACE) {
+          const bool thread_and_frame_only_if_stopped = true;
+          ExecutionContext exe_ctx(
+              GetExecutionContextRef().Lock(thread_and_frame_only_if_stopped));
+          m_value.SetAddressSpace(addr_and_type.addr_space, &exe_ctx);
+        }
 
         switch (parent->GetAddressTypeOfChildren()) {
         case eAddressTypeFile: {

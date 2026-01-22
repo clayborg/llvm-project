@@ -577,6 +577,7 @@ public:
   struct AddrAndType {
     lldb::addr_t address = LLDB_INVALID_ADDRESS;
     AddressType type = eAddressTypeInvalid;
+    lldb::addr_space_t addr_space = LLDB_DEFAULT_ADDRESS_SPACE;
   };
 
   /// TODO: Remove this once callers have moved to GetProcessAddressOf(),
@@ -584,13 +585,7 @@ public:
   /// AMDGPU private memory.
   virtual AddrAndType GetAddressOf(bool scalar_is_load_address = true);
 
-  /// Remove ptrauth bits from address if the type has a ptrauth qualifier.
-  std::optional<lldb::addr_t> GetStrippedPointerValue(lldb::addr_t address);
-
-  /// TODO: Remove this once callers have moved to GetPointeeProcessAddress(),
-  /// which keeps the address space of a pointee in another one, such as AMDGPU
-  /// generic, local or private memory.
-  AddrAndType GetPointerValue();
+  virtual AddrAndType GetPointerValue();
 
   /// The pointer value as stored: an address in its pointee's address space,
   /// which GetPointerValue() maps to a process load address.
