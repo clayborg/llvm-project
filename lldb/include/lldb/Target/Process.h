@@ -1635,6 +1635,9 @@ public:
   ReadMemoryRanges(llvm::ArrayRef<Range<lldb::addr_t, size_t>> ranges,
                    llvm::MutableArrayRef<uint8_t> buffer);
 
+  size_t ReadMemory(const AddressSpec &addr_spec, void *buf, size_t size,
+                    Status &error);
+
   /// Read of memory from a process.
   ///
   /// This function has the same semantics of ReadMemory except that it
