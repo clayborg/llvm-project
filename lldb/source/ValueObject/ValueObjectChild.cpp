@@ -160,7 +160,9 @@ bool ValueObjectChild::UpdateValue() {
             m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS), address_space);
         if (!parent_address.IsValid()) {
           m_error = Status::FromErrorString("parent address is invalid.");
-        } else if (parent_address.IsNil()) {
+        } else if (addr == 0 &&
+                   (!address_space ||
+                    *address_space == LLDB_DEFAULT_ADDRESS_SPACE)) {
           m_error = Status::FromErrorString("parent is NULL");
         } else {
           // If a bitfield doesn't fit into the child_byte_size'd window at
