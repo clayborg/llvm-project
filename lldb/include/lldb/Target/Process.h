@@ -46,8 +46,8 @@
 #include "lldb/Target/ThreadList.h"
 #include "lldb/Target/ThreadPlanStack.h"
 #include "lldb/Target/Trace.h"
-#include "lldb/Utility/AddressableBits.h"
 #include "lldb/Utility/AddressSpace.h"
+#include "lldb/Utility/AddressableBits.h"
 #include "lldb/Utility/ArchSpec.h"
 #include "lldb/Utility/Broadcaster.h"
 #include "lldb/Utility/Event.h"
@@ -2032,6 +2032,12 @@ public:
   virtual Status
   GetMemoryRegions(lldb_private::MemoryRegionInfos &region_list);
 
+  llvm::Expected<AddressSpaceInfo>
+  GetAddressSpaceInfo(llvm::StringRef address_space_name);
+
+  llvm::Expected<AddressSpaceInfo>
+  GetAddressSpaceInfo(lldb::addr_space_t address_space_id);
+
   /// Get the number of watchpoints supported by this target.
   ///
   /// We may be able to determine the number of watchpoints available
@@ -2882,14 +2888,6 @@ void PruneThreadPlans();
   const std::vector<AddressSpaceInfo> &GetAddressSpaces() { 
     return m_address_spaces; 
   }
-
-  /// Get the address space info from a address space name.
-  llvm::Expected<AddressSpaceInfo> 
-  GetAddressSpaceInfo(llvm::StringRef address_space_name);
-
-  /// Get the address space info from a address space integer identifier.
-  llvm::Expected<AddressSpaceInfo> 
-  GetAddressSpaceInfo(uint64_t address_space_id);
 
 protected:
   friend class Trace;

@@ -118,10 +118,12 @@ public:
   virtual Status GetMemoryRegionInfo(lldb::addr_t load_addr,
                                      MemoryRegionInfo &range_info);
 
+  /// Served over the "jAddressSpacesInfo" packet.
+  virtual std::vector<AddressSpaceInfo> GetAddressSpaces() { return {}; }
+
+  /// Plugins without address spaces should error on a non-default one.
   virtual Status ReadMemory(const ProcessAddress &addr, void *buf, size_t size,
                             size_t &bytes_read) = 0;
-
-  virtual std::vector<AddressSpaceInfo> GetAddressSpaces() { return {}; }
 
   virtual Status ReadMemoryWithSpace(lldb::addr_t addr, uint64_t addr_space,
                                      NativeThreadProtocol *thread,

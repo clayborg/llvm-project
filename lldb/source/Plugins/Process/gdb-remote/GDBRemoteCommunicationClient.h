@@ -217,6 +217,12 @@ public:
 
   std::vector<lldb::addr_t> GetProcessStandaloneBinaries();
 
+  /// Empty if the server does not support "jAddressSpacesInfo".
+  std::vector<AddressSpaceInfo> GetAddressSpaces();
+
+  /// Whether the server advertised address-space support ("address-spaces+").
+  bool GetAddressSpacesSupported() const { return m_supports_address_spaces; }
+
   void GetRemoteQSupported();
 
   bool GetVContSupported(char flavor);
@@ -484,8 +490,6 @@ public:
 
   Status WriteMemoryTags(lldb::addr_t addr, size_t len, int32_t type,
                          const std::vector<uint8_t> &tags);
-
-  std::vector<AddressSpaceInfo> GetAddressSpaces();
 
   size_t ReadMemory(ProcessGDBRemote *process, const AddressSpec &addr_spec, 
                     const AddressSpaceInfo &info, void *buf, size_t size,

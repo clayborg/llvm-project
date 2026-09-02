@@ -2019,11 +2019,23 @@ void Process::VerifyMemoryRead(addr_t addr, const void *cache_buf,
 
 size_t Process::ReadMemory(const ProcessAddress &process_addr, void *buf,
                            size_t size, Status &error) {
+  error.Clear();
+
+  // Non-default address spaces bypass the flat memory cache.
+  if (!process_addr.IsInDefaultAddressSpace()) {
+    llvm::Expected<AddressSpaceInfo> info =
+        GetAddressSpaceInfo(process_addr.GetAddressSpace());
+    if (!info) {
+      error = Status::FromError(info.takeError());
+      return 0;
+    }
+    return DoReadMemory(process_addr, buf, size, error);
+  }
+
   lldb::addr_t addr = process_addr.GetValue();
   if (ABISP abi_sp = GetABI())
     addr = abi_sp->FixAnyAddress(addr);
 
-  error.Clear();
   if (GetDisableMemoryCache())
     return ReadMemoryFromInferior(addr, buf, size, error);
 
@@ -7205,42 +7217,44 @@ llvm::Expected<lldb::addr_t> AddressSpec::ResolveAddressInDefaultAddressSpace(
   return m_value;
 }
 
-llvm::Expected<AddressSpaceInfo> 
+llvm::Expected<AddressSpaceInfo>
 Process::GetAddressSpaceInfo(llvm::StringRef address_space_name) {
   if (m_address_spaces.empty())
     return llvm::createStringError("process doesn't support address spaces");
 
-  for (const auto &address_space_info: m_address_spaces) {
-    if (address_space_info.name == address_space_name.str())
-      return address_space_info;
+  for (const AddressSpaceInfo &info : m_address_spaces) {
+    if (address_space_name == info.name)
+      return info;
   }
 
-  std::string error_str("invalid address space \"");
-  error_str.append(address_space_name.str());
-  error_str.append("\", address space must be one of:");
-  bool first = true;
-  for (const auto &addr_space_info: m_address_spaces) {
-    if (!first)
-      error_str.append(",");
-    error_str.append(" \"");
-    error_str.append(addr_space_info.name);
-    error_str.append("\"");
-    first = false;
-  }
-  return llvm::createStringError(error_str.c_str());
+  std::string names = llvm::join(
+      llvm::map_range(m_address_spaces,
+                      [](const AddressSpaceInfo &info) { return info.name; }),
+      ", ");
+  return llvm::createStringError(
+      "invalid address space \"%s\", expected one of: %s",
+      address_space_name.str().c_str(), names.c_str());
 }
 
-
-llvm::Expected<AddressSpaceInfo> 
-Process::GetAddressSpaceInfo(uint64_t address_space_id) {
+llvm::Expected<AddressSpaceInfo>
+Process::GetAddressSpaceInfo(lldb::addr_space_t address_space_id) {
   if (m_address_spaces.empty())
     return llvm::createStringError("process doesn't support address spaces");
 
-  for (const auto &address_space_info: m_address_spaces) {
-    if (address_space_info.value == address_space_id)
-      return address_space_info;
+  for (const AddressSpaceInfo &info : m_address_spaces) {
+    if (info.space_id == address_space_id)
+      return info;
   }
-  return llvm::createStringError("invalid address space id");
+
+  std::string ids =
+      llvm::join(llvm::map_range(m_address_spaces,
+                                 [](const AddressSpaceInfo &info) {
+                                   return std::to_string(info.space_id);
+                                 }),
+                 ", ");
+  return llvm::createStringError("invalid address space id %" PRIu64
+                                 ", expected one of: %s",
+                                 address_space_id, ids.c_str());
 }
 
 lldb::ThreadGroupSP Process::GetSIMDThreadGroup(lldb::tid_t simd_id) {
