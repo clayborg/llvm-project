@@ -268,8 +268,7 @@ Status ProcessAMDGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
     return native_process->ReadMemory(process_addr, buf, size, bytes_read);
   }
 
-  // A thread-specific address space is read as the thread's wave and lane see
-  // it.
+  const lldb::addr_space_t addr_space = process_addr.GetAddressSpace();
   NativeThreadProtocol *thread = nullptr;
   if (std::optional<lldb::tid_t> tid = process_addr.GetThreadID()) {
     thread = GetThreadByID(*tid);
@@ -282,8 +281,7 @@ Status ProcessAMDGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
   amd_dbgapi_address_space_id_t address_space_id;
   if (llvm::Error err = RunAmdDbgApiCommand([&] {
         return amd_dbgapi_dwarf_address_space_to_address_space(
-            m_architecture_id, process_addr.GetAddressSpace(),
-            &address_space_id);
+            m_architecture_id, addr_space, &address_space_id);
       }))
     return Status::FromError(std::move(err));
 

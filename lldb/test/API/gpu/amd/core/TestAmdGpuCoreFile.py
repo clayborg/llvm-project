@@ -245,11 +245,9 @@ class TestAmdGpuCoreFile(TestBase):
         error = lldb.SBError()
         process_addr = lldb.SBProcessAddress(read_addr)
         data = gpu_process.ReadMemory(process_addr, 16, error)
-        print(
-            f"=== DEBUG: ReadMemory result: error.Success()={error.Success()}, "
-            f"error='{error.GetCString()}', data={data}, "
-            f"data_type={type(data)}, len={len(data) if data else 'N/A'} ==="
-        )
+        print(f"=== DEBUG: ReadMemory result: error.Success()={error.Success()}, "
+              f"error='{error.GetCString()}', data={data}, "
+              f"data_type={type(data)}, len={len(data) if data else 'N/A'} ===")
 
         self.assertTrue(
             error.Success(),

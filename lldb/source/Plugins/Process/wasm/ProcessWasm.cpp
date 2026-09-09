@@ -85,21 +85,8 @@ std::shared_ptr<ThreadGDBRemote> ProcessWasm::CreateThread(lldb::tid_t tid) {
   return std::make_shared<ThreadWasm>(*this, tid);
 }
 
-bool ProcessWasm::ShouldUseMemoryCache(const ProcessAddress &process_addr) {
-  wasm_addr_t wasm_addr(process_addr.GetValue());
-
-  switch (wasm_addr.GetType()) {
-  case WasmAddressType::Memory:
-  case WasmAddressType::Object:
-    return ProcessGDBRemote::ShouldUseMemoryCache(process_addr);
-  case WasmAddressType::Invalid:
-    return false;
-  }
-  llvm_unreachable("Fully covered switch above!");
-}
-
-size_t ProcessWasm::DoReadMemory(const ProcessAddress &process_addr, void *buf,
-                                 size_t size, Status &error) {
+size_t ProcessWasm::ReadMemory(const ProcessAddress &process_addr, void *buf,
+                               size_t size, Status &error) {
   lldb::addr_t vm_addr = process_addr.GetValue();
   wasm_addr_t wasm_addr(vm_addr);
 

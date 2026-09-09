@@ -68,7 +68,8 @@ public:
 
   bool WarnBeforeDetach() const override;
 
-  bool ShouldUseMemoryCache(const ProcessAddress &process_addr) override;
+  size_t ReadMemory(const ProcessAddress &addr, void *buf, size_t size,
+                    Status &error) override;
 
   size_t DoReadMemory(const ProcessAddress &addr, void *buf, size_t size,
                       Status &error) override;

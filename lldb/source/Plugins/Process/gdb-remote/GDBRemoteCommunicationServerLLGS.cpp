@@ -4491,10 +4491,12 @@ GDBRemoteCommunicationServerLLGS::Handle_qMemRead(
   size_t bytes_read = 0;
   std::string buf(*length, '\0');
 
-  Status error = m_current_process->ReadMemoryWithSpace(*addr, 
-                                                        space.value_or(0), 
-                                                        thread, buf.data(), 
-                                                        *length, bytes_read);
+  std::optional<lldb::tid_t> tid;
+  if (thread)
+    tid = thread->GetID();
+  Status error = m_current_process->ReadMemory(
+      ProcessAddress(*addr, space.value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID), tid),
+      buf.data(), *length, bytes_read);
   if (error.Fail())
     return SendErrorResponse(error);
 

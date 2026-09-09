@@ -63,7 +63,9 @@ class TestMockGPUMemorySpace(GpuTestCaseBase):
         """Test reading from Thread memory space works when thread context is provided."""
         error = lldb.SBError()
         space_id = self.gpu_process.GetAddressSpaceID("Thread", error)
-        process_addr = lldb.SBProcessAddress(0x1000, space_id, self.mock_gpu_thread)
+        process_addr = lldb.SBProcessAddress(
+            0x1000, space_id, self.mock_gpu_thread
+        )
         bytes_data = self.gpu_process.ReadMemory(process_addr, 16, error)
         self.assertTrue(
             error.Success(),

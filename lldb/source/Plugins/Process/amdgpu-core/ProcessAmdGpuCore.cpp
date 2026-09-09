@@ -760,8 +760,6 @@ size_t ProcessAmdGpuCore::DoReadMemory(const ProcessAddress &process_addr,
     return 0;
   }
 
-  // A thread-specific address space is read as the given thread sees it, or
-  // the selected thread if none is given.
   ThreadSP cur_thread_sp;
   if (std::optional<lldb::tid_t> tid = process_addr.GetThreadID()) {
     cur_thread_sp = GetThreadList().FindThreadByID(*tid);
@@ -775,7 +773,7 @@ size_t ProcessAmdGpuCore::DoReadMemory(const ProcessAddress &process_addr,
       return 0;
     }
   } else {
-    cur_thread_sp = Process::m_thread_list_real.GetSelectedThread();
+    cur_thread_sp = GetThreadList().GetSelectedThread();
   }
   if (!cur_thread_sp) {
     LLDB_LOGF(log,

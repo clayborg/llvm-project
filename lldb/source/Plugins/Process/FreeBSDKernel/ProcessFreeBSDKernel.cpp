@@ -36,9 +36,8 @@ public:
 
   ~ProcessFreeBSDKernelFVC();
 
-  size_t DoReadMemory(const lldb_private::ProcessAddress &process_addr,
-                      void *buf, size_t size,
-                      lldb_private::Status &error) override;
+  size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
+                      size_t size, lldb_private::Status &error) override;
 
 private:
   fvc_t *m_fvc;
@@ -55,9 +54,8 @@ public:
 
   ~ProcessFreeBSDKernelKVM();
 
-  size_t DoReadMemory(const lldb_private::ProcessAddress &process_addr,
-                      void *buf, size_t size,
-                      lldb_private::Status &error) override;
+  size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
+                      size_t size, lldb_private::Status &error) override;
 
 private:
   kvm_t *m_kvm;

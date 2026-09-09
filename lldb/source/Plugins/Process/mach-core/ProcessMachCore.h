@@ -62,8 +62,8 @@ public:
   bool WarnBeforeDetach() const override;
 
   // Process Memory
-  bool ShouldUseMemoryCache(
-      const lldb_private::ProcessAddress &process_addr) override;
+  size_t ReadMemory(const lldb_private::ProcessAddress &addr, void *buf,
+                    size_t size, lldb_private::Status &error) override;
 
   size_t DoReadMemory(const lldb_private::ProcessAddress &addr, void *buf,
                       size_t size, lldb_private::Status &error) override;

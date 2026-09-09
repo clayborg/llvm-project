@@ -165,16 +165,6 @@ Status ProcessMockGPU::Kill() { return Status(); }
 #define ADDR_SPACE_1 1
 #define ADDR_SPACE_2 2
 
-std::vector<AddressSpaceInfo> ProcessMockGPU::GetAddressSpaces() {
-  std::vector<AddressSpaceInfo> result;
-  // Pointers point into "Global", as generic pointers do on a real GPU.
-  result.push_back({"Global", ADDR_SPACE_1, false,
-                    /*flat_aperture=*/std::nullopt,
-                    /*is_pointee_default=*/true});
-  result.push_back({"Thread", ADDR_SPACE_2, true});
-  return result;
-}
-
 Status ProcessMockGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
                                   size_t size, size_t &bytes_read) {
   if (process_addr.IsInDefaultAddressSpace())
@@ -206,9 +196,16 @@ Status ProcessMockGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
     return Status();
 
   default:
-    return Status::FromErrorStringWithFormat("invalid address space %" PRIu64, 
+    return Status::FromErrorStringWithFormat("invalid address space %" PRIu64,
                                              addr_space);
   }
+}
+
+std::vector<AddressSpaceInfo> ProcessMockGPU::GetAddressSpaces() {
+  std::vector<AddressSpaceInfo> result;
+  result.push_back({"Global", ADDR_SPACE_1, false});
+  result.push_back({"Thread", ADDR_SPACE_2, true});
+  return result;
 }
 
 Status ProcessMockGPU::WriteMemory(lldb::addr_t addr, const void *buf,
