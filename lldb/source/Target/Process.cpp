@@ -398,6 +398,7 @@ bool ProcessProperties::TrackMemoryCacheChanges() const {
       idx, g_process_properties[idx].default_uint_value != 0);
 }
 
+
 ProcessSP Process::FindPlugin(lldb::TargetSP target_sp,
                               llvm::StringRef plugin_name,
                               ListenerSP listener_sp,
@@ -411,8 +412,8 @@ ProcessSP Process::FindPlugin(lldb::TargetSP target_sp,
     create_callback =
         PluginManager::GetProcessCreateCallbackForPluginName(plugin_name);
     if (create_callback) {
-      process_sp =
-          create_callback(target_sp, listener_sp, crash_file_path, can_connect);
+      process_sp = create_callback(target_sp, listener_sp, crash_file_path,
+                                   can_connect);
       if (process_sp) {
         if (process_sp->CanDebug(target_sp, true)) {
           process_sp->m_process_unique_id = ++g_process_unique_id;
@@ -425,8 +426,8 @@ ProcessSP Process::FindPlugin(lldb::TargetSP target_sp,
          (create_callback =
               PluginManager::GetProcessCreateCallbackAtIndex(idx)) != nullptr;
          ++idx) {
-      process_sp =
-          create_callback(target_sp, listener_sp, crash_file_path, can_connect);
+      process_sp = create_callback(target_sp, listener_sp, crash_file_path,
+                                   can_connect);
       if (process_sp) {
         if (process_sp->CanDebug(target_sp, false)) {
           process_sp->m_process_unique_id = ++g_process_unique_id;
@@ -549,7 +550,8 @@ Process::~Process() {
 ProcessProperties &Process::GetGlobalProperties() {
   // NOTE: intentional leak so we don't crash if global destructor chain gets
   // called as other threads still use the result of this function
-  static ProcessProperties *g_settings_ptr = new ProcessProperties(nullptr);
+  static ProcessProperties *g_settings_ptr =
+      new ProcessProperties(nullptr);
   return *g_settings_ptr;
 }
 
@@ -652,7 +654,7 @@ StateType Process::GetNextEvent(EventSP &event_sp) {
   StateType state = eStateInvalid;
 
   if (GetPrimaryListener()->GetEventForBroadcaster(this, event_sp,
-                                                   std::chrono::seconds(0)) &&
+                                            std::chrono::seconds(0)) &&
       event_sp)
     state = Process::ProcessEventData::GetStateFromEvent(event_sp.get());
 
@@ -750,7 +752,8 @@ StateType Process::WaitForProcessToStop(
 
 bool Process::HandleProcessStateChangedEvent(
     const EventSP &event_sp, Stream *stream,
-    SelectMostRelevant select_most_relevant, bool &pop_process_io_handler) {
+    SelectMostRelevant select_most_relevant,
+    bool &pop_process_io_handler) {
   const bool handle_pop = pop_process_io_handler;
 
   pop_process_io_handler = false;
@@ -1121,7 +1124,7 @@ bool Process::SetProcessExitStatus(
     lldb::pid_t pid, bool exited,
     int signo,      // Zero for no signal
     int exit_status // Exit value of process if signal is zero
-) {
+    ) {
   Log *log = GetLog(LLDBLog::Process);
   LLDB_LOGF(log,
             "Process::SetProcessExitStatus (pid=%" PRIu64
@@ -1322,7 +1325,7 @@ void Process::SetPublicState(StateType new_state, bool restarted) {
 
   Log *log(GetLog(LLDBLog::State | LLDBLog::Process));
   LLDB_LOGF(log, "(plugin = %s, state = %s, restarted = %i)",
-            GetPluginName().data(), StateAsCString(new_state), restarted);
+           GetPluginName().data(), StateAsCString(new_state), restarted);
   const StateType old_state = m_public_state.GetValue();
   m_public_state.SetValue(new_state);
 
@@ -1332,15 +1335,15 @@ void Process::SetPublicState(StateType new_state, bool restarted) {
   if (!StateChangedIsExternallyHijacked()) {
     if (new_state == eStateDetached) {
       LLDB_LOGF(log,
-                "(plugin = %s, state = %s) -- unlocking run lock for detach",
-                GetPluginName().data(), StateAsCString(new_state));
+               "(plugin = %s, state = %s) -- unlocking run lock for detach",
+               GetPluginName().data(), StateAsCString(new_state));
       m_public_run_lock.SetStopped();
     } else {
       const bool old_state_is_stopped = StateIsStoppedState(old_state, false);
       if ((old_state_is_stopped != new_state_is_stopped)) {
         if (new_state_is_stopped && !restarted) {
           LLDB_LOGF(log, "(plugin = %s, state = %s) -- unlocking run lock",
-                    GetPluginName().data(), StateAsCString(new_state));
+                   GetPluginName().data(), StateAsCString(new_state));
           m_public_run_lock.SetStopped();
         }
       }
@@ -1434,7 +1437,7 @@ void Process::SetPrivateState(StateType new_state) {
   bool state_changed = false;
 
   LLDB_LOGF(log, "(plugin = %s, state = %s)", GetPluginName().data(),
-            StateAsCString(new_state));
+           StateAsCString(new_state));
 
   std::lock_guard<std::recursive_mutex> thread_guard(m_thread_list.GetMutex());
   std::lock_guard<std::recursive_mutex> guard(m_private_state.GetMutex());
@@ -1476,14 +1479,14 @@ void Process::SetPrivateState(StateType new_state) {
         m_mod_id.SetStopEventForLastNaturalStopID(event_sp);
       m_memory_cache.Clear();
       LLDB_LOGF(log, "(plugin = %s, state = %s, stop_id = %u",
-                GetPluginName().data(), StateAsCString(new_state),
-                m_mod_id.GetStopID());
+               GetPluginName().data(), StateAsCString(new_state),
+               m_mod_id.GetStopID());
     }
 
     m_private_state_broadcaster.BroadcastEvent(event_sp);
   } else {
     LLDB_LOGF(log, "(plugin = %s, state = %s) state didn't change. Ignoring...",
-              GetPluginName().data(), StateAsCString(new_state));
+             GetPluginName().data(), StateAsCString(new_state));
   }
 }
 
@@ -1499,8 +1502,7 @@ addr_t Process::GetImageInfoAddress() { return LLDB_INVALID_ADDRESS; }
 
 const lldb::ABISP &Process::GetABI() {
   if (!m_abi_sp)
-    m_abi_sp =
-        ABI::FindPlugin(shared_from_this(), GetTarget().GetArchitecture());
+    m_abi_sp = ABI::FindPlugin(shared_from_this(), GetTarget().GetArchitecture());
   return m_abi_sp;
 }
 
@@ -1547,8 +1549,7 @@ LanguageRuntime *Process::GetLanguageRuntime(lldb::LanguageType language) {
     // for example, CPPLanguageRuntime will support eLanguageTypeC_plus_plus,
     // eLanguageTypeC_plus_plus_03, etc. Because of this, we should get the
     // primary language type and make sure that our runtime supports it.
-    assert(runtime->GetLanguageType() ==
-           Language::GetPrimaryLanguage(language));
+    assert(runtime->GetLanguageType() == Language::GetPrimaryLanguage(language));
 
   return runtime;
 }
@@ -1950,6 +1951,25 @@ Status Process::DisableSoftwareBreakpoint(BreakpointSite *bp_site) {
 }
 
 
+size_t Process::ReadMemory(const AddressSpec &addr_spec, void *buf, 
+                           size_t size, Status &error) {
+  error.Clear();
+  if (addr_spec.IsInDefaultAddressSpace()) {
+    llvm::Expected<lldb::addr_t> load_addr = 
+        addr_spec.ResolveAddressInDefaultAddressSpace(*this);
+    if (load_addr) {
+      // We were able to resolve the address to an address in the default
+      // address space. Just call our standard read memory method which goes
+      // through memory caching and ABI address fixing.
+      return ReadMemory(*load_addr, buf, size, error);
+    }
+    error = Status::FromError(load_addr.takeError());
+    return 0;
+  }
+  // We have an address that can't be resolved in the default address space, so
+  // we need to call the overload that knows how to read from an address space.
+  llvm::Expected<AddressSpaceInfo> info = addr_spec.GetAddressSpaceInfo(*this);
+
 #ifndef NDEBUG
 void Process::VerifyMemoryRead(addr_t addr, const void *cache_buf,
                                size_t cache_bytes_read, size_t size,
@@ -1974,19 +1994,24 @@ void Process::VerifyMemoryRead(addr_t addr, const void *cache_buf,
   if (!mismatch)
     return;
 
-  // Log before the assert, which cannot carry the two results.
-  LLDB_LOG(GetLog(LLDBLog::Process),
-           "memory cache verification failed on {0}: read of {1} bytes at "
-           "{2:x} returned {3} bytes ({4}) from the cache and {5} bytes ({6}) "
-           "from the process",
-           mismatch, size, addr, cache_bytes_read, cache_error,
-           verify_bytes_read, verify_error);
-  assert(false && "memory cache returned something the process did not");
+size_t Process::DoReadMemory(const AddressSpec &addr_spec, 
+                             const AddressSpaceInfo &info, void *buf, 
+                             size_t size, Status &error) {
+  error = 
+      Status::FromErrorString("AddressSpec memory reading is not supported");
+  return 0;
 }
 #endif
 
-size_t Process::ReadMemory(const ProcessAddress &process_addr, void *buf,
-                           size_t size, Status &error) {
+
+// Uncomment to verify memory caching works after making changes to caching
+// code
+//#define VERIFY_MEMORY_READS
+
+size_t Process::ReadMemory(addr_t addr, void *buf, size_t size, Status &error) {
+  if (ABISP abi_sp = GetABI())
+    addr = abi_sp->FixAnyAddress(addr);
+
   error.Clear();
 
   // Non-default address spaces bypass the flat memory cache.
@@ -2833,18 +2858,18 @@ Status Process::DisableWatchpoint(WatchpointSP wp_sp, bool notify) {
   return error;
 }
 
-Status Process::WaitForNextResume(const uint32_t curr_resume_id,
-                                  std::optional<uint32_t> opt_timeout_seconds) {
+Status Process::WaitForNextResume(const uint32_t curr_resume_id, 
+                                std::optional<uint32_t> opt_timeout_seconds) {
   ListenerSP listener_sp;
   {
-    // Don't let the private state change on us while we do some checking by
+    // Don't let the private state change on us while we do some checking by 
     // locking the private state mutex. The resume ID can't be bumped while we
     // hold this lock. We also need to start listening for state changed events
     // prior to letting go of this mutex to ensure there is no race condition.
     std::lock_guard<std::recursive_mutex> guard(m_private_state.GetMutex());
     if (GetResumeID() != curr_resume_id)
       return Status(); ///< Process already resumed.
-
+  
     listener_sp = Listener::MakeListener("Process::WaitForNextResume");
     listener_sp->StartListeningForEvents(this, eBroadcastBitStateChanged);
   }
@@ -2857,7 +2882,7 @@ Status Process::WaitForNextResume(const uint32_t curr_resume_id,
 
   if (!event_sp)
     return Status::FromErrorString("timeout waiting for process to resume");
-
+  
   // Don't let the private state change on us while we do some checking.
   std::lock_guard<std::recursive_mutex> guard(m_private_state.GetMutex());
   if (GetResumeID() != curr_resume_id)
@@ -3224,7 +3249,9 @@ ListenerSP ProcessAttachInfo::GetListenerForProcess(Debugger &debugger) {
     return debugger.GetListener();
 }
 
-Status Process::WillLaunch(Module *module) { return DoWillLaunch(module); }
+Status Process::WillLaunch(Module *module) {
+  return DoWillLaunch(module);
+}
 
 Status Process::WillAttachToProcessWithID(lldb::pid_t pid) {
   return DoWillAttachToProcessWithID(pid);
@@ -4188,8 +4215,8 @@ void Process::ControlPrivateStateThread(uint32_t signal) {
       while (!receipt_received) {
         // Check for a receipt for n seconds and then check if the private
         // state thread is still around.
-        receipt_received = event_receipt_sp->WaitForEventReceived(
-            GetUtilityExpressionTimeout());
+        receipt_received =
+          event_receipt_sp->WaitForEventReceived(GetUtilityExpressionTimeout());
         if (!receipt_received) {
           // Check if the private state thread is still around. If it isn't
           // then we are done waiting
@@ -5264,8 +5291,7 @@ HandleStoppedEvent(lldb::tid_t thread_id, const ThreadPlanSP &thread_plan_sp,
   StopInfoSP stop_info_sp = thread_sp->GetStopInfo();
   if (stop_info_sp && stop_info_sp->GetStopReason() == eStopReasonBreakpoint &&
       stop_info_sp->ShouldNotify(event_sp.get())) {
-    LLDB_LOG(log, "stopped for breakpoint: {0}.",
-             stop_info_sp->GetDescription());
+    LLDB_LOG(log, "stopped for breakpoint: {0}.", stop_info_sp->GetDescription());
     if (!options.DoesIgnoreBreakpoints()) {
       // Restore the plan state and then force Private to false.  We are going
       // to stop because of this plan so we need it to become a public plan or
@@ -5523,8 +5549,8 @@ Process::RunThreadPlan(ExecutionContext &exe_ctx,
     // coalescing to cause us to lose OUR running event...
     ForceNextEventDelivery();
 
-    // This while loop must exit out the bottom, there's cleanup that we need to
-    // do when we are done. So don't call return anywhere within it.
+// This while loop must exit out the bottom, there's cleanup that we need to do
+// when we are done. So don't call return anywhere within it.
 
 #ifdef LLDB_RUN_THREAD_HALT_WITH_EVENT
     // It's pretty much impossible to write test cases for things like: One
@@ -5748,14 +5774,12 @@ Process::RunThreadPlan(ExecutionContext &exe_ctx,
               LLDB_LOG(log,
                        "Running function with one thread timeout timed out.");
             } else
-              LLDB_LOG(log,
-                       "Restarting function with all threads enabled and "
-                       "timeout: {0} timed out, abandoning execution.",
+              LLDB_LOG(log, "Restarting function with all threads enabled and "
+                            "timeout: {0} timed out, abandoning execution.",
                        timeout);
           } else
-            LLDB_LOG(log,
-                     "Running function with timeout: {0} timed out, "
-                     "abandoning execution.",
+            LLDB_LOG(log, "Running function with timeout: {0} timed out, "
+                          "abandoning execution.",
                      timeout);
         }
 
@@ -6186,13 +6210,14 @@ bool Process::RunPreResumeActions() {
 
 void Process::ClearPreResumeActions() { m_pre_resume_actions.clear(); }
 
-void Process::ClearPreResumeAction(PreResumeActionCallback callback,
-                                   void *baton) {
-  PreResumeCallbackAndBaton element(callback, baton);
-  auto found_iter = llvm::find(m_pre_resume_actions, element);
-  if (found_iter != m_pre_resume_actions.end()) {
-    m_pre_resume_actions.erase(found_iter);
-  }
+void Process::ClearPreResumeAction(PreResumeActionCallback callback, void *baton)
+{
+    PreResumeCallbackAndBaton element(callback, baton);
+    auto found_iter = llvm::find(m_pre_resume_actions, element);
+    if (found_iter != m_pre_resume_actions.end())
+    {
+        m_pre_resume_actions.erase(found_iter);
+    }
 }
 
 ProcessRunLock &Process::GetRunLock() {
@@ -6201,7 +6226,8 @@ ProcessRunLock &Process::GetRunLock() {
   return m_public_run_lock;
 }
 
-bool Process::CurrentThreadIsPrivateStateThread() {
+bool Process::CurrentThreadIsPrivateStateThread()
+{
   return m_private_state_thread.EqualsThread(Host::GetCurrentThread());
 }
 
@@ -7149,33 +7175,121 @@ void Process::SetAddressableBitMasks(AddressableBits bit_masks) {
   }
 }
 
+// Check if a weak_ptr was never initialized.
+// This is useful to distinguish between a weak_ptr that was never initialized
+// and a weak_ptr that was initialized and then expired.
+// https://stackoverflow.com/questions/45507041/how-to-check-if-weak-ptr-is-empty-non-assigned
+template <typename T>
+static bool weak_ptr_is_uninitialized(std::weak_ptr<T> const &weak) {
+  using wt = std::weak_ptr<T>;
+  return !weak.owner_before(wt{}) && !wt{}.owner_before(weak);
+}
+
+llvm::Expected<lldb::ModuleSP> AddressSpec::GetModule() const {
+  if (m_module_wp.expired() && !weak_ptr_is_uninitialized(m_module_wp))
+    return llvm::createStringError("module has expired");
+  return m_module_wp.lock();
+}
+
+llvm::Expected<lldb::ThreadSP> AddressSpec::GetThread() const {
+  if (m_thread_wp.expired() && !weak_ptr_is_uninitialized(m_thread_wp))
+    return llvm::createStringError("thread has expired");
+  return m_thread_wp.lock();
+}
+
 llvm::Expected<AddressSpaceInfo>
+AddressSpec::GetAddressSpaceInfo(lldb_private::Process &process) const {
+  if (m_addr_space_id.has_value())
+    return process.GetAddressSpaceInfo(*m_addr_space_id);
+  if (m_addr_space_name.has_value())
+    return process.GetAddressSpaceInfo(GetSpaceName());
+  return llvm::createStringError("AddressSpec has no address space info");
+}
+
+llvm::Expected<lldb::addr_t> AddressSpec::ResolveAddressInDefaultAddressSpace(
+    lldb_private::Process &process) const {
+  if (!IsInDefaultAddressSpace())
+      return llvm::createStringError("address is not in the default address "
+                                    "space");
+  // This object holds a weak pointer to a module. We need to make sure the
+  // module hasn't been destroyed. 
+  auto exp_module = GetModule();
+  if (!exp_module)
+    return exp_module.takeError();
+  ModuleSP module_sp = *exp_module;
+  if (module_sp) {
+    // This object holds a weak pointer to a thread and we need to make sure
+    // thread is still around.
+    auto exp_thread = GetThread();
+    if (!exp_thread)
+      return exp_thread.takeError();
+    ThreadSP thread_sp = *exp_thread;
+    if (thread_sp) {
+      // We have thread local storage address specification. Try to resolve the
+      // TLS address via the dynamic loader.
+      DynamicLoader *dyld = process.GetDynamicLoader();
+      if (dyld) {
+        addr_t load_addr = 
+            dyld->GetThreadLocalData(module_sp, thread_sp, m_value);
+        if (load_addr != LLDB_INVALID_ADDRESS)
+          return load_addr;
+        return llvm::createStringError(
+            "dynamic loader was unable to resolve the thread local address");
+      }
+      return llvm::createStringError(
+            "no dynamic loader, unable to resolve the thread local address");
+    } else {
+      // m_value is a file address within a module.
+      Address so_addr;
+      if (module_sp->ResolveFileAddress(m_value, so_addr)) {
+        addr_t load_addr = so_addr.GetLoadAddress(&process.GetTarget());
+        if (load_addr != LLDB_INVALID_ADDRESS)
+          return load_addr;
+        return llvm::createStringError(
+            "section for module file address is not loaded in the target");
+      }
+      return llvm::createStringError(
+          "unable to resolve file address in module");      
+    }
+  }
+  // We just have a plain load address already
+  return m_value;
+}
+
+llvm::Expected<AddressSpaceInfo> 
 Process::GetAddressSpaceInfo(llvm::StringRef address_space_name) {
   if (m_address_spaces.empty())
     return llvm::createStringError("process doesn't support address spaces");
 
-  for (const AddressSpaceInfo &info : m_address_spaces) {
-    if (address_space_name == info.name)
-      return info;
+  for (const auto &address_space_info: m_address_spaces) {
+    if (address_space_info.name == address_space_name.str())
+      return address_space_info;
   }
 
-  std::string names = llvm::join(
-      llvm::map_range(m_address_spaces,
-                      [](const AddressSpaceInfo &info) { return info.name; }),
-      ", ");
-  return llvm::createStringError(
-      "invalid address space \"%s\", expected one of: %s",
-      address_space_name.str().c_str(), names.c_str());
+  std::string error_str("invalid address space \"");
+  error_str.append(address_space_name.str());
+  error_str.append("\", address space must be one of:");
+  bool first = true;
+  for (const auto &addr_space_info: m_address_spaces) {
+    if (!first)
+      error_str.append(",");
+    error_str.append(" \"");
+    error_str.append(addr_space_info.name);
+    error_str.append("\"");
+    first = false;
+  }
+  return llvm::createStringError(error_str.c_str());
 }
 
-llvm::Expected<AddressSpaceInfo>
-Process::GetAddressSpaceInfo(lldb::addr_space_t address_space_id) {
+
+llvm::Expected<AddressSpaceInfo> 
+Process::GetAddressSpaceInfo(uint64_t address_space_id) {
   if (m_address_spaces.empty())
     return llvm::createStringError("process doesn't support address spaces");
 
-  for (const AddressSpaceInfo &info : m_address_spaces) {
-    if (info.space_id == address_space_id)
-      return info;
+  for (const auto &address_space_info: m_address_spaces) {
+    if (address_space_info.value == address_space_id)
+      return address_space_info;
   }
 
   std::string ids =
