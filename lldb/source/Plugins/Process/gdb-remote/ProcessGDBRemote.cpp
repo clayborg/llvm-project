@@ -2021,10 +2021,10 @@ size_t ProcessGDBRemote::UpdateThreadPCsFromStopReplyThreadsValue(
 bool ProcessGDBRemote::UpdateThreadIDList() {
   std::lock_guard<std::recursive_mutex> guard(m_thread_list_real.GetMutex());
 
-  ThreadInfosSP threads_info_sp = *m_jthreadsinfo.Lock();
+  StructuredData::ObjectSP threads_info_sp = *m_jthreadsinfo.Lock();
   if (threads_info_sp) {
     // If we have the JSON threads info, we can get the thread list from that
-    StructuredData::Array *thread_infos = threads_info_sp->GetArray();
+    StructuredData::Array *thread_infos = threads_info_sp->GetAsArray();
     if (thread_infos && thread_infos->GetSize() > 0) {
       m_thread_ids.clear();
       m_thread_pcs.clear();
@@ -2240,13 +2240,13 @@ bool ProcessGDBRemote::GetThreadStopInfoFromJSON(
 bool ProcessGDBRemote::CalculateThreadStopInfo(ThreadGDBRemote *thread) {
   // See if we got thread stop infos for all threads via the "jThreadsInfo"
   // packet
-  ThreadInfosSP threads_info_sp = *m_jthreadsinfo.Lock();
+  StructuredData::ObjectSP threads_info_sp = *m_jthreadsinfo.Lock();
   if (GetThreadStopInfoFromJSON(thread, threads_info_sp))
     return true;
 
   // See if we got thread stop info for any threads valid stop info reasons
   // threads via the "jstopinfo" packet stop reply packet key/value pair?
-  ThreadInfosSP stop_info_sp = *m_jstopinfo.Lock();
+  StructuredData::ObjectSP stop_info_sp = *m_jstopinfo.Lock();
   if (stop_info_sp) {
     // If we have "jstopinfo" then we have stop descriptions for all threads
     // that have stop reasons, and if there is no entry for a thread, then it
@@ -2919,7 +2919,7 @@ StateType ProcessGDBRemote::SetThreadStopInfo(StringExtractor &stop_packet) {
 
         // This JSON contains thread IDs and thread stop info for all threads.
         // It doesn't contain expedited registers, memory or queue info.
-        *m_jstopinfo.Lock() = IndexThreadInfos(StructuredData::ParseJSON(json));
+        *m_jstopinfo.Lock() = StructuredData::ParseJSON(json);
       } else if (key.compare("hexname") == 0) {
         StringExtractor name_extractor(value);
         // Now convert the HEX bytes into a string value
@@ -3399,7 +3399,7 @@ void ProcessGDBRemote::WillPublicStop() {
   // memory will help stack backtracing be much faster. Expediting registers
   // will make sure we don't have to read the thread registers for GPRs.
   StructuredData::ObjectSP threads_info_sp = m_gdb_comm.GetThreadsInfo();
-  *m_jthreadsinfo.Lock() = IndexThreadInfos(threads_info_sp);
+  *m_jthreadsinfo.Lock() = threads_info_sp;
 
   if (threads_info_sp) {
     // Now set the stop info for each thread and also expedite any registers
