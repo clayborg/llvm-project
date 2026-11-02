@@ -316,6 +316,13 @@ bool CompilerType::HasPointerAuthQualifier() const {
   return false;
 }
 
+std::optional<uint32_t> CompilerType::GetTargetAddressSpace() const {
+  if (IsValid())
+    if (auto type_system_sp = GetTypeSystem())
+      return type_system_sp->GetTargetAddressSpace(m_type);
+  return std::nullopt;
+}
+
 bool CompilerType::IsPointerToScalarType() const {
   if (!IsValid())
     return false;
@@ -688,6 +695,14 @@ CompilerType CompilerType::AddPtrAuthModifier(uint32_t payload) const {
   if (IsValid())
     if (auto type_system_sp = GetTypeSystem())
       return type_system_sp->AddPtrAuthModifier(m_type, payload);
+  return CompilerType();
+}
+
+CompilerType
+CompilerType::AddAddressSpaceModifier(uint32_t address_space) const {
+  if (IsValid())
+    if (auto type_system_sp = GetTypeSystem())
+      return type_system_sp->AddAddressSpaceModifier(m_type, address_space);
   return CompilerType();
 }
 
