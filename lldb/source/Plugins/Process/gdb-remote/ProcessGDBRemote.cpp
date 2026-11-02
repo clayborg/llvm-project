@@ -2188,20 +2188,28 @@ std::optional<size_t> ProcessGDBRemote::FindThreadIDIndex(lldb::tid_t tid) {
   return it->second;
 }
 
-ProcessGDBRemote::ThreadInfos::ThreadInfos(StructuredData::ObjectSP json_sp)
-    : m_json_sp(std::move(json_sp)) {
-  StructuredData::Array *array = m_json_sp->GetAsArray();
-  if (!array)
-    return;
-  const size_t n = array->GetSize();
-  m_thread_dicts.reserve(n);
-  for (size_t i = 0; i < n; ++i) {
-    StructuredData::Dictionary *thread_dict =
-        array->GetItemAtIndex(i)->GetAsDictionary();
-    lldb::tid_t tid = LLDB_INVALID_THREAD_ID;
-    // If a reply lists a thread more than once, use its first entry.
-    if (thread_dict && thread_dict->GetValueForKeyAsInteger("tid", tid))
-      m_thread_dicts.try_emplace(tid, thread_dict);
+bool ProcessGDBRemote::GetThreadStopInfoFromJSON(
+    ThreadGDBRemote *thread, const StructuredData::ObjectSP &thread_infos_sp) {
+  // See if we got thread stop infos for all threads via the "jThreadsInfo"
+  // packet
+  if (thread_infos_sp) {
+    StructuredData::Array *thread_infos = thread_infos_sp->GetAsArray();
+    if (thread_infos) {
+      lldb::tid_t tid;
+      const size_t n = thread_infos->GetSize();
+      for (size_t i = 0; i < n; ++i) {
+        StructuredData::Dictionary *thread_dict =
+            thread_infos->GetItemAtIndex(i)->GetAsDictionary();
+        if (thread_dict) {
+          if (thread_dict->GetValueForKeyAsInteger<lldb::tid_t>(
+                  "tid", tid, LLDB_INVALID_THREAD_ID)) {
+            if (tid == thread->GetID())
+              return (bool)SetThreadStopInfo(thread_dict,
+                                             thread->shared_from_this());
+          }
+        }
+      }
+    }
   }
 }
 
