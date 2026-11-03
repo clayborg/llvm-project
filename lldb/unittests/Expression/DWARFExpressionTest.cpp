@@ -1557,3 +1557,37 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_offset) {
       Eval({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user, DW_OP_LLVM_offset});
   ASSERT_THAT_EXPECTED(value, ExpectLoadAddress(13));
 }
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_offset_uconst) {
+  TestContext test_ctx;
+  constexpr uint64_t reg_value = 0x8877665544332211;
+  ASSERT_TRUE(
+      CreateTestContext(&test_ctx, "i386-pc-linux", RegisterValue(reg_value)));
+  ExecutionContext exe_ctx(test_ctx.process_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  auto Eval = [&](llvm::ArrayRef<uint8_t> expr_data) {
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx,
+                    test_ctx.reg_ctx_sp.get());
+  };
+
+  // Offset a memory location.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_lit8, DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 5}),
+      ExpectLoadAddress(13));
+
+  // Offset into a register: the location starts 2 bytes into r0.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_reg0, DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 2}),
+      ExpectScalar(64, 0x887766554433, false,
+                   Value::ContextType::RegisterInfo));
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_reg0, DW_OP_lit2, DW_OP_LLVM_user, DW_OP_LLVM_offset}),
+      ExpectScalar(64, 0x887766554433, false,
+                   Value::ContextType::RegisterInfo));
+
+  // An offset past the end of the register is an error.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_reg0, DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 8}),
+      llvm::Failed());
+}

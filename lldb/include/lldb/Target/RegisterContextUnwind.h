@@ -195,9 +195,16 @@ private:
   bool ReadGPRValue(const RegisterNumber &reg_num, lldb::addr_t &value);
 
   // Get the Frame Address register for a given frame.
+  /// Read a register saved at \p addr in \p address_space.
+  bool ReadRegisterValueFromAddressSpace(const RegisterInfo *reg_info,
+                                         lldb::addr_t addr,
+                                         uint64_t address_space,
+                                         RegisterValue &value);
+
   bool ReadFrameAddress(lldb::RegisterKind register_kind,
                         const UnwindPlan::Row::FAValue &fa,
-                        lldb::addr_t &address);
+                        lldb::addr_t &address,
+                        std::optional<uint64_t> *address_space = nullptr);
 
   std::shared_ptr<const UnwindPlan> GetFastUnwindPlanForFrame();
 
@@ -232,6 +239,8 @@ private:
   int m_frame_type;               // enum FrameType
 
   lldb::addr_t m_cfa;
+  /// The address space of m_cfa, if the unwind plan specified one.
+  std::optional<uint64_t> m_cfa_address_space;
   lldb::addr_t m_afa;
   lldb_private::Address m_start_pc;
   lldb_private::Address m_current_pc;

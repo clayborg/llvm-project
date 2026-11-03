@@ -9,6 +9,7 @@
 #ifndef LLDB_TARGET_UNWINDLLDB_H
 #define LLDB_TARGET_UNWINDLLDB_H
 
+#include <optional>
 #include <vector>
 
 #include "lldb/Symbol/FuncUnwinders.h"
@@ -75,6 +76,8 @@ protected:
         uint64_t offset;
       } reg_plus_offset;
     } location;
+    /// Address space of target_memory_location, if not the default one.
+    std::optional<uint64_t> address_space;
   };
 
   void DoClear() override {
