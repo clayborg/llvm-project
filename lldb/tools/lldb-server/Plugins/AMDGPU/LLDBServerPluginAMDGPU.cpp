@@ -491,6 +491,24 @@ GPUActions LLDBServerPluginAMDGPU::SetConnectionInfo() {
   return actions;
 }
 
+std::optional<GPUActions> LLDBServerPluginAMDGPU::ConnectAfterAttach() {
+  ProcessAMDGPU *gpu_process = GetGPUProcess();
+  // The library reports changes to the code object list, not the code objects
+  // loaded before the attach, so read the list now.
+  gpu_process->UpdateCodeObjectList();
+  // Don't connect to a GPU process whose waves may still be running. The
+  // attach then debugs only the native process.
+  if (Status error = gpu_process->StopWavesAfterAttach(); error.Fail()) {
+    LLDB_LOGF(GetLog(GDBRLog::Plugin),
+              "%s: failed to stop the waves, not connecting: %s", __FUNCTION__,
+              error.AsCString());
+    return std::nullopt;
+  }
+  GPUActions actions = SetConnectionInfo();
+  actions.load_libraries = gpu_process->HasDyldChangesToReport();
+  return actions;
+}
+
 GPUActions LLDBServerPluginAMDGPU::SetGpuLoaderBreakpointByAddress() {
   Log *log = GetLog(GDBRLog::Plugin);
   LLDB_LOGF(log, "%s Requesting gpu breakpoint at 0x%p", __FUNCTION__,
@@ -524,6 +542,12 @@ std::optional<GPUActions> LLDBServerPluginAMDGPU::NativeProcessIsStopping() {
                 error.AsCString());
       return std::nullopt;
     }
+    // A program that ran before the debugger attached loaded its runtime and
+    // code objects already, so the loader breakpoint that creates the GPU
+    // connection is not hit for them. Like ROCgdb, take the code objects and
+    // stop the waves now.
+    if (m_amd_dbg_api_state == AmdDbgApiState::RuntimeLoaded)
+      return ConnectAfterAttach();
   }
 
   if (ReadyToSetGpuLoaderBreakpointByAddress()) {
