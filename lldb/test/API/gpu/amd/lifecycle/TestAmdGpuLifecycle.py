@@ -67,6 +67,43 @@ class AmdGpuLifecycleTestCase(AmdGpuTestCaseBase):
         self.assertState(gpu_process.GetState(), lldb.eStateDetached)
         self.assertState(cpu_process.GetState(), lldb.eStateExited)
 
+    def test_attach_stops_waves_and_detach_resumes_them(self):
+        """Test that attaching to a program whose kernel is running creates
+        the GPU target with the waves stopped. Then release the kernel and
+        detach, which detaches from the GPU first, after which the program
+        finishes on its own."""
+        self.build()
+        exe = self.getBuildArtifact("a.out")
+        ready_file = self.getBuildArtifact("ready.txt")
+        result_file = self.getBuildArtifact("result.txt")
+        popen = self.spawnSubprocess(exe, ["spin", ready_file, result_file])
+        # Starting the GPU runtime can take a while on a busy machine.
+        lldbutil.wait_for_file_on_target(self, ready_file, max_attempts=8)
+
+        target = self.dbg.CreateTarget(exe)
+        error = lldb.SBError()
+        target.AttachToProcessWithID(self.dbg.GetListener(), popen.pid, error)
+        self.assertSuccess(error)
+        self.assertEqual(self.dbg.GetNumTargets(), 2)
+        # Every lane of the kernel's 4 waves of 64 lanes is stopped in it.
+        gpu_process = self.gpu_process
+        self.assertEqual(gpu_process.GetNumThreads(), 4 * 64)
+        for thread in gpu_process:
+            self.assertIn("spin_kernel", thread.GetFrameAtIndex(0).GetFunctionName())
+
+        # Release the kernel.
+        gpu_target = self.gpu_target
+        release = gpu_target.FindSymbols("g_release")[0].GetSymbol()
+        address = release.GetStartAddress().GetLoadAddress(gpu_target)
+        self.gpu_process.WriteMemory(address, (1).to_bytes(4, "little"), error)
+        self.assertSuccess(error)
+
+        # Detaching from the process detaches from the GPU first, which resumes
+        # the waves.
+        self.assertSuccess(self.cpu_process.Detach())
+        result = lldbutil.wait_for_file_on_target(self, result_file)
+        self.assertEqual(result.strip(), "released")
+
     def test_gpu_target_delete_keeps_cpu_process(self):
         """Test that deleting the GPU target detaches from the GPU only."""
         listener = self.stop_at_gpu_breakpoint()

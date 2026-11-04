@@ -104,6 +104,15 @@ public:
   bool handleDebugEvent(amd_dbgapi_event_id_t eventId,
                         amd_dbgapi_event_kind_t eventKind);
 
+  /// Read the code object list from the AMD debug library and record which
+  /// code objects are loaded. Returns false if the list can't be read.
+  bool UpdateCodeObjectList();
+
+  /// Stop the waves of a program that ran before the debugger attached. The
+  /// process stops once the last wave has stopped, and lldb gets that stop as
+  /// the reply to its first '?' packet after it connects.
+  Status StopWavesAfterAttach();
+
   /// Advance the asynchronous all-stop operation. Each call reconciles the
   /// live wave list, requests any running waves to stop, and checks whether
   /// all requested stop events have been processed. Returns false while the
