@@ -32,6 +32,32 @@ class AmdGpuLifecycleTestCase(AmdGpuTestCaseBase):
         )
         self.assertEqual(cpu_process.GetExitStatus(), 0)
 
+    def test_program_exit_detaches_stopped_gpu_process_with_breakpoint(self):
+        """Test that lldb detaches from a stopped GPU process with a breakpoint
+        when the CPU process exits. The GPU server is still up for that, and
+        removing the breakpoint first succeeds without the native process."""
+        self.build()
+        target = self.dbg.CreateTarget(self.getBuildArtifact("a.out"))
+        launch_info = target.GetLaunchInfo()
+        launch_info.SetWorkingDirectory(self.get_process_working_directory())
+        error = lldb.SBError()
+        target.Launch(launch_info, error)
+        self.assertSuccess(error)
+        # The launch stops once the GPU target is connected. The breakpoint is
+        # in a kernel that this run doesn't launch, so the GPU process stays
+        # stopped with a breakpoint in it.
+        gpu_process = self.gpu_process
+        bkpt = self.gpu_target.BreakpointCreateBySourceRegex(
+            r"\*started = 1;", lldb.SBFileSpec(SOURCE)
+        )
+        self.assertGreater(bkpt.GetNumResolvedLocations(), 0)
+
+        self.select_cpu()
+        cpu_process = self.cpu_process
+        while cpu_process.GetState() != lldb.eStateExited:
+            self.assertSuccess(cpu_process.Continue())
+        self.wait_for_state(gpu_process, lldb.eStateDetached)
+
     def test_gpu_detach_resumes_waves(self):
         """Test that detaching from the GPU resumes the stopped waves and
         leaves the CPU process under the debugger."""
@@ -96,6 +122,39 @@ class AmdGpuLifecycleTestCase(AmdGpuTestCaseBase):
         ]
         for i, module in enumerate(modules):
             self.assertNotIn(module, modules[i + 1 :], f"{module} is listed twice")
+
+    def test_attach_stops_waves_and_detach_resumes_them(self):
+        """Test that attaching to a program whose kernel is running creates
+        the GPU target with the waves stopped, as in ROCgdb. Then release the
+        kernel and detach, which detaches from the GPU first, after which the
+        program finishes on its own."""
+        self.build()
+        exe = self.getBuildArtifact("a.out")
+        ready_file = self.getBuildArtifact("ready.txt")
+        result_file = self.getBuildArtifact("result.txt")
+        popen = self.spawnSubprocess(exe, ["spin", ready_file, result_file])
+        lldbutil.wait_for_file_on_target(self, ready_file)
+
+        target = self.dbg.CreateTarget(exe)
+        error = lldb.SBError()
+        target.AttachToProcessWithID(self.dbg.GetListener(), popen.pid, error)
+        self.assertSuccess(error)
+        self.assertEqual(self.dbg.GetNumTargets(), 2)
+        frame = self.gpu_process.GetThreadAtIndex(0).GetFrameAtIndex(0)
+        self.assertIn("spin_kernel", frame.GetFunctionName())
+
+        # Release the kernel, as ROCgdb's "set var g_release = 1" would.
+        gpu_target = self.gpu_target
+        release = gpu_target.FindSymbols("g_release")[0].GetSymbol()
+        address = release.GetStartAddress().GetLoadAddress(gpu_target)
+        self.gpu_process.WriteMemory(address, (1).to_bytes(4, "little"), error)
+        self.assertSuccess(error)
+
+        # Detaching from the process detaches from the GPU first, which resumes
+        # the waves.
+        self.assertSuccess(self.cpu_process.Detach())
+        result = lldbutil.wait_for_file_on_target(self, result_file)
+        self.assertEqual(result.strip(), "released")
 
     def test_gpu_target_delete_keeps_cpu_process(self):
         """Test that deleting the GPU target detaches from the GPU only."""
