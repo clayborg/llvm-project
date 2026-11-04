@@ -921,6 +921,7 @@ void DAP::SendTerminatedEvent() {
     // Send a "terminated" event
     llvm::json::Object event(CreateTerminatedEventObject(target));
     SendJSON(llvm::json::Value(std::move(event)));
+    terminated_event_sent = true;
   });
 }
 
@@ -929,7 +930,9 @@ llvm::Error DAP::Disconnect() { return Disconnect(!is_attach); }
 llvm::Error DAP::Disconnect(bool terminateDebuggee) {
   lldb::SBError error;
   lldb::SBProcess process = target.GetProcess();
-  auto state = process.GetState();
+  // After "terminated", this session's process is gone. Leave the target's
+  // process alone: a GPU target gets a new one when the program runs again.
+  auto state = terminated_event_sent ? lldb::eStateExited : process.GetState();
   switch (state) {
   case lldb::eStateInvalid:
   case lldb::eStateUnloaded:
@@ -1353,6 +1356,11 @@ llvm::Error DAP::InitializeDebugger(int debugger_id,
 
 llvm::Error DAP::InitializeDebugger() {
   debugger = lldb::SBDebugger::Create(/*argument_name=*/false);
+  // The client sets its breakpoints in every target, GPU targets included, so
+  // lldb shouldn't copy or keep them for GPU targets.
+  lldb::SBDebugger::SetInternalVariable(
+      "plugin.process.gdb-remote.auto-gpu-breakpoints", "false",
+      debugger.GetInstanceName());
   DAPSessionManager::GetInstance().IncrementDebuggerSessionCount(debugger);
 
   // Configure input/output/error file descriptors.

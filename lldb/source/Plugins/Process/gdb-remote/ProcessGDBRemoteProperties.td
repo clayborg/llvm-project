@@ -21,4 +21,8 @@ let Definition = "processgdbremote" in {
     Global,
     DefaultFalse,
     Desc<"Specify if the server should use 'g' packets to read registers.">;
+  def AutoGPUBreakpoints: Property<"auto-gpu-breakpoints", "Boolean">,
+    Global,
+    DefaultTrue,
+    Desc<"If true, lldb gives GPU targets breakpoints on its own: a GPU target that a later run reuses keeps the breakpoints set on it, and each run gives the GPU target new copies of its CPU target's breakpoints. Clients that set their breakpoints in every target, such as lldb-dap, turn this off.">;
 }
