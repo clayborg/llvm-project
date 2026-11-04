@@ -284,6 +284,81 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
         # The GPU process exits with the status of the CPU process.
         self.assertEqual(gpu_process.GetExitStatus(), 0)
 
+    def num_gpu_plugin_breakpoints(self):
+        """Return the number of breakpoints the GPU plug-in set in the CPU
+        target."""
+        self.select_cpu()
+        result = lldb.SBCommandReturnObject()
+        self.dbg.GetCommandInterpreter().HandleCommand(
+            "breakpoint list --internal", result
+        )
+        return result.GetOutput().count("Kind: GPU plug-in breakpoint")
+
+    def test_mock_gpu_auto_gpu_breakpoints_off(self):
+        """
+        Test that with plugin.process.gdb-remote.auto-gpu-breakpoints off, a new
+        GPU target gets no copy of the CPU breakpoints, and a GPU target that a
+        later run reuses doesn't keep its breakpoints.
+        """
+        self.build()
+        self.runCmd("settings set plugin.process.gdb-remote.auto-gpu-breakpoints false")
+        source_spec = lldb.SBFileSpec(SOURCE_FILE, False)
+        _, process, _, _ = lldbutil.run_to_source_breakpoint(
+            self, CPU_BEFORE_BREAKPOINT_COMMENT, source_spec
+        )
+        lldbutil.continue_to_source_breakpoint(
+            self, process, CPU_AFTER_BREAKPOINT_COMMENT, source_spec
+        )
+        self.assertGreater(self.cpu_target.GetNumBreakpoints(), 0)
+        gpu_target = self.gpu_target
+        self.assertEqual(gpu_target.GetNumBreakpoints(), 0)
+
+        gpu_target.BreakpointCreateByName("gpu_kernel")
+        self.assertSuccess(process.Kill())
+        process = self.cpu_target.LaunchSimple(
+            None, None, self.get_process_working_directory()
+        )
+        self.assertState(process.GetState(), lldb.eStateStopped)
+        lldbutil.continue_to_source_breakpoint(
+            self, process, CPU_AFTER_BREAKPOINT_COMMENT, source_spec
+        )
+        self.assertTrue(self.gpu_target == gpu_target)
+        self.assertEqual(gpu_target.GetNumBreakpoints(), 0)
+
+    def test_mock_gpu_rerun_reuses_gpu_target(self):
+        """
+        Test that running the program again connects the new GPU process to
+        the GPU target of the first run. The target keeps the breakpoints set
+        on it, and doesn't get a second copy of the CPU breakpoints.
+        """
+        self.common_setup()
+        lldbutil.continue_to_source_breakpoint(
+            self, self.cpu_process, CPU_AFTER_BREAKPOINT_COMMENT, self.source_spec
+        )
+
+        gpu_target = self.gpu_target
+        gpu_target.BreakpointCreateByName("gpu_kernel")
+        num_gpu_bkpts = gpu_target.GetNumBreakpoints()
+        first_gpu_process_id = self.gpu_process.GetUniqueID()
+        num_plugin_bkpts = self.num_gpu_plugin_breakpoints()
+
+        self.assertSuccess(self.cpu_process.Kill())
+        process = self.cpu_target.LaunchSimple(
+            None, None, self.get_process_working_directory()
+        )
+        self.assertState(process.GetState(), lldb.eStateStopped)
+        lldbutil.continue_to_source_breakpoint(
+            self, process, CPU_AFTER_BREAKPOINT_COMMENT, self.source_spec
+        )
+
+        self.assertEqual(self.dbg.GetNumTargets(), 2)
+        self.assertTrue(self.gpu_target == gpu_target)
+        self.assertEqual(gpu_target.GetNumBreakpoints(), num_gpu_bkpts)
+        self.assertNotEqual(self.gpu_process.GetUniqueID(), first_gpu_process_id)
+        # The GPU plug-in's breakpoints in the CPU target are replaced, not
+        # added to.
+        self.assertEqual(self.num_gpu_plugin_breakpoints(), num_plugin_bkpts)
+
     def test_mock_gpu_target_delete_keeps_cpu_process(self):
         """
         Test that deleting the GPU target leaves the CPU target running and no

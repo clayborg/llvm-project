@@ -341,7 +341,6 @@ void HandleProcessEvent(const lldb::SBEvent &event, Log *log) {
     auto state = lldb::SBProcess::GetStateFromEvent(event);
     switch (state) {
     case lldb::eStateConnected:
-    case lldb::eStateDetached:
     case lldb::eStateInvalid:
     case lldb::eStateUnloaded:
       break;
@@ -365,6 +364,7 @@ void HandleProcessEvent(const lldb::SBEvent &event, Log *log) {
       dap->WillContinue();
       SendContinuedEvent(*dap);
       break;
+    case lldb::eStateDetached:
     case lldb::eStateExited:
       lldb::SBStream stream;
       process.GetStatus(stream);
@@ -377,10 +377,14 @@ void HandleProcessEvent(const lldb::SBEvent &event, Log *log) {
           process.GetProcessID() == dap->restarting_process_id) {
         dap->restarting_process_id = LLDB_INVALID_PROCESS_ID;
       } else {
-        // Run any exit LLDB commands the user specified in the
-        // launch.json
-        dap->RunExitCommands();
-        SendProcessExitedEvent(*dap, process);
+        // A detached process didn't exit, so it has no exit code to report
+        // and no exit commands to run.
+        if (state == lldb::eStateExited) {
+          // Run any exit LLDB commands the user specified in the
+          // launch.json
+          dap->RunExitCommands();
+          SendProcessExitedEvent(*dap, process);
+        }
         dap->SendTerminatedEvent();
       }
       break;
