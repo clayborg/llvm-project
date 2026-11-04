@@ -118,6 +118,20 @@ class TestDAPAMDReverseRequest(lldbdap_testcase.DAPTestCaseBase):
         self.assertIsInstance(config["targetId"], int, "targetId should be an integer")
         self.assertGreater(config["targetId"], 1, "GPU target ID should be > 1")
 
+    def test_lldb_dap_turns_off_auto_gpu_breakpoints(self):
+        """
+        Test that lldb-dap turns off lldb giving GPU targets breakpoints on its
+        own, since the client sets its breakpoints in every target.
+        """
+        self.run_to_gpu_child_session("hello_world.hip")
+        response = self.dap_server.request_evaluate(
+            "`settings show plugin.process.gdb-remote.auto-gpu-breakpoints",
+            context="repl",
+        )
+        self.dap_server.request_disconnect(terminateDebuggee=True)
+        self.assertTrue(response["success"])
+        self.assertIn("= false", response["body"]["result"])
+
     def test_gpu_breakpoint_hit(self):
         """
         Test that we can hit a breakpoint in GPU debugging session spawned through reverse requests.
@@ -211,3 +225,48 @@ class TestDAPAMDReverseRequest(lldbdap_testcase.DAPTestCaseBase):
         finally:
             self.dap_server.request_disconnect()
         self.assertEqual(exited["body"]["exitCode"], 0)
+
+    def test_gpu_restart_reuses_gpu_target(self):
+        """
+        Test that restarting starts a new GPU child session on the same GPU
+        target. The breakpoints that the first child session set don't carry
+        over, since the client sets them again in the new session.
+        """
+        source = "hello_world.hip"
+        cpu_breakpoint_ids, gpu_target_id = self.run_to_gpu_child_session(source)
+        gpu_breakpoint_line = line_number(source, "// GPU BREAKPOINT")
+        gpu_breakpoint_ids = self.set_source_breakpoints_on(
+            gpu_target_id, source, [gpu_breakpoint_line], wait_for_resolve=False
+        )
+        first_child = self.dap_server.get_child_sessions()[gpu_target_id]
+
+        self.dap_server.request_restart()
+        self.wait_for_cpu_breakpoint(cpu_breakpoint_ids)
+        reverse_requests = self.dap_server.reverse_requests
+        self.assertEqual(len(reverse_requests), 2)
+        self.assertEqual(
+            reverse_requests[1]["arguments"]["configuration"]["targetId"],
+            gpu_target_id,
+        )
+        new_child = self.dap_server.get_child_sessions()[gpu_target_id]
+        self.assertIsNot(new_child, first_child)
+
+        # Restarting detached the first child session's GPU process.
+        # Disconnecting that session, as the client does after "terminated",
+        # must leave the new session's process alone.
+        self.assertTrue(first_child.request_disconnect()["success"])
+        new_gpu_breakpoint_ids = self.set_source_breakpoints_on(
+            gpu_target_id, source, [gpu_breakpoint_line], wait_for_resolve=False
+        )
+        self.do_continue_on(gpu_target_id)
+        self.do_continue()
+        stopped_events = new_child.wait_for_stopped()
+        self.dap_server.request_disconnect(terminateDebuggee=True)
+        hit_bp_ids = {
+            str(bp_id)
+            for event in stopped_events
+            for bp_id in event.get("body", {}).get("hitBreakpointIds", [])
+        }
+        # Only the new session's breakpoint is hit, not the first session's.
+        self.assertEqual(hit_bp_ids, {str(b) for b in new_gpu_breakpoint_ids})
+        self.assertTrue(hit_bp_ids.isdisjoint(map(str, gpu_breakpoint_ids)))

@@ -6064,6 +6064,8 @@ void Process::GetStatus(Stream &strm) {
       else
         strm.Printf("Process %" PRIu64 " %s\n", GetID(), StateAsCString(state));
     }
+  } else if (state == eStateDetached) {
+    strm.Printf("Process %" PRIu64 " detached\n", GetID());
   } else {
     strm.Printf("Process %" PRIu64 " is running.\n", GetID());
   }
