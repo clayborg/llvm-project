@@ -196,7 +196,10 @@ public:
 
   bool GetSupportsDetachAndStayStopped();
 
-  Status Detach(bool keep_stopped, lldb::pid_t pid = LLDB_INVALID_PROCESS_ID);
+  /// Detach from the process. If the process had exited, the server replies
+  /// with its exit packet, which \a exit_packet gets if it isn't null.
+  Status Detach(bool keep_stopped, lldb::pid_t pid = LLDB_INVALID_PROCESS_ID,
+                StringExtractorGDBRemote *exit_packet = nullptr);
 
   Status GetMemoryRegionInfo(lldb::addr_t addr, MemoryRegionInfo &range_info);
 
