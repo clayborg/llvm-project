@@ -1069,6 +1069,7 @@ Status ProcessGDBRemote::HandleGPUActions(const GPUActions &gpu_action) {
     if (gpu_action.stop_id.has_value()) {
       LLDB_LOG(log, "ProcessGDBRemote::HandleGPUActions(...) "
                "gpu_action.wait_for_gpu_process_to_stop");
+      BlockedOnPeerScope blocked(*this);
       gpu_process->GetSyncState().WaitForStop(*gpu_action.stop_id);
       LLDB_LOG(log, "ProcessGDBRemote::HandleGPUActions(...) process "
                     "stopped");
@@ -1081,9 +1082,19 @@ Status ProcessGDBRemote::HandleGPUActions(const GPUActions &gpu_action) {
   if (gpu_action.load_libraries) {
     LLDB_LOG(log, "ProcessGDBRemote::HandleGPUActions(...) "
              "gpu_action.load_libraries");
-    llvm::Error error = gpu_process->LoadModules();
-    if (error)
+    // If the GPU is in the middle of a step, sending it LoadModules packets
+    // from this thread can interrupt the lane's step, and resume it with a
+    // plain continue. This marks the reload as pending and lets the GPU
+    // process do it at the next stop, in RefreshStateAfterStop on its own
+    // private state thread.
+    if (StateIsRunningState(gpu_process->GetState()) &&
+        StateIsStoppedState(gpu_process->GetPrivateState(), false)) {
+      LLDB_LOG(log, "ProcessGDBRemote::HandleGPUActions(...) GPU process is "
+                    "between private stops, loading at its next stop");
+      gpu_process->SetPendingModuleReload();
+    } else if (llvm::Error error = gpu_process->LoadModules()) {
       return Status::FromError(std::move(error));
+    }
   }
   if (gpu_action.resume_gpu_process) {
     LLDB_LOG(log, "ProcessGDBRemote::HandleGPUActions(...) "
@@ -1104,6 +1115,7 @@ Status ProcessGDBRemote::HandleGPUActions(const GPUActions &gpu_action) {
     // The most reliable way to ensure we can sync with the GPU process is if
     // the GPUActions has a valid stop_id.
     if (gpu_action.stop_id.has_value()) {
+      BlockedOnPeerScope blocked(*this);
       gpu_process->GetSyncState().WaitForResume(*gpu_action.stop_id);
       LLDB_LOG(log, "ProcessGDBRemote::HandleGPUActions(...) process "
                "resumed...");
@@ -1193,6 +1205,7 @@ Status ProcessGDBRemote::HandleConnectionRequest(const GPUActions &gpu_action) {
   if (llvm::Error err =
           group_sp->AddTarget(gpu_target_sp, TargetGroup::Role::Accelerator))
     return Status::FromError(std::move(err));
+  group_sp->WillConnectAccelerator();
 
   if (connection_info.copy_cpu_breakpoints_during_attaching)
     CopyCPUBreakpointsToGPUTarget(gpu_target_sp,
@@ -3103,6 +3116,14 @@ void ProcessGDBRemote::RefreshStateAfterStop() {
   // Let all threads recover from stopping and do any clean up based on the
   // previous thread state (if any).
   m_thread_list_real.RefreshStateAfterStop();
+
+  // A library load deferred by HandleGPUActions. This runs on this process's
+  // private state thread at every stop (from ShouldBroadcastEvent), so the
+  // reload cannot race this process's own resumes.
+  if (m_pending_module_reload.exchange(false))
+    if (llvm::Error error = LoadModules())
+      LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(error),
+                     "deferred LoadModules failed: {0}");
 }
 
 Status ProcessGDBRemote::DoHalt(bool &caused_stop) {

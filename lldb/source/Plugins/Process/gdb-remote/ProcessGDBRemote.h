@@ -501,6 +501,28 @@ protected:
                                MemoryRegionInfo &region_info) override;
 
   SyncState &GetSyncState() { return m_sync_state; }
+
+  /// True while HandleGPUActions blocks this process's private state thread
+  /// in SyncState::WaitForStop or WaitForResume. It cannot deliver a stop
+  /// until the GPU process moves.
+  bool IsBlockedOnPeer() const override { return m_blocked_on_peer; }
+
+  /// Ask this (GPU) process to reload its modules at its next stop, on its
+  /// own private state thread, instead of from the CPU's thread now.
+  void SetPendingModuleReload() { m_pending_module_reload = true; }
+
+  /// Marks this process blocked on a peer for the scope's lifetime.
+  class BlockedOnPeerScope {
+  public:
+    BlockedOnPeerScope(ProcessGDBRemote &process) : m_process(process) {
+      m_process.m_blocked_on_peer = true;
+    }
+    ~BlockedOnPeerScope() { m_process.m_blocked_on_peer = false; }
+
+  private:
+    ProcessGDBRemote &m_process;
+  };
+
 private:
   // For ProcessGDBRemote only
   std::string m_partial_profile_data;
@@ -624,7 +646,11 @@ private:
   llvm::StringMap<std::unique_ptr<FieldEnum>> m_registers_enum_types;
 
   SyncState m_sync_state;
-  
+  /// See IsBlockedOnPeer.
+  std::atomic<bool> m_blocked_on_peer{false};
+  /// See SetPendingModuleReload. Consumed in RefreshStateAfterStop.
+  std::atomic<bool> m_pending_module_reload{false};
+
   //  Map to track processed GPU actions.
   std::unordered_map<std::string, uint32_t> m_processed_gpu_actions;
 

@@ -598,6 +598,16 @@ public:
 
     static void SetInterruptedInEvent(Event *event_ptr, bool new_value);
 
+    /// Group run control: see m_group_interrupt.
+    static bool GetGroupInterruptFromEvent(const Event *event_ptr);
+    static void SetGroupInterruptInEvent(Event *event_ptr, bool new_value);
+
+    /// Group run control: see m_reported_by_halt.
+    static void SetReportedByHaltInEvent(Event *event_ptr);
+
+    /// Group run control: see m_group_only.
+    static void SetGroupOnlyInEvent(Event *event_ptr);
+
     static bool SetUpdateStateOnRemoval(Event *event_ptr);
 
   private:
@@ -620,6 +630,17 @@ public:
                               // target was automatically restarted.
     int m_update_state = 0;
     bool m_interrupted = false;
+    /// A group interrupt was pending when the private state thread received
+    /// this stop. Set only if no user interrupt was also pending. A thread
+    /// can still have an independent stop reason, such as a breakpoint.
+    bool m_group_interrupt = false;
+    /// Only the group's interrupt stopped the process, for a group stop that
+    /// was active at broadcast. DoOnRemoval restarts the stop if it became
+    /// stale before delivery.
+    bool m_group_only = false;
+    /// Process::Halt reported this stop to the group before rebroadcasting it,
+    /// so DoOnRemoval neither reports nor restarts it.
+    bool m_reported_by_halt = false;
 
     ProcessEventData(const ProcessEventData &) = delete;
     const ProcessEventData &operator=(const ProcessEventData &) = delete;
@@ -2595,6 +2616,41 @@ public:
 
   bool StateChangedIsExternallyHijacked();
 
+  /// \name Group run control
+  ///
+  /// A target group coordinates its members' public stops and resumes. Each
+  /// process tracks whether its own stop has reached public delivery.
+  /// @{
+
+  /// Ask this process to stop for the group stop \p request, until it
+  /// delivers a public stop or \p request is released. Interrupts the
+  /// process if it is running. Until then, every resume except an
+  /// expression's (RunThreadPlan) is followed by an interrupt, so the process
+  /// cannot slip out of the group stop by restarting privately. Does not
+  /// block.
+  void RequestGroupStop(const lldb::GroupStopRequestSP &request);
+
+  /// True if the process is at a delivered public stop, and has not run since
+  /// except for expressions. For its run-control group, this means it has
+  /// reported its stop.
+  bool IsAtDeliveredStop();
+
+  /// The group stop this process must stop for, or null if there is none or
+  /// it has been released.
+  lldb::GroupStopRequestSP GetActiveGroupStopRequest();
+
+  /// Resume as Resume does, but without the run-control group's hooks. The
+  /// group resumes the other members with it, so that their resumes neither
+  /// end a newer group stop nor resume anyone else.
+  Status ResumeForGroup();
+
+  /// True while this process's private state thread is waiting for a peer.
+  /// The final wait for peer reports skips this process because it may need
+  /// the peer to resume before it can report a stop.
+  virtual bool IsBlockedOnPeer() const { return false; }
+
+  /// @}
+
   const lldb::ABISP &GetABI();
 
   OperatingSystem *GetOperatingSystem() { return m_os_up.get(); }
@@ -3181,6 +3237,38 @@ protected:
   ///     An Status object describing the success or failure of the resume.
   Status PrivateResume();
 
+  /// For a stop the group's interrupt caused: treat each thread's interrupt
+  /// stop (SIGSTOP or SIGINT, eStopReasonInterrupt, or a trace or internal
+  /// breakpoint stop that completed no plan) as the group's, and clear them.
+  /// If no thread stopped for a reason of its own, the first of them reports
+  /// eStopReasonTargetSync naming \p request's initiator instead.
+  ///
+  /// \return
+  ///     True if no thread stopped for a reason of its own.
+  bool
+  ConvertInterruptStopsToTargetSync(const lldb::GroupStopRequestSP &request);
+
+  /// Interrupt the process for a group stop. Like SendAsyncInterrupt, but the
+  /// resulting stop is marked as the group's (see
+  /// ProcessEventData::m_group_interrupt).
+  void SendGroupInterrupt();
+
+  /// Drop the group stop request this process holds, before a resume of it
+  /// that ends that group stop, so that the resume does not interrupt itself.
+  void ClearGroupStopRequest();
+
+  /// Record that a public stop has been delivered and will not restart: it
+  /// satisfies any group stop request, and RequestGroupStop treats the process
+  /// as stopped until it resumes.
+  void DidDeliverPublicStop();
+
+  /// ResumeSynchronous's wait when the process belongs to a run-control
+  /// group whose peers' events \p listener_sp also hijacks: pull every
+  /// member's events until this process stops, then until every member's
+  /// stop for the group stop has been delivered (with a timeout).
+  lldb::StateType WaitForGroupMemberToStop(lldb::ListenerSP listener_sp,
+                                           Stream *stream, TargetGroup &group);
+
   // Called internally
   void CompleteAttach();
 
@@ -3495,6 +3583,21 @@ protected:
                                           /// ShouldBroadcastEvent.
   std::map<lldb::addr_t, lldb::addr_t> m_resolved_indirect_addresses;
   bool m_destroy_in_process;
+  /// Depth of RunThreadPlan calls in progress. Expressions are not
+  /// interrupted for a group stop, and do not count as running for it.
+  uint32_t m_run_thread_plan_depth = 0;
+  /// Group run control state, guarded by m_group_stop_mutex. The mutex is held
+  /// only to decide, never across a resume or an interrupt.
+  std::mutex m_group_stop_mutex;
+  /// The group stop this process must stop for (RequestGroupStop), until it
+  /// delivers a public stop. A released request no longer counts.
+  lldb::GroupStopRequestSP m_group_stop_request;
+  /// The process is at a delivered public stop, and has not run since except
+  /// for expressions.
+  bool m_at_delivered_stop = false;
+  /// A stop was selected for broadcast without the restarted flag since the
+  /// last non-expression resume. Its actions can still restart the process.
+  bool m_stop_broadcast = false;
   bool m_can_interpret_function_calls; // Some targets, e.g the OSX kernel,
                                        // don't support the ability to modify
                                        // the stack.
