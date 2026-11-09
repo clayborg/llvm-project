@@ -103,6 +103,10 @@ public:
   /// process, which has nothing left in the AMD debug library.
   void SetNativeProcessExited() { m_native_process_exited = true; }
 
+  /// Detach from the AMD debug library without ending this process, when the
+  /// native process execs. The detach resumes the stopped waves.
+  Status DetachFromLibrary();
+
   bool handleWaveStop(amd_dbgapi_event_id_t eventId);
 
   bool handleDebugEvent(amd_dbgapi_event_id_t eventId,
@@ -181,6 +185,15 @@ private:
   // True once the native process has exited, along with the waves and the
   // GPU memory.
   bool m_native_process_exited = false;
+
+  // True once this process was detached from the AMD debug library while its
+  // native process lives on, as after an exec.
+  bool m_detached_from_library = false;
+
+  /// Whether the AMD debug library still debugs this process.
+  bool IsAttachedToLibrary() const {
+    return !m_native_process_exited && !m_detached_from_library;
+  }
 
   // Tracks whether dbgapi is currently preventing new waves from being
   // created.

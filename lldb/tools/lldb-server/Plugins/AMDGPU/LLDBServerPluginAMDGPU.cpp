@@ -311,6 +311,43 @@ Status LLDBServerPluginAMDGPU::DetachAmdDbgApi() {
   return Status();
 }
 
+void LLDBServerPluginAMDGPU::StopDebuggingGPU() {
+  if (m_amd_dbg_api_state != AmdDbgApiState::Attached &&
+      m_amd_dbg_api_state != AmdDbgApiState::RuntimeLoaded)
+    return;
+  // Without a GPU process, the client has detached from it, which detached it
+  // from the library too.
+  if (ProcessAMDGPU *gpu_process = GetGPUProcess()) {
+    if (Status error = gpu_process->DetachFromLibrary(); error.Fail()) {
+      LLDB_LOGF(GetLog(GDBRLog::Plugin), "%s: %s", __FUNCTION__,
+                error.AsCString());
+      SetErrorState();
+      return;
+    }
+    // A client ends the GPU process that it debugs, so don't report an exit
+    // for it. With no client, no one knows about the GPU process.
+    if (!m_is_connected)
+      m_gdb_server->RemoveProcess(gpu_process->GetID());
+  }
+  m_gpu_internal_bp.reset();
+  m_wait_for_gpu_internal_bp_stop = false;
+  m_amd_dbg_api_state = AmdDbgApiState::Initialized;
+}
+
+void LLDBServerPluginAMDGPU::NativeProcessDidExec(
+    NativeProcessProtocol &process) {
+  // The GPU code and breakpoints went away with the old program image. Detach
+  // from the AMD debug library, which is all that it allows after an exec.
+  StopDebuggingGPU();
+}
+
+void LLDBServerPluginAMDGPU::ClientDidDisconnect() {
+  // Let a new GPU process connect, as after an exec.
+  std::lock_guard<std::mutex> guard(m_connect_mutex);
+  m_is_connected = false;
+  m_is_listening = false;
+}
+
 void LLDBServerPluginAMDGPU::HandleNotifierDataReady() {
   Log *log = GetLog(GDBRLog::Plugin);
   LLDB_LOG(log, "{}: m_notifier_fd data is ready", __FUNCTION__);
@@ -477,7 +514,10 @@ Status LLDBServerPluginAMDGPU::CreateGpuProcess(
 }
 
 bool LLDBServerPluginAMDGPU::ReadyToAttachDebugLibrary() {
-  return m_amd_dbg_api_state == AmdDbgApiState::Initialized;
+  // The GDB server debugs one GPU process at a time. After an exec, attach to
+  // the new program image once the GPU process of the old one is gone.
+  return m_amd_dbg_api_state == AmdDbgApiState::Initialized &&
+         !GetGPUProcess();
 }
 
 bool LLDBServerPluginAMDGPU::ReadyToSetGpuLoaderBreakpointByAddress() {

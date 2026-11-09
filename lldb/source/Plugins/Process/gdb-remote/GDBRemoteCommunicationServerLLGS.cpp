@@ -1319,6 +1319,8 @@ void GDBRemoteCommunicationServerLLGS::ProcessStateChanged(
 
 void GDBRemoteCommunicationServerLLGS::DidExec(NativeProcessProtocol *process) {
   ClearProcessSpecificData();
+  for (auto &plugin_up : m_plugins)
+    plugin_up->NativeProcessDidExec(*process);
 }
 
 void GDBRemoteCommunicationServerLLGS::NewSubprocess(
@@ -1373,6 +1375,18 @@ void GDBRemoteCommunicationServerLLGS::HandlePluginClientDisconnect() {
   m_plugin_instance->DidStopDebuggingGPUProcess();
 }
 
+void GDBRemoteCommunicationServerLLGS::RemoveProcess(lldb::pid_t pid) {
+  std::lock_guard<std::recursive_mutex> guard(m_debugged_process_mutex);
+  auto it = m_debugged_processes.find(pid);
+  if (it == m_debugged_processes.end())
+    return;
+  if (it->second.process_up.get() == m_current_process)
+    m_current_process = nullptr;
+  if (it->second.process_up.get() == m_continue_process)
+    m_continue_process = nullptr;
+  m_debugged_processes.erase(it);
+}
+
 bool GDBRemoteCommunicationServerLLGS::IsPluginDebugging() {
   return llvm::any_of(m_plugins, [](const auto &plugin_up) {
     return plugin_up->IsDebuggingGPUProcess();
@@ -1396,6 +1410,9 @@ Status GDBRemoteCommunicationServerLLGS::InitializeConnection(
     std::unique_ptr<Connection> connection) {
   IOObjectSP read_object_sp = connection->GetReadObject();
   GDBRemoteCommunicationServer::SetConnection(std::move(connection));
+  // A new client starts in ack mode, even if an earlier client turned acks
+  // off.
+  m_send_acks = true;
 
   Status error;
   m_network_handle_up = m_mainloop.RegisterReadObject(

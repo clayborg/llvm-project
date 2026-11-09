@@ -97,6 +97,11 @@ public:
   /// \param[in] exit_status The exit status of the native process.
   virtual void NativeProcessDidExit(const WaitStatus &exit_status) = 0;
 
+  /// Get the GPU plug-in notified when a native process execs, before the exec
+  /// stop is reported. Don't report an exit for a GPU process that a client
+  /// debugs: the client ends it.
+  virtual void NativeProcessDidExec(NativeProcessProtocol &process) {}
+
   /// Get the GPU plug-in notified when lldb disconnects from its GDB server.
   ///
   /// This function will get called on the GDB server's main loop, which keeps

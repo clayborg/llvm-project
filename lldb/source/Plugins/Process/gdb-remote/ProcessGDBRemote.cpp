@@ -1328,6 +1328,24 @@ void ProcessGDBRemote::HandleGPUBreakpoints(const GPUActions &gpu_action) {
   }
 }
 
+void ProcessGDBRemote::InitializeGPUPlugins() {
+  // The GPU plug-ins set their breakpoints in this process again. Remove the
+  // ones they set before, for an earlier process of this target or for the
+  // program image that an exec replaced, so that they don't pile up and their
+  // hit counts start over.
+  RemoveGPUPluginBreakpoints(GetTarget());
+  m_gpu_plugin_breakpoints.clear();
+  if (auto init_actions = m_gdb_comm.GetGPUInitializeActions()) {
+    for (const auto &init_action : *init_actions) {
+      if (Status err = HandleGPUActions(init_action); err.Fail()) {
+        Debugger::ReportError(llvm::formatv(
+            "HandleGPUActions failed. Error: {0}\nActions:\n{1}\n",
+            err.AsCString(), toJSON(init_action)));
+      }
+    }
+  }
+}
+
 Status ProcessGDBRemote::ConnectToDebugserver(llvm::StringRef connect_url) {
   Status error;
   // Only connect if we have a valid connect URL
@@ -1381,19 +1399,7 @@ Status ProcessGDBRemote::ConnectToDebugserver(llvm::StringRef connect_url) {
   m_gdb_comm.GetVContSupported('c');
   m_gdb_comm.GetVAttachOrWaitSupported();
   m_gdb_comm.EnableErrorStringInPacket();
-  // The GPU plug-ins set their breakpoints in this process again. Remove the
-  // ones they set for an earlier process of this target, so that they don't
-  // pile up and their hit counts start over.
-  RemoveGPUPluginBreakpoints(GetTarget());
-  if (auto init_actions = m_gdb_comm.GetGPUInitializeActions()) {
-    for (const auto &init_action : *init_actions) {
-      if (Status err = HandleGPUActions(init_action); err.Fail()) {
-        Debugger::ReportError(llvm::formatv(
-            "HandleGPUActions failed. Error: {0}\nActions:\n{1}\n",
-            err.AsCString(), toJSON(init_action)));
-      }
-    }
-  }
+  InitializeGPUPlugins();
   // Empty unless the server advertised "address-spaces+" in qSupported.
   m_address_spaces = m_gdb_comm.GetAddressSpaces();
 
@@ -1721,13 +1727,26 @@ void ProcessGDBRemote::DidExit() {
   // GPU processes can't outlive this process, so kill them. A GPU process
   // decides whether a kill detaches from it instead. Do it first: the GDB
   // server stays up for them only while this connection is open.
-  if (TargetSP target_sp = CalculateTarget())
-    for (TargetSP gpu_target_sp : target_sp->GetGPUPluginTargets())
-      if (ProcessSP gpu_process_sp = gpu_target_sp->GetProcessSP();
-          gpu_process_sp && gpu_process_sp->IsAlive())
-        gpu_process_sp->Destroy(/*force_kill=*/true);
+  KillGPUPluginTargets();
   // When we exit, disconnect from the GDB server communications
   m_gdb_comm.Disconnect();
+}
+
+void ProcessGDBRemote::KillGPUPluginTargets() {
+  TargetSP target_sp = CalculateTarget();
+  if (!target_sp)
+    return;
+  for (const TargetSP &gpu_target_sp : target_sp->GetGPUPluginTargets()) {
+    ProcessSP gpu_process_sp = gpu_target_sp->GetProcessSP();
+    if (!gpu_process_sp || !gpu_process_sp->IsAlive())
+      continue;
+    Status error = gpu_process_sp->Destroy(/*force_kill=*/true);
+    if (error.Fail())
+      LLDB_LOG(GetLog(GDBRLog::Process),
+               "ProcessGDBRemote::KillGPUPluginTargets(): could not kill GPU "
+               "process {0}: {1}",
+               gpu_process_sp->GetID(), error);
+  }
 }
 
 void ProcessGDBRemote::DidAttach(ArchSpec &process_arch) {
@@ -7032,7 +7051,12 @@ void ProcessGDBRemote::DidExec() {
     if (m_vfork_in_progress_count > 0)
       --m_vfork_in_progress_count;
   }
+  // The GPU processes debugged the program image that the exec replaced. The
+  // GPU plugin targets stay for the GPU processes of the new image, which the
+  // GPU plug-ins set up like a new process.
+  KillGPUPluginTargets();
   Process::DidExec();
+  InitializeGPUPlugins();
 }
 
 #define LOG_HELPER(SUFFIX) LLDB_LOG(log, "pid = {}, SyncState::{}(stop_id={}) "\

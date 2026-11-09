@@ -142,6 +142,10 @@ public:
     return IsConnected() && !m_debugged_processes.empty();
   }
 
+  /// Stop debugging the process \a pid without detaching from it or telling
+  /// the client, for a process that no client knows about.
+  void RemoveProcess(lldb::pid_t pid);
+
   /// Get notified by a GPU plug-in that it no longer debugs a GPU process for
   /// its client, which detached from it or disconnected. If the native process
   /// has exited, this server ends once no plug-in debugs a GPU process.
