@@ -59,11 +59,13 @@ public:
   GPUActions GetInitializeActions() override;
   std::optional<struct GPUActions> NativeProcessIsStopping() override;
   void NativeProcessDidExit(const WaitStatus &exit_status) override;
+  void NativeProcessDidExec(NativeProcessProtocol &process) override;
   llvm::Expected<GPUPluginBreakpointHitResponse>
   BreakpointWasHit(GPUPluginBreakpointHitArgs &args) override;
   std::optional<LLDBSettings> GetLLDBSettings() override;
   std::optional<GPUDynamicLoaderResponse>
   GetGPUDynamicLoaderLibraryInfos(const GPUDynamicLoaderArgs &args) override;
+  void ClientDidDisconnect() override;
 
   /// Called by the GPU process once it has detached from the AMD debug
   /// library, which closes the notifier that the plug-in watches.
@@ -107,6 +109,12 @@ private:
   Status InitializeAmdDbgApi();
   Status AttachAmdDbgApi();
   Status DetachAmdDbgApi();
+  /// Stop debugging the GPU of the program image that an exec replaced:
+  /// detach the GPU process from the AMD debug library, unless the client has
+  /// detached from it already. Without a client, remove the GPU process. The
+  /// plug-in attaches to the library again at the first native stop after the
+  /// GPU process is gone.
+  void StopDebuggingGPU();
   Status InstallAmdDbgApiNotifierOnMainLoop();
   Status CreateGpuProcess(amd_dbgapi_architecture_id_t architecture_id);
   std::optional<GPUPluginConnectionInfo> CreateConnection();

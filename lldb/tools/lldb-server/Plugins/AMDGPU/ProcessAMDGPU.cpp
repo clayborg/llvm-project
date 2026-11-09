@@ -197,14 +197,25 @@ Status ProcessAMDGPU::Halt() {
 
 Status ProcessAMDGPU::Detach() {
   // Detaching from the AMD debug library resumes every stopped wave, as
-  // ROCgdb's detach does. The native process stays under the debugger. Once
-  // the native process has exited, the library has nothing left to detach.
-  if (!m_native_process_exited)
-    if (llvm::Error err = RunAmdDbgApiCommand(
-            [&] { return amd_dbgapi_process_detach(GetDbgApiProcessID()); }))
-      return Status::FromError(std::move(err));
-  m_debugger->GpuProcessDidDetach();
+  // ROCgdb's detach does. The native process stays under the debugger.
+  if (IsAttachedToLibrary()) {
+    if (Status error = DetachFromLibrary(); error.Fail())
+      return error;
+  } else if (m_native_process_exited) {
+    // The library has nothing left to detach, but the plug-in still watches
+    // its notifier.
+    m_debugger->GpuProcessDidDetach();
+  }
   SetState(StateType::eStateDetached, true);
+  return Status();
+}
+
+Status ProcessAMDGPU::DetachFromLibrary() {
+  if (llvm::Error err = RunAmdDbgApiCommand(
+          [&] { return amd_dbgapi_process_detach(GetDbgApiProcessID()); }))
+    return Status::FromError(std::move(err));
+  m_detached_from_library = true;
+  m_debugger->GpuProcessDidDetach();
   return Status();
 }
 
@@ -227,8 +238,9 @@ Status ProcessAMDGPU::Signal(int signo) {
 Status ProcessAMDGPU::Interrupt() {
   if (!IsRunning() || m_interrupt_pending)
     return Status();
-  // The waves went away with the native process.
-  if (m_native_process_exited)
+  // The waves went away with the native process or with the program image
+  // that an exec replaced.
+  if (!IsAttachedToLibrary())
     return Halt();
 
   m_interrupt_pending = true;
@@ -489,8 +501,9 @@ Status ProcessAMDGPU::SetBreakpoint(lldb::addr_t addr, uint32_t size,
 }
 
 Status ProcessAMDGPU::RemoveBreakpoint(lldb::addr_t addr, bool hardware) {
-  // The GPU memory went away with the native process.
-  if (m_native_process_exited) {
+  // The GPU memory went away with the native process or with the program
+  // image that an exec replaced.
+  if (!IsAttachedToLibrary()) {
     m_software_breakpoints.erase(addr);
     return Status();
   }
