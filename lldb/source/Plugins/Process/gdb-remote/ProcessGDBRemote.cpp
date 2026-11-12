@@ -1205,7 +1205,7 @@ Status ProcessGDBRemote::HandleConnectionRequest(const GPUActions &gpu_action) {
   if (llvm::Error err =
           group_sp->AddTarget(gpu_target_sp, TargetGroup::Role::Accelerator))
     return Status::FromError(std::move(err));
-  group_sp->WillConnectAccelerator();
+  const bool stop_peers = group_sp->WillConnectAccelerator();
 
   if (connection_info.copy_cpu_breakpoints_during_attaching)
     CopyCPUBreakpointsToGPUTarget(gpu_target_sp,
@@ -1232,6 +1232,14 @@ Status ProcessGDBRemote::HandleConnectionRequest(const GPUActions &gpu_action) {
                 "created process");
   // The GPU process exists, so keep the group membership.
   restore_target_group.release();
+  // Tell the plug-in the group policy, over this (CPU) connection, so that it
+  // leaves stopping the native process to the group.
+  GPUGroupPolicy policy;
+  policy.plugin_name = gpu_action.plugin_name;
+  policy.stop_peers = stop_peers;
+  if (!m_gdb_comm.SendGPUGroupPolicy(policy))
+    LLDB_LOG(log, "ProcessGDBRemote::HandleConnectionRequest(): the plug-in "
+                  "did not accept the group policy");
   // Set the session name on the GPU target so it can be retrieved later
   gpu_target_sp->SetTargetSessionName(gpu_action.session_name);
   // Tell the new GPU process its plug-in's name. ConnectProcess() made it with

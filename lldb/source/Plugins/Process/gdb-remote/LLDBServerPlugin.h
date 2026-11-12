@@ -15,6 +15,7 @@
 #include "lldb/lldb-types.h"
 #include "llvm/Support/JSON.h"
 
+#include <atomic>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -66,7 +67,8 @@ public:
   /// from the stop reply to its continue, which reports it as a
   /// lldb::eStopReasonTargetSync stop rather than as an interrupt. The stop
   /// reply names this plug-in, so that the client can tell which target the
-  /// process stopped for.
+  /// process stopped for. Does nothing when the client's target group stops
+  /// the native process itself (see SetGroupPolicy).
   void HaltNativeProcessIfNeeded();
 
   /// Get notified when the process is stopping.
@@ -195,8 +197,19 @@ public:
     return std::nullopt;
   }
 
+  /// Called when the client sends its policy at GPU connection time. While the
+  /// client takes responsibility for stopping peers,
+  /// HaltNativeProcessIfNeeded() does nothing.
+  void SetGroupPolicy(const GPUGroupPolicy &policy) {
+    m_client_stops_peers = policy.stop_peers;
+  }
+
 protected:
   std::mutex m_connect_mutex;
+
+private:
+  /// The client's target group stops the native process when the GPU stops.
+  std::atomic<bool> m_client_stops_peers{false};
 };
 
 } // namespace lldb_server

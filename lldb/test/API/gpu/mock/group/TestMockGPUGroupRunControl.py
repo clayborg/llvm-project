@@ -23,6 +23,7 @@ MODE_STEP_DYLD = 6
 MODE_FALSE_CONDITION = 7
 MODE_GPU_STOPS_BRIEFLY = 8
 MODE_GPU_STOPS_DURING_CONDITIONS = 9
+MODE_PLUGIN_HALTS = 10
 
 
 class TestMockGPUGroupRunControl(GpuTestCaseBase):
@@ -533,6 +534,19 @@ class TestMockGPUGroupRunControl(GpuTestCaseBase):
             process.Continue()
             self.assert_target_sync(process, self.gpu_target)
             self.assertEqual(bp.GetHitCount(), 0)
+
+    def test_plugin_leaves_the_host_to_the_group(self):
+        """With target.group-stop-peers on, the client sends the plug-in its
+        group policy, and the plug-in no longer halts the host itself."""
+        target, process, thread, _ = self.run_to_host_breakpoint(MODE_PLUGIN_HALTS)
+
+        process.Continue()
+        self.assertState(process.GetState(), lldb.eStateStopped)
+        self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonBreakpoint)
+        self.assertEqual(
+            thread.GetFrameAtIndex(1).GetLineEntry().GetLine(),
+            line_number("main.c", "// second host breakpoint"),
+        )
 
     def test_off_by_default(self):
         """Without target.group-stop-peers, resuming the host leaves the GPU

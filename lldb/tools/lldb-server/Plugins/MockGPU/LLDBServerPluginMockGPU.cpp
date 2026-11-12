@@ -258,10 +258,10 @@ LLDBServerPluginMockGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
     });
     resume_after_delay_thread.detach();
   } else if (bp_identifier == BreakpointIDHaltNativeProcess) {
-    // Halt the native process while it runs, as a GPU plug-in does when its
-    // GPU stops. It stays stopped at this breakpoint until the client resumes
-    // it. Wait out a single step as well: an interrupt that comes during one
-    // can be lost to the stop that ends the step.
+    // This test hook simulates a plug-in that halts the host when its GPU
+    // stops. When the client coordinates the group, HaltNativeProcessIfNeeded()
+    // leaves that halt to it. Wait out a single step as well: an interrupt
+    // that comes during one can be lost to the stop that ends the step.
     WhenRunning([this] { return m_native_process.GetCurrentProcess(); },
                 [this] { HaltNativeProcessIfNeeded(); });
   } else if (bp_identifier == BreakpointIDStopGPUWhenRunning) {

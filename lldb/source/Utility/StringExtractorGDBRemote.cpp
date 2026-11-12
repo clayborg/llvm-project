@@ -331,6 +331,8 @@ StringExtractorGDBRemote::GetServerPacketType() const {
       return eServerPacketType_jGPUPluginGetDynamicLoaderLibraryInfo;
     if (PACKET_STARTS_WITH("jGPUPluginSymbols:"))
       return eServerPacketType_jGPUPluginSymbols;
+    if (PACKET_STARTS_WITH("jGPUPluginGroupPolicy:"))
+      return eServerPacketType_jGPUPluginGroupPolicy;
     if (PACKET_MATCHES("jGPUGetKernelInfos"))
       return eServerPacketType_jGPUGetKernelInfos;
     if (PACKET_MATCHES("jLLDBSettings"))
