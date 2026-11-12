@@ -345,6 +345,8 @@ protected:
 
   PacketResult Handle_jGPUPluginSymbols(StringExtractorGDBRemote &packet);
 
+  PacketResult Handle_jGPUPluginGroupPolicy(StringExtractorGDBRemote &packet);
+
   void SetCurrentThreadID(lldb::tid_t tid);
 
   lldb::tid_t GetCurrentThreadID() const;

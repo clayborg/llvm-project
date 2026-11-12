@@ -179,6 +179,24 @@ bool fromJSON(const llvm::json::Value &value, LLDBSettings &data,
 
 llvm::json::Value toJSON(const LLDBSettings &data);
 
+///-----------------------------------------------------------------------------
+/// GPUGroupPolicy
+///
+/// The client's effective group run-control policy, sent to the plug-in in a
+/// jGPUPluginGroupPolicy packet over the CPU GDB remote connection (see
+/// LLDBServerPlugin::SetGroupPolicy).
+///-----------------------------------------------------------------------------
+struct GPUGroupPolicy {
+  /// The GPU plug-in this policy is for.
+  std::string plugin_name;
+  /// True when the client coordinates stops and resumes for this group.
+  bool stop_peers = false;
+};
+
+bool fromJSON(const llvm::json::Value &value, GPUGroupPolicy &data,
+              llvm::json::Path path);
+
+llvm::json::Value toJSON(const GPUGroupPolicy &data);
 
 ///-----------------------------------------------------------------------------
 /// GPUPluginConnectionInfo

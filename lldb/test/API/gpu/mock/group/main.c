@@ -12,6 +12,11 @@ void gpu_stop_when_running(void) {}
 // resumes the GPU without stopping publicly.
 void gpu_dyld_stop_when_running(void) {}
 
+// The mock GPU plug-in sets a breakpoint here, and halts the native process
+// once it runs, as a plug-in does when its GPU stops, unless the client's
+// group stops peers.
+void gpu_halt_native_process(void) {}
+
 enum {
   // Go straight to the next host breakpoint.
   MODE_BREAKPOINT = 0,
@@ -37,6 +42,8 @@ enum {
   MODE_GPU_STOPS_BRIEFLY = 8,
   // Make the GPU stop every 20 calls of host_conditional_breakpoint().
   MODE_GPU_STOPS_DURING_CONDITIONS = 9,
+  // Ask the plug-in to halt the host while the host runs.
+  MODE_PLUGIN_HALTS = 10,
 };
 // The inferior waits on timers for the client and the plug-in, since the test
 // can only change a global while the process is stopped.
@@ -46,6 +53,8 @@ enum {
   DYLD_STOP_WAIT_STEPS = 5,
   // Time for the test to continue the GPU before the next host breakpoint.
   GPU_STOPS_BRIEFLY_WAIT_STEPS = 20,
+  // Time for the plug-in, which checks every 100 ms, to halt the host.
+  PLUGIN_HALT_WAIT_STEPS = 5,
   // How long MODE_SPIN and MODE_GPU_STOPS spin while g_spin is set.
   SPIN_WAIT_STEPS = 300,
 };
@@ -100,6 +109,10 @@ int main(void) {
         gpu_stop_when_running();
       host_conditional_breakpoint();
     }
+  }
+  if (g_mode == MODE_PLUGIN_HALTS) {
+    gpu_halt_native_process();
+    wait_steps(PLUGIN_HALT_WAIT_STEPS);
   }
   if (g_mode == MODE_GPU_STOPS || g_mode == MODE_SPIN)
     for (int i = 0; i < SPIN_WAIT_STEPS && g_spin; ++i)

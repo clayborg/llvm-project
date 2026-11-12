@@ -191,6 +191,7 @@ public:
     eServerPacketType_jGPUPluginBreakpointHit,
     eServerPacketType_jGPUPluginGetDynamicLoaderLibraryInfo,
     eServerPacketType_jGPUPluginSymbols,
+    eServerPacketType_jGPUPluginGroupPolicy,
     eServerPacketType_jGPUGetKernelInfos,
 
     // LLDB extension packets
