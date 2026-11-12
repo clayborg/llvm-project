@@ -142,7 +142,7 @@ private:
   std::unordered_map<Request, std::vector<uint8_t>, Request::Hash> m_memory;
 };
 
-/// A Process whose `ReadMemory` override queries MockMemory.
+/// A Process whose `DoReadMemory` override queries MockMemory.
 struct MockProcess : Process {
   using addr_t = lldb::addr_t;
 
@@ -178,10 +178,7 @@ struct MockProcess : Process {
     return DoReadMemoryImpl(addr_spec.GetValue(), addr_spec.GetSpaceId(), buf,
                             size, error);
   }
-  size_t ReadMemory(const ProcessAddress &process_addr, void *buf, size_t size,
-                    Status &status) override {
-    return DoReadMemory(process_addr, buf, size, status);
-  }
+  bool ShouldUseMemoryCache(const ProcessAddress &) override { return false; }
   bool CanDebug(lldb::TargetSP, bool) override { return true; }
   Status DoDestroy() override { return Status(); }
   llvm::StringRef GetPluginName() override { return ""; }
