@@ -42,6 +42,7 @@
 #include "lldb/Target/Memory.h"
 #include "lldb/Target/MemoryTagManager.h"
 #include "lldb/Target/QueueList.h"
+#include "lldb/Target/StackID.h"
 #include "lldb/Target/ThreadList.h"
 #include "lldb/Target/ThreadPlanStack.h"
 #include "lldb/Target/Trace.h"
@@ -1494,6 +1495,15 @@ public:
   /// alternative to randomly picking FixCode/FixData address. Which could break
   /// platforms where there is a difference (only Arm Thumb at this time).
   lldb::addr_t FixAnyAddress(lldb::addr_t pc);
+
+  /// Compares the call frame addresses of two frames.
+  ///
+  /// \return
+  ///     Younger if \p lhs is younger than \p rhs, Older if it is older, and
+  ///     NoOpinion if the process does not order the frames.
+  virtual CFAComparison CompareCFAs(const StackID &lhs, const StackID &rhs) {
+    return CFAComparison::NoOpinion;
+  }
 
   /// Get the Modification ID of the process.
   ///
