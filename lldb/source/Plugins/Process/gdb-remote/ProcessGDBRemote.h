@@ -369,10 +369,10 @@ protected:
   /// takes the real thread list mutex, which a reader may already hold.
   /// @{
   /// Stop info for the threads that have one, from a stop reply's "jstopinfo".
-  Guarded<StructuredData::ObjectSP, std::mutex> m_jstopinfo;
+  Guarded<ThreadInfosSP, std::mutex> m_jstopinfo;
   /// Full stop info, expedited registers and memory for all threads, from the
   /// "jThreadsInfo" packet.
-  Guarded<StructuredData::ObjectSP, std::mutex> m_jthreadsinfo;
+  Guarded<ThreadInfosSP, std::mutex> m_jthreadsinfo;
   /// @}
   StructuredData::ObjectSP m_plugin_metadata_sp;
   tid_collection m_continue_c_tids;           // 'c' for continue
@@ -459,6 +459,12 @@ protected:
 
   bool GetThreadStopInfoFromJSON(ThreadGDBRemote *thread,
                                  const ThreadInfosSP &thread_infos_sp);
+
+  /// Index a "jstopinfo" or "jThreadsInfo" reply by thread ID.
+  ///
+  /// \return
+  ///     Null if \a json_sp is null. Otherwise the indexed reply.
+  static ThreadInfosSP IndexThreadInfos(StructuredData::ObjectSP json_sp);
 
   /// Set the stop info of the thread that \a thread_dict describes.
   ///
