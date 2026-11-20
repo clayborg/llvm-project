@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "lldb/Core/Module.h"
+#include "lldb/Core/ModuleList.h"
 #include "lldb/Core/PluginManager.h"
 #include "lldb/Core/Section.h"
 #include "lldb/Symbol/ObjectFile.h"
@@ -15,6 +16,7 @@
 #include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
+#include "llvm/ADT/StringExtras.h"
 
 #include "DynamicLoaderGDBRemoteGPU.h"
 #include "Plugins/Process/gdb-remote/ProcessGDBRemote.h"
@@ -58,6 +60,33 @@ bool DynamicLoaderGDBRemoteGPU::HandleStopReasonDynamicLoader() {
   return LoadModulesFromGDBServer(false);
 }
 
+static ModuleSpec GetModuleSpec(const GPUDynamicLoaderLibraryInfo &info,
+                                DataBufferSP data_sp = nullptr) {
+  UUID uuid;
+  if (info.uuid_str)
+    uuid.SetFromStringRef(*info.uuid_str);
+  ModuleSpec module_spec(FileSpec(info.pathname), uuid, std::move(data_sp));
+  if (info.file_offset)
+    module_spec.SetObjectOffset(*info.file_offset);
+  if (info.file_size)
+    module_spec.SetObjectSize(*info.file_size);
+  return module_spec;
+}
+
+// An empty ModuleSpec (no path and no UUID) matches every module in a target.
+static bool NamesLibrary(const ModuleSpec &module_spec) {
+  return module_spec.GetFileSpec() || module_spec.GetUUID().IsValid();
+}
+
+// Target::ModulesDidUnload only unloads top-level sections, whereas
+// GPUSectionInfo::names can load nested child sections directly.
+static void UnloadNestedSections(Target &target, const Section &section) {
+  for (const SectionSP &child_sp : section.GetChildren()) {
+    target.SetSectionUnloaded(child_sp);
+    UnloadNestedSections(target, *child_sp);
+  }
+}
+
 bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
   Log *log = GetLog(LLDBLog::DynamicLoader);
 
@@ -88,8 +117,6 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
     args.plugin_name = process_settings->gpu_plugin_name;
   }
 
-  ModuleList loaded_module_list;
-  Target &target = m_process->GetTarget();
   if (send_process == nullptr)
     return false;
   std::optional<GPUDynamicLoaderResponse> response =
@@ -98,10 +125,48 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
     LLDB_LOG(log, "Failed to get dynamic loading info from GDB server");
     return false;
   }
-  for (const GPUDynamicLoaderLibraryInfo &info : response->library_infos) {
+
+  // Process consecutive load and unload runs in order so unloads clear
+  // sections and breakpoint sites before a subsequent load reuses the same
+  // addresses.
+  llvm::ArrayRef<GPUDynamicLoaderLibraryInfo> infos = response->library_infos;
+  while (!infos.empty()) {
+    const bool load = infos.front().load;
+    llvm::ArrayRef<GPUDynamicLoaderLibraryInfo> run =
+        infos.take_while([load](const GPUDynamicLoaderLibraryInfo &info) {
+          return info.load == load;
+        });
+    infos = infos.drop_front(run.size());
+    if (load)
+      LoadLibraries(run);
+    else
+      UnloadLibraries(run);
+  }
+  return true; // Handled the request.
+}
+
+void DynamicLoaderGDBRemoteGPU::LoadLibraries(
+    llvm::ArrayRef<GPUDynamicLoaderLibraryInfo> infos) {
+  Log *log = GetLog(LLDBLog::DynamicLoader);
+  Target &target = m_process->GetTarget();
+  TargetSP cpu_target_sp = target.GetNativeTargetForGPU();
+  ProcessSP cpu_process_sp;
+  if (cpu_target_sp)
+    cpu_process_sp = cpu_target_sp->GetProcessSP();
+
+  ModuleList loaded_module_list;
+  for (const GPUDynamicLoaderLibraryInfo &info : infos) {
+    ModuleSpec module_spec = GetModuleSpec(info);
+    if (!NamesLibrary(module_spec)) {
+      LLDB_LOG(log, "Ignoring a library to load with no path and no UUID");
+      continue;
+    }
+    // Reuse an existing module if the plug-in is loading additional sections
+    // for it, avoiding an unnecessary memory read below.
+    ModuleSP module_sp = target.GetImages().FindFirstModule(module_spec);
+
     std::shared_ptr<DataBufferHeap> data_sp;
-    // Read the object file from memory if requested.
-    if (info.load && info.native_memory_address && info.native_memory_size) {
+    if (!module_sp && info.native_memory_address && info.native_memory_size) {
       LLDB_LOG(log, "Reading \"{0}\" from memory at {1:x}", info.pathname,
                *info.native_memory_address);
       if (cpu_target_sp) {
@@ -126,31 +191,26 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
                  info.pathname, *info.native_memory_address);
       }
     }
-    // Extract the UUID if available.
-    UUID uuid;
-    if (info.uuid_str)
-      uuid.SetFromStringRef(*info.uuid_str);
-    // Create a module specification from the info we got.
-    ModuleSpec module_spec(FileSpec(info.pathname), uuid, data_sp);
-    if (info.file_offset)
-      module_spec.SetObjectOffset(*info.file_offset);
-    if (info.file_size)
-      module_spec.SetObjectSize(*info.file_size);
 
-    // Unload shared libraries
-    if (!info.load) {
-      ModuleList matching_module_list;
-      target.GetImages().FindModules(module_spec, matching_module_list);
-      matching_module_list.ForEach([this](const ModuleSP &module_sp) -> IterationAction {
-        UnloadSections(module_sp);
-        return IterationAction::Continue; // Keep iterating
-      });
-      continue;
+    // Add with notify=false so ModulesDidLoad runs once below after section
+    // load addresses are set.
+    bool added_to_target = false;
+    if (!module_sp) {
+      if (data_sp) {
+        // Keep in-memory images out of the shared module cache so unloaded
+        // modules can be freed and reloads don't reuse stale data.
+        module_sp = std::make_shared<Module>(GetModuleSpec(info, data_sp));
+        if (module_sp->GetObjectFile()) {
+          target.GetImages().Append(module_sp, /*notify=*/false);
+          added_to_target = true;
+        } else {
+          module_sp.reset();
+        }
+      } else {
+        module_sp = target.GetOrCreateModule(module_spec, /*notify=*/false);
+        added_to_target = static_cast<bool>(module_sp);
+      }
     }
-
-    // Get or create the module from the module spec.
-    ModuleSP module_sp = target.GetOrCreateModule(module_spec,
-                                                  /*notify=*/true);
     if (module_sp) {
       LLDB_LOG(log, "Created module for \"{0}\": {1:x}", info.pathname,
                module_sp.get());
@@ -183,13 +243,14 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
               break;
           }
           if (section_sp) {
-            LLDB_LOG(log, "Loading module \"{0}\" section \"{1} to {2:x}",
+            LLDB_LOG(log, "Loading module \"{0}\" section \"{1}\" to {2:x}",
                      info.pathname, section_sp->GetName(), sect.load_address);
-            changed = target.SetSectionLoadAddress(
-                section_sp, sect.load_address, warn_multiple);
+            if (target.SetSectionLoadAddress(section_sp, sect.load_address,
+                                             warn_multiple))
+              changed = true;
           } else {
-            LLDB_LOG(log, "Failed to find section \"{0}\"",
-                     section_sp->GetName());
+            LLDB_LOG(log, "Failed to find section \"{0}\" in module \"{1}\"",
+                     llvm::join(sect.names, "/"), info.pathname);
           }
         }
       } else {
@@ -197,7 +258,7 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
         // this binary at the file addresses with no offset.
         module_sp->SetLoadAddress(target, 0, true /*value_is_offset*/, changed);
       }
-      if (changed) {
+      if (changed || added_to_target) {
         LLDB_LOG(log, "Module \"{0}\" was loaded, notifying target",
                  info.pathname);
         loaded_module_list.AppendIfNeeded(module_sp);
@@ -205,7 +266,45 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
     }
   }
   target.ModulesDidLoad(loaded_module_list);
-  return true; // Handled the request.
+}
+
+void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
+    llvm::ArrayRef<GPUDynamicLoaderLibraryInfo> infos) {
+  Log *log = GetLog(LLDBLog::DynamicLoader);
+  Target &target = m_process->GetTarget();
+
+  ModuleList reloadable_module_list;
+  ModuleList discarded_module_list;
+  for (const GPUDynamicLoaderLibraryInfo &info : infos) {
+    ModuleSpec module_spec = GetModuleSpec(info);
+    if (!NamesLibrary(module_spec)) {
+      LLDB_LOG(log, "Ignoring a library to unload with no path and no UUID");
+      continue;
+    }
+    LLDB_LOG(log, "Unloading module \"{0}\"", info.pathname);
+    ModuleList matching_module_list;
+    target.GetImages().FindModules(module_spec, matching_module_list);
+    if (matching_module_list.IsEmpty())
+      LLDB_LOG(log, "No module to unload for \"{0}\"", info.pathname);
+
+    for (const ModuleSP &module_sp : matching_module_list.Modules()) {
+      // Remove before notifying so eBroadcastBitModulesUnloaded listeners see
+      // the updated image list.
+      target.GetImages().Remove(module_sp, /*notify=*/false);
+      if (const SectionList *sections = module_sp->GetSectionList())
+        for (const SectionSP &section_sp : *sections)
+          UnloadNestedSections(target, *section_sp);
+      // Keep unresolved breakpoint locations for cached (file-backed) modules
+      // so location state survives reload; delete them for uncached in-memory
+      // modules since a reload always creates a new Module.
+      if (ModuleList::ModuleIsInCache(module_sp.get()))
+        reloadable_module_list.Append(module_sp);
+      else
+        discarded_module_list.Append(module_sp);
+    }
+  }
+  target.ModulesDidUnload(reloadable_module_list, /*delete_locations=*/false);
+  target.ModulesDidUnload(discarded_module_list, /*delete_locations=*/true);
 }
 
 ThreadPlanSP

@@ -12,7 +12,9 @@
 #include "lldb/Target/DynamicLoader.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Utility/FileSpec.h"
+#include "lldb/Utility/GPUGDBRemotePackets.h"
 #include "lldb/Utility/UUID.h"
+#include "llvm/ADT/ArrayRef.h"
 
 /// A dynamic loader class for lldb-server GPU plug-ins.
 ///
@@ -70,6 +72,12 @@ private:
   /// \returns True if the GDB server supports the packet named 
   ///     "jGPUPluginGetDynamicLoaderLibraryInfo", false otherwise.
   bool LoadModulesFromGDBServer(bool full);
+
+  void LoadLibraries(
+      llvm::ArrayRef<lldb_private::GPUDynamicLoaderLibraryInfo> infos);
+
+  void UnloadLibraries(
+      llvm::ArrayRef<lldb_private::GPUDynamicLoaderLibraryInfo> infos);
 };
 
 #endif // LLDB_SOURCE_PLUGINS_DYNAMICLOADER_STATIC_DYNAMICLOADERGDBREMOTEGPU_H

@@ -1017,6 +1017,23 @@ public:
                       RegisterValue &reg_value) {
     return std::nullopt; // This platform doesn't support virtual registers.
   }
+
+  /// Called when modules are unloaded, replaced, or cleared on target
+  /// destruction. Platforms that cache per-module state (e.g. virtual register
+  /// maps) can override this to evict stale entries.
+  ///
+  /// May be called from any thread or during Target::Destroy(), so overrides
+  /// must not call back into \a target. Other targets may still hold
+  /// references to modules in \a module_list.
+  ///
+  /// \param[in] target
+  ///     The target that \a module_list is gone from.
+  ///
+  /// \param[in] module_list
+  ///     The modules that are gone. Another target may still have them.
+  virtual void ModulesDidUnload(Target &target, const ModuleList &module_list) {
+  }
+
 protected:
   /// Create a list of ArchSpecs with the given OS and a architectures. The
   /// vendor field is left as an "unspecified unknown".

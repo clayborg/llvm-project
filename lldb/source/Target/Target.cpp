@@ -380,6 +380,10 @@ void Target::Destroy() {
   std::lock_guard<std::recursive_mutex> guard(m_mutex);
   m_valid = false;
   DeleteCurrentProcess();
+  // Notify the platform before resetting it; ClearModules() below skips
+  // ModulesDidUnload() because m_valid is already false.
+  if (m_platform_sp && m_images.GetSize())
+    m_platform_sp->ModulesDidUnload(*this, m_images);
   m_platform_sp.reset();
   m_arch = ArchSpec();
   ClearModules(true);
@@ -1878,6 +1882,11 @@ void Target::NotifyModuleUpdated(const ModuleList &module_list,
                                                             new_module_sp);
     m_internal_breakpoint_list.UpdateBreakpointsWhenModuleIsReplaced(
         old_module_sp, new_module_sp);
+    if (m_platform_sp) {
+      ModuleList old_module_list;
+      old_module_list.Append(old_module_sp);
+      m_platform_sp->ModulesDidUnload(*this, old_module_list);
+    }
   }
 }
 
@@ -1927,6 +1936,8 @@ void Target::SymbolsDidLoad(ModuleList &module_list) {
 void Target::ModulesDidUnload(ModuleList &module_list, bool delete_locations) {
   if (m_valid && module_list.GetSize()) {
     UnloadModuleSections(module_list);
+    if (m_platform_sp)
+      m_platform_sp->ModulesDidUnload(*this, module_list);
     auto data_sp =
         std::make_shared<TargetEventData>(shared_from_this(), module_list);
     BroadcastEvent(eBroadcastBitModulesUnloaded, data_sp);
@@ -1953,7 +1964,11 @@ void Target::ModulesDidUnload(ModuleList &module_list, bool delete_locations) {
 
           // eTypeExecutable: when debugged binary was rebuilt
           // eTypeSharedLibrary: if dylib was re-loaded
-          return module.FileHasChanged() &&
+          // A module outside the shared module cache, such as one read from
+          // memory, has no other owner. It is torn down when it leaves the
+          // target, whether or not its file changed.
+          return (module.FileHasChanged() ||
+                  !ModuleList::ModuleIsInCache(&module)) &&
                  (type == ObjectFile::eTypeObjectFile ||
                   type == ObjectFile::eTypeExecutable ||
                   type == ObjectFile::eTypeSharedLibrary);
