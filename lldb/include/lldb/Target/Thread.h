@@ -1169,7 +1169,7 @@ public:
   bool GetIsActive() const { return m_active; }
   void SetIsActive(bool b) { m_active = b; }
 
-  lldb::ThreadGroupSP GetSIMDThreadGroup() const;
+  lldb::ThreadSuiteSP GetSIMDThreadSuite() const;
 
   // Get the originating thread's index ID.
   // In the case of an "extended" thread -- a thread which represents the stack

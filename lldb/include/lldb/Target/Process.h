@@ -2348,10 +2348,10 @@ public:
 
   ThreadList &GetThreadList() { return m_thread_list; }
 
-  /// Given a thread ID, return the SIMD thread group that contains it.
-  /// If the thread is not in a SIMD thread group, return an invalid shared
+  /// Given a thread ID, return the SIMD thread suite that contains it.
+  /// If the thread is not in a SIMD thread suite, return an invalid shared
   /// pointer.
-  lldb::ThreadGroupSP GetSIMDThreadGroup(lldb::tid_t simd_id);
+  lldb::ThreadSuiteSP GetSIMDThreadSuite(lldb::tid_t simd_id);
 
   StopPointSiteList<lldb_private::WatchpointResource> &
   GetWatchpointResourceList() {
@@ -3435,8 +3435,8 @@ protected:
 
   std::vector<AddressSpaceInfo> m_address_spaces;
 
-  std::map<lldb::tid_t, lldb::ThreadGroupSP> m_simd_thread_group_map;
-  std::mutex m_simd_thread_group_map_mutex;
+  std::map<lldb::tid_t, lldb::ThreadSuiteSP> m_simd_thread_suite_map;
+  std::mutex m_simd_thread_suite_map_mutex;
 
   size_t RemoveBreakpointOpcodesFromBuffer(lldb::addr_t addr, size_t size,
                                            uint8_t *buf) const;
