@@ -1184,6 +1184,10 @@ HANDLE_DW_LNE(0x02, set_address)
 HANDLE_DW_LNE(0x03, define_file)
 // New in DWARF v4:
 HANDLE_DW_LNE(0x04, set_discriminator)
+// NVIDIA extensions describing inlined functions in line tables, which
+// cuda-gdb calls DW_LNE_inlined_call and DW_LNE_set_function_name.
+HANDLE_DW_LNE(0x90, NVIDIA_inlined_call)
+HANDLE_DW_LNE(0x91, NVIDIA_set_function_name)
 
 // Line Number Standard Opcode Encodings.
 HANDLE_DW_LNS(0x00, extended_op)

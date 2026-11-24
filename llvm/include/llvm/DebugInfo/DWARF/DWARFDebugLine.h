@@ -92,6 +92,10 @@ public:
     std::vector<uint8_t> StandardOpcodeLengths;
     std::vector<DWARFFormValue> IncludeDirectories;
     std::vector<FileNameEntry> FileNames;
+    /// NVIDIA extension: the .debug_str offset after the file name table that
+    /// the function names of DW_LNE_NVIDIA_inlined_call and
+    /// DW_LNE_NVIDIA_set_function_name are relative to.
+    std::optional<uint64_t> NVIDIADebugStrBase;
 
     const dwarf::FormParams getFormParams() const { return FormParams; }
     uint16_t getVersion() const { return FormParams.Version; }
@@ -310,6 +314,33 @@ public:
     RowVector Rows;
     SequenceVector Sequences;
 
+    /// The NVIDIA inline information of a row, from DW_LNE_NVIDIA_inlined_call
+    /// and DW_LNE_NVIDIA_set_function_name, resolved the way cuda-gdb does.
+    struct NVIDIAInlineInfo {
+      /// The row's inline context: the 1-based index, within the row's
+      /// sequence and counting the row itself, of the row whose file and line
+      /// are the call site. 0 if the row is not inlined.
+      uint64_t Context = 0;
+      /// The .debug_str offset of the inlined function's name, relative to
+      /// Prologue.NVIDIADebugStrBase.
+      uint64_t FunctionNameOffset = 0;
+      /// The inlined function's name, if Context is set and the name is in
+      /// .debug_str.
+      StringRef FunctionName;
+      /// The index in Rows of the call-site row, set only if Context names a
+      /// row of the sequence. cuda-gdb shows a row as inlined only then.
+      std::optional<uint32_t> CallSiteRow;
+    };
+    /// Parallel to Rows when the table uses the NVIDIA inline opcodes,
+    /// otherwise empty.
+    std::vector<NVIDIAInlineInfo> NVIDIAInlineRows;
+
+    /// The NVIDIA inline information of row \p RowIndex, if the table has any.
+    const NVIDIAInlineInfo *getNVIDIAInlineInfo(uint32_t RowIndex) const {
+      return RowIndex < NVIDIAInlineRows.size() ? &NVIDIAInlineRows[RowIndex]
+                                                : nullptr;
+    }
+
   private:
     uint32_t findRowInSeq(const DWARFDebugLine::Sequence &Seq,
                           object::SectionedAddress Address) const;
@@ -406,6 +437,9 @@ private:
 
     LLVM_ABI void resetRowAndSequence(uint64_t Offset);
     LLVM_ABI void appendRowToMatrix();
+    /// Record the NVIDIA inline information of the row just added at
+    /// \p RowNumber.
+    LLVM_ABI void appendNVIDIAInlineInfo(unsigned RowNumber);
 
     struct AddrOpIndexDelta {
       uint64_t AddrOffset;
@@ -444,6 +478,12 @@ private:
     struct LineTable *LineTable;
     struct Row Row;
     struct Sequence Sequence;
+    /// The NVIDIA inline context and function name registers. Like cuda-gdb,
+    /// they persist until changed or until the end of the sequence.
+    uint64_t NVIDIAContext = 0;
+    uint64_t NVIDIAFunctionName = 0;
+    /// The .debug_str section that NVIDIA function names are read from.
+    StringRef DebugStr;
 
   private:
     uint64_t LineTableOffset;
