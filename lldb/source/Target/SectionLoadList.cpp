@@ -70,12 +70,11 @@ bool SectionLoadList::SetSectionLoadAddress(const lldb::SectionSP &section,
   ModuleSP module_sp = section->GetModule();
 
   if (!module_sp) {
-    LLDB_LOGF(
-        log,
-        "SectionLoadList::%s (section = %p (%s), load_addr = 0x%16.16" PRIx64
-        ") error: module has been deleted",
-        __FUNCTION__, static_cast<void *>(section.get()),
-        section->GetName().AsCString(), load_addr.GetValue());
+    LLDB_LOG(log,
+             "SectionLoadList::{0} (section = {1} ({2}), load_addr = {3:x}) "
+             "error: module has been deleted",
+             __FUNCTION__, static_cast<void *>(section.get()),
+             section->GetName(), load_addr);
     return false;
   }
 
@@ -131,9 +130,9 @@ bool SectionLoadList::SetSectionLoadAddress(const lldb::SectionSP &section,
 
   // Remove the old address->section entry if there was one, unless another
   // section has taken that address since.
-  if (old_load_addr) {
+  if (old_load_addr != LLDB_INVALID_ADDRESS && old_load_addr != load_addr) {
     addr_to_sect_collection::iterator old_pos =
-        m_addr_to_sect.find(*old_load_addr);
+        m_addr_to_sect.find(old_load_addr);
     if (old_pos != m_addr_to_sect.end() && old_pos->second == section)
       m_addr_to_sect.erase(old_pos);
   }
