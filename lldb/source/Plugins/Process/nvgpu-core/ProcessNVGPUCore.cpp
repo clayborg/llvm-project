@@ -94,20 +94,16 @@ bool ProcessNVGPUCore::CanDebug(TargetSP target_sp,
                                 bool plugin_specified_by_name) {
   if (!m_core_module_sp && FileSystem::Instance().Exists(m_core_file)) {
     ModuleSpec core_module_spec(m_core_file, target_sp->GetArchitecture());
-    Status error(ModuleList::GetSharedModule(core_module_spec, m_core_module_sp,
-                                             nullptr, nullptr));
-    // A spec without bounds also matches a module made from a slice of this
-    // file. LoadCubinModules keeps the core's cubins out of the shared module
-    // cache, but if the lookup still hands back a slice, build the whole-file
-    // module directly.
-    if (m_core_module_sp && m_core_module_sp->GetObjectOffset() != 0)
-      m_core_module_sp = std::make_shared<Module>(core_module_spec);
-    if (m_core_module_sp) {
-      ObjectFile *core_objfile = m_core_module_sp->GetObjectFile();
-      if (core_objfile && core_objfile->GetType() == ObjectFile::eTypeCoreFile)
-        return true;
-      m_core_module_sp.reset();
-    }
+    // Make the core module for this process alone rather than getting it from
+    // the shared module cache. The cache keys by path and checks only the
+    // file's modification time, so a core regenerated at the same path with the
+    // same timestamp would reuse the earlier core's state and section offsets,
+    // and deleting the target would leave the core mapped in the cache.
+    m_core_module_sp = std::make_shared<Module>(core_module_spec);
+    ObjectFile *core_objfile = m_core_module_sp->GetObjectFile();
+    if (core_objfile && core_objfile->GetType() == ObjectFile::eTypeCoreFile)
+      return true;
+    m_core_module_sp.reset();
   }
   return false;
 }
