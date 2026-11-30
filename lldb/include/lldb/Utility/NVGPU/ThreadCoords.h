@@ -30,6 +30,14 @@ struct Dim3u {
   uint32_t z;
 };
 
+inline bool operator==(const Dim3u &lhs, const Dim3u &rhs) {
+  return lhs.x == rhs.x && lhs.y == rhs.y && lhs.z == rhs.z;
+}
+
+inline bool operator!=(const Dim3u &lhs, const Dim3u &rhs) {
+  return !(lhs == rhs);
+}
+
 template <typename T> Dim3u ToDim3u(const T &dim) {
   return {dim.x, dim.y, dim.z};
 }
@@ -39,6 +47,14 @@ struct ClusterInfo {
   Dim3u idx;
   Dim3u dim;
 };
+
+inline bool operator==(const ClusterInfo &lhs, const ClusterInfo &rhs) {
+  return lhs.idx == rhs.idx && lhs.dim == rhs.dim;
+}
+
+inline bool operator!=(const ClusterInfo &lhs, const ClusterInfo &rhs) {
+  return !(lhs == rhs);
+}
 
 /// The physical location of a CUDA thread. An absent field is unknown.
 struct PhysicalCoords {

@@ -1590,10 +1590,8 @@ static bool
 CoordinateGroupMatches(const std::optional<nvgpu::Dim3u> &actual,
                        const GPUDim3 &requested,
                        const std::optional<nvgpu::Dim3u> &inherited) {
-  if (inherited) {
-    return actual && actual->x == inherited->x && actual->y == inherited->y &&
-           actual->z == inherited->z;
-  }
+  if (inherited)
+    return actual == inherited;
   if (requested.IsEmpty())
     return true;
   return actual && CoordinateMatches(actual->x, requested.x) &&
