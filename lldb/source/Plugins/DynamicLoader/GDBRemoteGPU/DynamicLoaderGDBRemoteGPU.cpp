@@ -73,18 +73,9 @@ static ModuleSpec GetModuleSpec(const GPUDynamicLoaderLibraryInfo &info,
   return module_spec;
 }
 
-// An empty ModuleSpec (no path and no UUID) matches every module in a target.
-static bool NamesLibrary(const ModuleSpec &module_spec) {
+// A ModuleSpec with no path and no UUID matches every module in a target.
+static bool HasPathOrUUID(const ModuleSpec &module_spec) {
   return module_spec.GetFileSpec() || module_spec.GetUUID().IsValid();
-}
-
-// Target::ModulesDidUnload only unloads top-level sections, whereas
-// GPUSectionInfo::names can load nested child sections directly.
-static void UnloadNestedSections(Target &target, const Section &section) {
-  for (const SectionSP &child_sp : section.GetChildren()) {
-    target.SetSectionUnloaded(child_sp);
-    UnloadNestedSections(target, *child_sp);
-  }
 }
 
 bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
@@ -157,7 +148,7 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
   ModuleList loaded_module_list;
   for (const GPUDynamicLoaderLibraryInfo &info : infos) {
     ModuleSpec module_spec = GetModuleSpec(info);
-    if (!NamesLibrary(module_spec)) {
+    if (!HasPathOrUUID(module_spec)) {
       LLDB_LOG(log, "Ignoring a library to load with no path and no UUID");
       continue;
     }
@@ -204,6 +195,8 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
           target.GetImages().Append(module_sp, /*notify=*/false);
           added_to_target = true;
         } else {
+          LLDB_LOG(log, "No object file in the memory image of \"{0}\"",
+                   info.pathname);
           module_sp.reset();
         }
       } else {
@@ -212,7 +205,8 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
       }
     }
     if (module_sp) {
-      LLDB_LOG(log, "Created module for \"{0}\": {1:x}", info.pathname,
+      LLDB_LOG(log, "{0} module for \"{1}\": {2:x}",
+               added_to_target ? "Added" : "Reusing", info.pathname,
                module_sp.get());
       bool changed = false;
       if (info.load_address) {
@@ -277,7 +271,7 @@ void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
   ModuleList discarded_module_list;
   for (const GPUDynamicLoaderLibraryInfo &info : infos) {
     ModuleSpec module_spec = GetModuleSpec(info);
-    if (!NamesLibrary(module_spec)) {
+    if (!HasPathOrUUID(module_spec)) {
       LLDB_LOG(log, "Ignoring a library to unload with no path and no UUID");
       continue;
     }
@@ -291,12 +285,9 @@ void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
       // Remove before notifying so eBroadcastBitModulesUnloaded listeners see
       // the updated image list.
       target.GetImages().Remove(module_sp, /*notify=*/false);
-      if (const SectionList *sections = module_sp->GetSectionList())
-        for (const SectionSP &section_sp : *sections)
-          UnloadNestedSections(target, *section_sp);
-      // Keep unresolved breakpoint locations for cached (file-backed) modules
-      // so location state survives reload; delete them for uncached in-memory
-      // modules since a reload always creates a new Module.
+      // A cached module comes back as the same Module when it is
+      // loaded again, so keep its unresolved breakpoint locations and their
+      // options. An in-memory module is never reused, so delete its locations.
       if (ModuleList::ModuleIsInCache(module_sp.get()))
         reloadable_module_list.Append(module_sp);
       else

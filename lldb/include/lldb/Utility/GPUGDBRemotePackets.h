@@ -316,6 +316,18 @@ struct GPUDynamicLoaderLibraryInfo {
   std::optional<std::string> uuid_str;
   /// Set to true if this shared library is being loaded, false if the library
   /// is being unloaded.
+  ///
+  /// An unload names the library the way its load did. If \a uuid_str is set,
+  /// the client matches modules by UUID alone. Otherwise it matches them by
+  /// \a pathname and, when they are set, by \a file_offset and \a file_size.
+  /// It removes every module in the target that matches, so an entry with only
+  /// a \a pathname removes every slice of that file. Give each loaded library
+  /// its own UUID, \a pathname, or slice of a file, for example by adding a
+  /// suffix or the address of an in-memory image to its name. The client
+  /// ignores an entry that has no \a pathname and no \a uuid_str.
+  ///
+  /// The client applies the entries of one reply in order. A reply can unload
+  /// a library and then load another one at the same addresses.
   bool load = true;
   /// The address where the object file is loaded. This value only be checked
   /// if \a load is true and will be ignored if \a load is false. If this member

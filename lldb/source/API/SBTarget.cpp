@@ -2244,16 +2244,9 @@ SBError SBTarget::ClearModuleLoadAddress(lldb::SBModule module) {
       if (objfile) {
         SectionList *section_list = objfile->GetSectionList();
         if (section_list) {
-          ProcessSP process_sp(target_sp->GetProcessSP());
-
-          bool changed = false;
-          const size_t num_sections = section_list->GetSize();
-          for (size_t sect_idx = 0; sect_idx < num_sections; ++sect_idx) {
-            SectionSP section_sp(section_list->GetSectionAtIndex(sect_idx));
-            if (section_sp)
-              changed |= target_sp->SetSectionUnloaded(section_sp);
-          }
-          if (changed) {
+          // The target unloads the module's sections at every level, so a
+          // section that was loaded by itself is unloaded with the rest.
+          if (target_sp->UnloadModuleSections(module_sp) > 0) {
             ModuleList module_list;
             module_list.Append(module_sp);
             target_sp->ModulesDidUnload(module_list, false);

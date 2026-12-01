@@ -551,6 +551,36 @@ class TargetAPITestCase(TestBase):
             )
 
     @no_debug_info_test
+    def test_clear_module_load_address_unloads_nested_section(self):
+        """ClearModuleLoadAddress unloads a section that was loaded by itself,
+        and not through the segment that contains it."""
+        exe = self.getBuildArtifact("nested-section.out")
+        self.yaml2obj("nested-section.yaml", exe)
+        target = self.dbg.CreateTarget(exe)
+        self.assertTrue(target, VALID_TARGET)
+
+        module = target.GetModuleAtIndex(0)
+        text = module.FindSection(".text")
+        self.assertTrue(text.IsValid(), "the module has a .text section")
+        self.assertTrue(
+            text.GetParent().IsValid(), ".text is nested in a PT_LOAD segment"
+        )
+
+        load_addr = 0x10000
+        self.assertSuccess(target.SetSectionLoadAddress(text, load_addr))
+        self.assertEqual(
+            target.ResolveLoadAddress(load_addr).GetSection().GetName(),
+            ".text",
+            "the section at the load address of .text",
+        )
+
+        self.assertSuccess(target.ClearModuleLoadAddress(module))
+        self.assertFalse(
+            target.ResolveLoadAddress(load_addr).GetSection().IsValid(),
+            ".text is still loaded after ClearModuleLoadAddress",
+        )
+
+    @no_debug_info_test
     def test_setting_selected_target_with_invalid_target(self):
         """Make sure we don't crash when trying to select invalid target."""
         target = lldb.SBTarget()

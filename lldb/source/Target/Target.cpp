@@ -380,10 +380,6 @@ void Target::Destroy() {
   std::lock_guard<std::recursive_mutex> guard(m_mutex);
   m_valid = false;
   DeleteCurrentProcess();
-  // Notify the platform before resetting it; ClearModules() below skips
-  // ModulesDidUnload() because m_valid is already false.
-  if (m_platform_sp && m_images.GetSize())
-    m_platform_sp->ModulesDidUnload(*this, m_images);
   m_platform_sp.reset();
   m_arch = ArchSpec();
   ClearModules(true);
@@ -1882,11 +1878,6 @@ void Target::NotifyModuleUpdated(const ModuleList &module_list,
                                                             new_module_sp);
     m_internal_breakpoint_list.UpdateBreakpointsWhenModuleIsReplaced(
         old_module_sp, new_module_sp);
-    if (m_platform_sp) {
-      ModuleList old_module_list;
-      old_module_list.Append(old_module_sp);
-      m_platform_sp->ModulesDidUnload(*this, old_module_list);
-    }
   }
 }
 
@@ -1936,8 +1927,6 @@ void Target::SymbolsDidLoad(ModuleList &module_list) {
 void Target::ModulesDidUnload(ModuleList &module_list, bool delete_locations) {
   if (m_valid && module_list.GetSize()) {
     UnloadModuleSections(module_list);
-    if (m_platform_sp)
-      m_platform_sp->ModulesDidUnload(*this, module_list);
     auto data_sp =
         std::make_shared<TargetEventData>(shared_from_this(), module_list);
     BroadcastEvent(eBroadcastBitModulesUnloaded, data_sp);
@@ -1965,8 +1954,8 @@ void Target::ModulesDidUnload(ModuleList &module_list, bool delete_locations) {
           // eTypeExecutable: when debugged binary was rebuilt
           // eTypeSharedLibrary: if dylib was re-loaded
           // A module outside the shared module cache, such as one read from
-          // memory, has no other owner. It is torn down when it leaves the
-          // target, whether or not its file changed.
+          // memory, is usually freed when it leaves the target, so its types
+          // can be gone whether or not its file changed.
           return (module.FileHasChanged() ||
                   !ModuleList::ModuleIsInCache(&module)) &&
                  (type == ObjectFile::eTypeObjectFile ||
@@ -3396,6 +3385,19 @@ bool Target::SetSectionLoadAddress(const SectionSP &section_sp,
   return false; // Return false to indicate nothing changed
 }
 
+// Unload each section in \a sections and all of its children. A loader can
+// load a child section by itself, such as an ELF section inside a PT_LOAD
+// segment, and the module's top-level sections do not cover it.
+static size_t UnloadSections(SectionLoadHistory &history, uint32_t stop_id,
+                             const SectionList &sections) {
+  size_t unload_count = 0;
+  for (const SectionSP &section_sp : sections) {
+    unload_count += history.SetSectionUnloaded(stop_id, section_sp);
+    unload_count += UnloadSections(history, stop_id, section_sp->GetChildren());
+  }
+  return unload_count;
+}
+
 size_t Target::UnloadModuleSections(const ModuleList &module_list) {
   size_t section_unload_count = 0;
   size_t num_modules = module_list.GetSize();
@@ -3414,15 +3416,9 @@ size_t Target::UnloadModuleSections(const lldb::ModuleSP &module_sp) {
   else
     stop_id = m_section_load_history.GetLastStopID();
   SectionList *sections = module_sp->GetSectionList();
-  size_t section_unload_count = 0;
-  if (sections) {
-    const uint32_t num_sections = sections->GetNumSections(0);
-    for (uint32_t i = 0; i < num_sections; ++i) {
-      section_unload_count += m_section_load_history.SetSectionUnloaded(
-          stop_id, sections->GetSectionAtIndex(i));
-    }
-  }
-  return section_unload_count;
+  if (!sections)
+    return 0;
+  return UnloadSections(m_section_load_history, stop_id, *sections);
 }
 
 bool Target::SetSectionUnloaded(const lldb::SectionSP &section_sp) {
