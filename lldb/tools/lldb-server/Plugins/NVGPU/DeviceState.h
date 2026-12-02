@@ -222,6 +222,14 @@ public:
   bool HasException() const { return m_exception.has_value(); }
 
   /// \return
+  ///     Exception information of this warp, or nullptr if no exception
+  ///     occurred. Unlike ThreadState::GetException, this is set for every
+  ///     lane of the warp, not only for the lanes active at the exception.
+  const ExceptionInfo *GetException() const {
+    return m_exception ? &*m_exception : nullptr;
+  }
+
+  /// \return
   ///     A reference to the collection of threads.
   llvm::MutableArrayRef<ThreadState> GetThreads() const { return m_threads; }
 
