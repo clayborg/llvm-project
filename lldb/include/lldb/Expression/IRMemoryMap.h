@@ -15,6 +15,7 @@
 #include "llvm/Support/Error.h"
 
 #include <map>
+#include <optional>
 
 namespace lldb_private {
 
@@ -41,23 +42,36 @@ public:
     eAllocationPolicyInvalid =
         0, ///< It is an error for an allocation to have this policy.
     eAllocationPolicyHostOnly, ///< This allocation was created in the host and
-                               ///will never make it into the process.
+                               /// will never make it into the process.
     ///< It is an error to create other types of allocations while such
-    ///allocations exist.
+    /// allocations exist.
     eAllocationPolicyMirror, ///< The intent is that this allocation exist both
-                             ///in the host and the process and have
+                             /// in the host and the process and have
                              ///< the same content in both.
-    eAllocationPolicyProcessOnly ///< The intent is that this allocation exist
-                                 ///only in the process.
+    eAllocationPolicyProcessOnly, ///< The intent is that this allocation
+                                  /// exist only in the process.
+    eAllocationPolicyAlias ///< The allocation has no memory of its own: it is a
+                           /// view of process memory at another address, which
+                           /// can be in another address space.
   };
 
   // If 'policy' is 'eAllocationPolicyMirror' but it is impossible to allocate
   // memory in the process, 'eAllocationPolicyHostOnly' will be used instead.
   // The actual policy is returned via 'used_policy'.
-  llvm::Expected<lldb::addr_t> Malloc(size_t size, uint8_t alignment,
-                                      uint32_t permissions,
-                                      AllocationPolicy policy, bool zero_memory,
-                                      AllocationPolicy *used_policy = nullptr);
+  //
+  // If 'max_address' is valid, the whole allocation lies at or below it. This
+  // is only supported for 'eAllocationPolicyHostOnly'.
+  llvm::Expected<lldb::addr_t>
+  Malloc(size_t size, uint8_t alignment, uint32_t permissions,
+         AllocationPolicy policy, bool zero_memory,
+         AllocationPolicy *used_policy = nullptr,
+         lldb::addr_t max_address = LLDB_INVALID_ADDRESS);
+  /// Allocate \p size bytes of addresses that read and write the process
+  /// memory at \p target instead of memory of their own. Gives an expression a
+  /// pointer to memory it can't address directly, such as memory in another
+  /// address space. Free it with Free().
+  llvm::Expected<lldb::addr_t> MallocAlias(const AddressSpec &target,
+                                           size_t size);
   void Leak(lldb::addr_t process_address, Status &error);
   void Free(lldb::addr_t process_address, Status &error);
 
@@ -121,12 +135,24 @@ private:
                     (4 * sizeof(lldb::addr_t)) + sizeof(DataBufferHeap),
                 "IRMemoryMap::Allocation is larger than expected");
 
+  /// The process memory that an eAllocationPolicyAlias allocation views.
+  struct AliasTarget {
+    lldb::addr_t address;
+    std::optional<uint64_t> address_space_id;
+    lldb::ThreadWP thread_wp;
+  };
+
   lldb::ProcessWP m_process_wp;
   lldb::TargetWP m_target_wp;
   typedef std::map<lldb::addr_t, Allocation> AllocationMap;
   AllocationMap m_allocations;
+  /// The targets of the alias allocations, by allocation start address.
+  std::map<lldb::addr_t, AliasTarget> m_alias_targets;
 
   lldb::addr_t FindSpace(size_t size);
+  /// Like FindSpace, for host-only memory that must lie at or below
+  /// \p max_address, e.g. so that 32-bit pointers can address it.
+  lldb::addr_t FindSpaceBelow(size_t size, lldb::addr_t max_address);
   bool ContainsHostOnlyAllocations();
   AllocationMap::iterator FindAllocation(lldb::addr_t addr, size_t size);
 
