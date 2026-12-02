@@ -9,13 +9,13 @@
 #ifndef LLDB_EXPRESSION_IRMEMORYMAP_H
 #define LLDB_EXPRESSION_IRMEMORYMAP_H
 
+#include "lldb/Target/Process.h"
 #include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/UserID.h"
 #include "lldb/lldb-public.h"
 #include "llvm/Support/Error.h"
 
 #include <map>
-#include <optional>
 
 namespace lldb_private {
 
@@ -135,23 +135,17 @@ private:
                     (4 * sizeof(lldb::addr_t)) + sizeof(DataBufferHeap),
                 "IRMemoryMap::Allocation is larger than expected");
 
-  /// The process memory that an eAllocationPolicyAlias allocation views.
-  struct AliasTarget {
-    lldb::addr_t address;
-    std::optional<uint64_t> address_space_id;
-    lldb::ThreadWP thread_wp;
-  };
-
   lldb::ProcessWP m_process_wp;
   lldb::TargetWP m_target_wp;
   typedef std::map<lldb::addr_t, Allocation> AllocationMap;
   AllocationMap m_allocations;
-  /// The targets of the alias allocations, by allocation start address.
-  std::map<lldb::addr_t, AliasTarget> m_alias_targets;
+  /// The process memory each alias allocation views, by allocation start.
+  std::map<lldb::addr_t, AddressSpec> m_alias_targets;
 
   lldb::addr_t FindSpace(size_t size);
   /// Like FindSpace, for host-only memory that must lie at or below
-  /// \p max_address, e.g. so that 32-bit pointers can address it.
+  /// \p max_address, e.g. so that 32-bit pointers can address it. Only used
+  /// for targets whose alloca pointers are narrower than their default ones.
   lldb::addr_t FindSpaceBelow(size_t size, lldb::addr_t max_address);
   bool ContainsHostOnlyAllocations();
   AllocationMap::iterator FindAllocation(lldb::addr_t addr, size_t size);

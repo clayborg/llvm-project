@@ -540,30 +540,19 @@ llvm::Expected<lldb::addr_t> IRMemoryMap::MallocAlias(const AddressSpec &target,
     return llvm::createStringError(
         "Couldn't map memory: address space is full");
 
-  lldb::ThreadSP thread_sp =
-      llvm::expectedToOptional(target.GetThread()).value_or(lldb::ThreadSP());
   m_allocations.emplace(
       std::piecewise_construct, std::forward_as_tuple(address),
       std::forward_as_tuple(address, address, size,
                             lldb::ePermissionsReadable |
                                 lldb::ePermissionsWritable,
                             /*alignment=*/1, eAllocationPolicyAlias));
-  m_alias_targets[address] = {target.GetValue(), target.GetSpaceId(),
-                              thread_sp};
+  m_alias_targets.insert_or_assign(address, target);
 
   LLDB_LOG(GetLog(LLDBLog::Expressions),
            "IRMemoryMap::MallocAlias ({0}, address space {1}, {2:x}) -> "
            "{3:x}",
            size, target.GetSpaceId().value_or(0), target.GetValue(), address);
   return address;
-}
-
-/// The address in the process that byte \p offset of an alias views.
-static AddressSpec GetAliasAddress(const lldb::addr_t address,
-                                   const std::optional<uint64_t> &space_id,
-                                   const lldb::ThreadWP &thread_wp,
-                                   uint64_t offset) {
-  return AddressSpec(address + offset, space_id, thread_wp.lock());
 }
 
 void IRMemoryMap::Leak(lldb::addr_t process_address, Status &error) {
@@ -708,21 +697,19 @@ void IRMemoryMap::WriteMemory(lldb::addr_t process_address,
     }
     break;
   case eAllocationPolicyAlias: {
-    const AliasTarget &target = m_alias_targets[allocation.m_process_start];
+    const AddressSpec &target = m_alias_targets.at(allocation.m_process_start);
     process_sp = m_process_wp.lock();
     if (!process_sp) {
       error = Status::FromErrorString("Couldn't write: the process is gone");
       return;
     }
     // The process can only write memory in the default address space.
-    if (target.address_space_id && *target.address_space_id != 0) {
-      error = Status::FromErrorStringWithFormat(
-          "Couldn't write: memory in address space %" PRIu64
-          " can't be written",
-          *target.address_space_id);
+    if (!target.IsInDefaultAddressSpace()) {
+      error = Status::FromErrorString(
+          "Couldn't write: memory in another address space can't be written");
       return;
     }
-    process_sp->WriteMemory(target.address + offset, bytes, size, error);
+    process_sp->WriteMemory(target.GetValue() + offset, bytes, size, error);
     if (!error.Success())
       return;
     break;
@@ -862,16 +849,14 @@ void IRMemoryMap::ReadMemory(uint8_t *bytes, lldb::addr_t process_address,
     }
     break;
   case eAllocationPolicyAlias: {
-    const AliasTarget &target = m_alias_targets[allocation.m_process_start];
+    const AddressSpec &target = m_alias_targets.at(allocation.m_process_start);
     process_sp = m_process_wp.lock();
     if (!process_sp) {
       error = Status::FromErrorString("Couldn't read: the process is gone");
       return;
     }
-    if (process_sp->ReadMemory(GetAliasAddress(target.address,
-                                               target.address_space_id,
-                                               target.thread_wp, offset),
-                               bytes, size, error) != size &&
+    if (process_sp->ReadMemory(target.Offset(offset), bytes, size, error) !=
+            size &&
         error.Success())
       error = Status::FromErrorString("Couldn't read: short read");
     if (!error.Success())
