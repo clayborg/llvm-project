@@ -42,14 +42,14 @@ public:
     eAllocationPolicyInvalid =
         0, ///< It is an error for an allocation to have this policy.
     eAllocationPolicyHostOnly, ///< This allocation was created in the host and
-                               /// will never make it into the process.
+                               ///will never make it into the process.
     ///< It is an error to create other types of allocations while such
-    /// allocations exist.
+    ///allocations exist.
     eAllocationPolicyMirror, ///< The intent is that this allocation exist both
-                             /// in the host and the process and have
+                             ///in the host and the process and have
                              ///< the same content in both.
-    eAllocationPolicyProcessOnly, ///< The intent is that this allocation
-                                  /// exist only in the process.
+    eAllocationPolicyProcessOnly, ///< The intent is that this allocation exist
+                                  ///only in the process.
     eAllocationPolicyAlias ///< The allocation has no memory of its own: it is a
                            /// view of process memory at another address, which
                            /// can be in another address space.
