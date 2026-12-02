@@ -83,6 +83,23 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
 
         thread_without_exception = self.find_thread_by_name("threadIdx(x=511 y=0 z=0)")
         self.assertEqual(thread_without_exception.GetStopReason(), lldb.eStopReasonNone)
+
+        # errorPC belongs to the warp, as in a core file. Every lane of the
+        # faulting warp reads the fault address, including lane 4, which did
+        # not take the faulting branch. A lane of another warp reads 0, not an
+        # error.
+        error_pc = thread_with_exception.frame[0].FindRegister("errorPC")
+        self.assertSuccess(error_pc.GetError())
+        fault_pc = error_pc.GetValueAsUnsigned()
+        self.assertNotEqual(fault_pc, 0)
+        same_warp = self.find_thread_by_name("threadIdx(x=4 y=0 z=0)")
+        self.assertNotEqual(same_warp.GetStopReason(), lldb.eStopReasonException)
+        error_pc = same_warp.frame[0].FindRegister("errorPC")
+        self.assertSuccess(error_pc.GetError())
+        self.assertEqual(error_pc.GetValueAsUnsigned(), fault_pc)
+        error_pc = thread_without_exception.frame[0].FindRegister("errorPC")
+        self.assertSuccess(error_pc.GetError())
+        self.assertEqual(error_pc.GetValueAsUnsigned(), 0)
         cuda_without_exception = self._thread_info_json(thread_without_exception)
         self._assert_complete_coords(cuda_without_exception)
         self.assertEqual(
@@ -245,14 +262,14 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
         thread's coordinates, and the errorPC of a thread stopped by an
         exception, from the values lldb-server sends with the stop, instead of
         asking lldb-server about each thread."""
-        faulting = self._run_to_fault()
+        self._run_to_fault()
         self.select_gpu()
 
-        # Only a faulting thread's errorPC may need a read, when lldb-server
-        # could not send it.
+        # lldb-server sends errorPC with the stop for every faulting thread, so
+        # `thread list` reads no register at all.
         command = "thread list"
         self.assert_asks_only_about(
-            command, self.packets_sent(command, "thread-list"), faulting, "errorPC"
+            command, self.packets_sent(command, "thread-list"), set()
         )
 
         # Announcing the new selection reads the selected thread's frame.

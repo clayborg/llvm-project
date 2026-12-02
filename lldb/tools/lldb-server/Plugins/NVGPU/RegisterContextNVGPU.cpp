@@ -235,10 +235,16 @@ RegisterContextNVGPU::ReadRegisterValue(const RegisterInfo &reg_info,
   const nvgpu::LogicalCoords &logical = warp_state.GetLogicalCoords();
   switch (reg_num) {
   case LLDB_ERROR_PC: {
-    const ExceptionInfo *exception = thread_state->GetException();
-    if (!exception || !exception->errorPC)
-      return InvalidRegister(reg_info);
-    const uint64_t error_pc = *exception->errorPC;
+    // errorPC belongs to the warp: every lane of a faulting warp reads it,
+    // including the lanes that were not active at the fault, as in a core
+    // file. A lane whose warp has no exception, or whose exception has no
+    // errorPC, such as a warp assert, reads 0, also as in a core file. An
+    // error would leave it out of the stop reply for a thread with an
+    // exception, and lldb asks again for a register that failed to read, on
+    // every `thread list`.
+    const ExceptionInfo *exception = warp_state.GetException();
+    const uint64_t error_pc =
+        exception && exception->errorPC ? *exception->errorPC : 0;
     return SetValue(reg_info, &error_pc, value);
   }
   case LLDB_VREG_THREAD_IDX: {
@@ -433,10 +439,9 @@ RegisterContextNVGPU::GetExpeditedRegisters(ExpeditedRegs expType) const {
     expedited = g_full_regs;
   }
 
-  // The client reads errorPC only for a thread with an exception. For any
-  // other thread the read fails today, which leaves errorPC out of the reply.
-  // Listing it only here keeps the reply from growing if that read ever
-  // returns a value, such as 0.
+  // The client reads errorPC only for a thread with an exception. Listing it
+  // for every other thread too would grow the reply by one value per thread
+  // at every stop.
   const ThreadState *thread_state =
       static_cast<const ThreadNVGPU &>(m_thread).GetThreadState();
   if (thread_state && thread_state->HasException())

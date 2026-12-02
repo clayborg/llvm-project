@@ -931,8 +931,8 @@ namespace {
 /// address of its warp. When the GPU stops, lldb-server sends threadIdx and
 /// blockIdx for every thread, and errorPC for a thread whose exception has
 /// one, so reading them sends no packet. A core file records them in its lane,
-/// CTA and warp rows. A register that a thread does not have, such as errorPC
-/// without a fault, is unavailable.
+/// CTA and warp rows. A register that a thread does not have is unavailable,
+/// except errorPC, which reads 0 when the thread's warp has no fault address.
 class CUDARegisterReader {
 public:
   std::optional<nvgpu::Dim3u> ReadThreadIdx(RegisterContext &reg_ctx) const {
@@ -999,7 +999,7 @@ lldb::addr_t CUDARegisterReader::ReadErrorPC(RegisterContext &reg_ctx) const {
   RegisterValue value;
   if (!reg_info || !reg_ctx.ReadRegister(reg_info, value))
     return LLDB_INVALID_ADDRESS;
-  // A core file records 0 for a warp without a valid errorPC.
+  // A warp without a valid errorPC reads 0, live and in a core file.
   const lldb::addr_t error_pc = value.GetAsUInt64(/*fail_value=*/0);
   return error_pc == 0 ? LLDB_INVALID_ADDRESS : error_pc;
 }
@@ -1292,9 +1292,9 @@ CollectThreadSnapshots(Process &process, bool only_threads_with_stop_reason) {
     }
     // errorPC locates the fault for the threads that raised it, the threads
     // stopped by an exception. lldb-server sends errorPC only for those, so
-    // reading it for any other thread would cost a packet that fails. A core
-    // file gives every lane of a faulting warp the warp's errorPC; lanes that
-    // did not raise the exception are grouped at their own PC there too.
+    // reading it for any other thread would cost a packet. Every lane of a
+    // faulting warp reads the warp's errorPC, live and in a core file; lanes
+    // that did not raise the exception are grouped at their own PC.
     if (snap.stop_reason == lldb::eStopReasonException)
       snap.error_pc = cuda_registers.ReadErrorPC(*reg_ctx_sp);
     snapshots.push_back(std::move(snap));
