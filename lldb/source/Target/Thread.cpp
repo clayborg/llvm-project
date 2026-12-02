@@ -1554,7 +1554,20 @@ void Thread::ClearStackFrames() {
 }
 
 lldb::StackFrameSP Thread::GetFrameWithConcreteFrameIndex(uint32_t unwind_idx) {
-  return GetStackFrameList()->GetFrameWithConcreteFrameIndex(unwind_idx);
+  // A concrete frame index is the unwinder's, so search the unwinder's frame
+  // list. A frame provider's list numbers its frames differently. Getting the
+  // thread's frame list first loads the frame provider, whose input frames are
+  // the unwinder's list.
+  StackFrameListSP frames_sp = GetStackFrameList();
+  SyntheticFrameProviderSP provider_sp;
+  {
+    std::lock_guard<std::recursive_mutex> guard(m_frame_mutex);
+    provider_sp = m_frame_provider_sp;
+  }
+  if (provider_sp)
+    if (StackFrameListSP unwinder_frames_sp = provider_sp->GetInputFrames())
+      return unwinder_frames_sp->GetFrameWithConcreteFrameIndex(unwind_idx);
+  return frames_sp->GetFrameWithConcreteFrameIndex(unwind_idx);
 }
 
 Status Thread::ReturnFromFrameWithIndex(uint32_t frame_idx,
