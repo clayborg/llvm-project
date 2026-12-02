@@ -409,6 +409,14 @@ public:
               lldb::ModuleSP module_sp, 
               lldb::ThreadSP thread_sp) : 
       m_value(offset), m_module_wp(module_sp), m_thread_wp(thread_sp) {}
+
+  /// \return This address advanced by \a offset bytes, with the same address
+  /// space, module and thread.
+  AddressSpec Offset(uint64_t offset) const {
+    AddressSpec result(*this);
+    result.m_value += offset;
+    return result;
+  }
   
   /// Check if this address specification describes an address that is mapped
   /// into the default address space. The default address space indicates we
