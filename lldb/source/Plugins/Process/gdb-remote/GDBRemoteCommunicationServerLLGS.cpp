@@ -3903,6 +3903,8 @@ GDBRemoteCommunicationServerLLGS::Handle_D(StringExtractorGDBRemote &packet) {
     if (pid == LLDB_INVALID_PROCESS_ID || pid == it->first) {
       LLDB_LOGF(log, "GDBRemoteCommunicationServerLLGS::%s detaching %" PRId64,
                 __FUNCTION__, it->first);
+      for (auto &plugin_up : m_plugins)
+        plugin_up->NativeProcessWillDetach(*it->second.process_up);
       if (llvm::Error e = it->second.process_up->Detach().ToError())
         detach_error = llvm::joinErrors(std::move(detach_error), std::move(e));
       else {

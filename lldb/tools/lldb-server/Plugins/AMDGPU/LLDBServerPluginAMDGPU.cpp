@@ -203,6 +203,7 @@ Status LLDBServerPluginAMDGPU::AttachAmdDbgApi() {
         "Failed to attach to process with AMD debug API", status);
   }
   m_amd_dbg_api_state = AmdDbgApiState::Attached;
+  m_native_pid = GetNativeProcess()->GetID();
 
   // Get the process notifier
   status =
@@ -331,6 +332,7 @@ void LLDBServerPluginAMDGPU::StopDebuggingGPU() {
   }
   m_gpu_internal_bp.reset();
   m_wait_for_gpu_internal_bp_stop = false;
+  m_native_pid = LLDB_INVALID_PROCESS_ID;
   m_amd_dbg_api_state = AmdDbgApiState::Initialized;
 }
 
@@ -341,8 +343,20 @@ void LLDBServerPluginAMDGPU::NativeProcessDidExec(
   StopDebuggingGPU();
 }
 
+void LLDBServerPluginAMDGPU::NativeProcessWillDetach(
+    NativeProcessProtocol &process) {
+  // Stop debugging the GPU of the native process that the GDB server detaches
+  // from, such as the parent when lldb follows the child of a fork, and attach
+  // to the child at its next stop.
+  if (process.GetID() != m_native_pid)
+    return;
+  LLDB_LOGF(GetLog(GDBRLog::Plugin), "%s: stop debugging the GPU of %" PRIu64,
+            __FUNCTION__, process.GetID());
+  StopDebuggingGPU();
+}
+
 void LLDBServerPluginAMDGPU::ClientDidDisconnect() {
-  // Let a new GPU process connect, as after an exec.
+  // Let a new GPU process connect, as after an exec or a fork.
   std::lock_guard<std::mutex> guard(m_connect_mutex);
   m_is_connected = false;
   m_is_listening = false;
@@ -514,8 +528,9 @@ Status LLDBServerPluginAMDGPU::CreateGpuProcess(
 }
 
 bool LLDBServerPluginAMDGPU::ReadyToAttachDebugLibrary() {
-  // The GDB server debugs one GPU process at a time. After an exec, attach to
-  // the new program image once the GPU process of the old one is gone.
+  // The GDB server debugs one GPU process at a time. After an exec or a fork,
+  // attach to the new program image or the child once the GPU process of the
+  // old one is gone.
   return m_amd_dbg_api_state == AmdDbgApiState::Initialized &&
          !GetGPUProcess();
 }

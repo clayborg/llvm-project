@@ -6959,6 +6959,11 @@ void ProcessGDBRemote::DidFork(lldb::pid_t child_pid, lldb::tid_t child_tid) {
     return;
   }
 
+  // When following the child, end the parent's GPU processes before detaching
+  // the parent, as DoDetach() detaches the GPU processes first.
+  if (GetFollowForkMode() == eFollowChild)
+    KillGPUPluginTargets();
+
   LLDB_LOG(log, "Detaching process {0}", detach_pid);
   Status error = m_gdb_comm.Detach(false, detach_pid);
   if (error.Fail()) {
@@ -6973,6 +6978,9 @@ void ProcessGDBRemote::DidFork(lldb::pid_t child_pid, lldb::tid_t child_tid) {
     DidForkSwitchHardwareTraps(true);
     // Update our PID
     SetID(child_pid);
+    // The GPU plugin targets stay for the GPU processes of the child, which the
+    // GPU plug-ins set up like a new process.
+    InitializeGPUPlugins();
   }
 }
 
@@ -7018,6 +7026,11 @@ void ProcessGDBRemote::DidVFork(lldb::pid_t child_pid, lldb::tid_t child_tid) {
       LLDB_LOG(log, "ProcessGDBRemote::DidFork() unable to reset pid/tid");
       return;
     }
+
+    // End the parent's GPU processes before detaching the parent. The child
+    // shares the parent's memory until it execs, and gets its GPU processes
+    // then.
+    KillGPUPluginTargets();
     break;
   }
 

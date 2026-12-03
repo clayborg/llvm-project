@@ -44,6 +44,26 @@ class AmdGpuLifecycleTestCase(AmdGpuTestCaseBase):
         self.assertSuccess(error)
         return process
 
+    def stop_kernel_and_let_parent_fork(self, mode):
+        """Launch the program in mode with follow-fork-mode child, run until
+        its kernel stops at the breakpoint, and stop the CPU process. Let the
+        program fork once it continues. Returns the breakpoint's ID and the GPU
+        process of the parent."""
+        self.runCmd("settings set target.process.follow-fork-mode child")
+        self.launch([mode])
+        # The launch stops once the GPU target is connected.
+        gpu_bkpt_id = self.set_gpu_source_breakpoint(SOURCE, GPU_BREAKPOINT)
+        threads = self.continue_to_gpu_breakpoint(gpu_bkpt_id)
+        self.assertTrue(threads, "GPU should stop at the breakpoint in the parent")
+        self.stop_cpu_if_running(self.dbg.GetListener())
+        cpu_target = self.cpu_target
+        g_fork = cpu_target.FindSymbols("g_fork")[0].GetSymbol()
+        address = g_fork.GetStartAddress().GetLoadAddress(cpu_target)
+        error = lldb.SBError()
+        self.cpu_process.WriteMemory(address, (1).to_bytes(4, "little"), error)
+        self.assertSuccess(error)
+        return gpu_bkpt_id, self.gpu_process
+
     def continue_to_gpu_breakpoint_after_exec(self, gpu_bkpt_id, old_gpu_process):
         """Continue the CPU process, stopped at an exec, until the new program
         image gets a new GPU process in the same GPU target, then continue
@@ -198,6 +218,99 @@ class AmdGpuLifecycleTestCase(AmdGpuTestCaseBase):
         )
         self.wait_for_state(first_gpu_process, lldb.eStateDetached)
         self.continue_to_gpu_breakpoint_after_exec(gpu_bkpt_id, first_gpu_process)
+
+    def test_fork_follow_child_debugs_gpu(self):
+        """Test that when lldb follows the child of a fork, the GPU of the
+        child gets a GPU target, where the breakpoint is hit. The parent forks
+        before it uses the GPU."""
+        self.runCmd("settings set target.process.follow-fork-mode child")
+        self.launch(["fork"])
+        # The launch stops once the GPU target of the child is connected.
+        self.assertEqual(self.dbg.GetNumTargets(), 2)
+        gpu_bkpt_id = self.set_gpu_source_breakpoint(SOURCE, GPU_BREAKPOINT)
+        threads = self.continue_to_gpu_breakpoint(gpu_bkpt_id)
+        self.assertTrue(threads, "GPU should stop at the breakpoint in the child")
+
+    def test_fork_follow_child_ends_gpu_process_of_parent(self):
+        """Test that when lldb follows the child of a fork, it detaches from
+        the GPU process of the parent, which is stopped at a breakpoint here.
+        The child stops before its exec, so the exec can't be what ends that
+        GPU process. After the exec, the child gets a new GPU process."""
+        gpu_bkpt_id, parent_gpu_process = self.stop_kernel_and_let_parent_fork(
+            "forkexec"
+        )
+        self.cpu_target.BreakpointCreateByName("before_exec")
+        listener = self.dbg.GetListener()
+        self.select_cpu()
+        self.runCmd("c")
+        lldbutil.expect_state_changes(
+            self, listener, self.cpu_process, [lldb.eStateRunning, lldb.eStateStopped]
+        )
+        frame = self.cpu_process.GetSelectedThread().GetFrameAtIndex(0)
+        self.assertIn("before_exec", frame.GetFunctionName())
+        self.wait_for_state(parent_gpu_process, lldb.eStateDetached)
+
+        self.runCmd("c")
+        lldbutil.expect_state_changes(
+            self, listener, self.cpu_process, [lldb.eStateRunning, lldb.eStateStopped]
+        )
+        self.assertStopReason(
+            self.cpu_process.GetSelectedThread().GetStopReason(), lldb.eStopReasonExec
+        )
+        self.continue_to_gpu_breakpoint_after_exec(gpu_bkpt_id, parent_gpu_process)
+
+    def test_vfork_follow_child_ends_gpu_process_of_parent(self):
+        """Test that when lldb follows the child of a vfork, it has detached
+        from the GPU process of the parent, which is stopped at a breakpoint
+        here, by the time the child execs. The child then gets a new GPU
+        process."""
+        gpu_bkpt_id, parent_gpu_process = self.stop_kernel_and_let_parent_fork(
+            "vforkexec"
+        )
+        listener = self.dbg.GetListener()
+        self.select_cpu()
+        self.runCmd("c")
+        lldbutil.expect_state_changes(
+            self, listener, self.cpu_process, [lldb.eStateRunning, lldb.eStateStopped]
+        )
+        self.assertStopReason(
+            self.cpu_process.GetSelectedThread().GetStopReason(), lldb.eStopReasonExec
+        )
+        self.wait_for_state(parent_gpu_process, lldb.eStateDetached)
+        self.continue_to_gpu_breakpoint_after_exec(gpu_bkpt_id, parent_gpu_process)
+
+    def check_parent_runs_kernel_after_fork(self, mode):
+        """Launch the program in mode with follow-fork-mode child, set a
+        breakpoint in the kernel before the program forks, and check that the
+        parent runs its kernel to the end without the debugger."""
+        self.runCmd("settings set target.process.follow-fork-mode child")
+        result_file = self.getBuildArtifact("result.txt")
+        self.launch([mode, result_file])
+        # The launch stops once the GPU target is connected, before the fork.
+        gpu_bkpt_id = self.set_gpu_source_breakpoint(SOURCE, GPU_BREAKPOINT)
+        bkpt = self.gpu_target.FindBreakpointByID(gpu_bkpt_id)
+        self.assertGreater(bkpt.GetNumResolvedLocations(), 0)
+
+        # The child exits at once, and the parent runs its kernel.
+        self.setAsync(True)
+        listener = self.dbg.GetListener()
+        self.select_cpu()
+        self.runCmd("c")
+        lldbutil.expect_state_changes(
+            self, listener, self.cpu_process, [lldb.eStateRunning, lldb.eStateExited]
+        )
+        result = lldbutil.wait_for_file_on_target(self, result_file)
+        self.assertEqual(result.strip(), "ok")
+
+    def test_fork_follow_child_restores_gpu_code_of_parent(self):
+        """Test that when lldb follows the child of a fork, it takes its
+        breakpoint out of the GPU code of the parent, which then runs its
+        kernel to the end without the debugger."""
+        self.check_parent_runs_kernel_after_fork("forkrun")
+
+    def test_vfork_follow_child_restores_gpu_code_of_parent(self):
+        """Test the same for the parent of a vfork."""
+        self.check_parent_runs_kernel_after_fork("vforkrun")
 
     def test_exec_from_launcher_debugs_gpu(self):
         """Test that a program that execs before it uses the GPU, as a launcher

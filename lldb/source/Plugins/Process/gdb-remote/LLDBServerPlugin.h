@@ -102,6 +102,12 @@ public:
   /// debugs: the client ends it.
   virtual void NativeProcessDidExec(NativeProcessProtocol &process) {}
 
+  /// Get the GPU plug-in notified before the GDB server detaches from a native
+  /// process, such as the parent when lldb follows the child of a fork. Don't
+  /// report an exit for a GPU process that a client debugs: the client ends
+  /// it.
+  virtual void NativeProcessWillDetach(NativeProcessProtocol &process) {}
+
   /// Get the GPU plug-in notified when lldb disconnects from its GDB server.
   ///
   /// This function will get called on the GDB server's main loop, which keeps
