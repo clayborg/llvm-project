@@ -1953,11 +1953,7 @@ void Target::ModulesDidUnload(ModuleList &module_list, bool delete_locations) {
 
           // eTypeExecutable: when debugged binary was rebuilt
           // eTypeSharedLibrary: if dylib was re-loaded
-          // A module outside the shared module cache, such as one read from
-          // memory, is usually freed when it leaves the target, so its types
-          // can be gone whether or not its file changed.
-          return (module.FileHasChanged() ||
-                  !ModuleList::ModuleIsInCache(&module)) &&
+          return module.FileHasChanged() &&
                  (type == ObjectFile::eTypeObjectFile ||
                   type == ObjectFile::eTypeExecutable ||
                   type == ObjectFile::eTypeSharedLibrary);

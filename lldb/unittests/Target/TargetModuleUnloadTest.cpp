@@ -68,8 +68,9 @@ TEST_F(TargetModuleUnloadTest, RemovingModuleUnloadsNestedSections) {
   ModuleSP module_sp = AddModule("TestModule.so");
   // ".text" is a child of the "PT_LOAD[0]" segment. Load it by itself, as a
   // GPU dynamic loader can.
-  SectionSP text_sp =
-      module_sp->GetSectionList()->FindSectionByName(ConstString(".text"));
+  SectionList *sections = module_sp->GetSectionList();
+  ASSERT_NE(sections, nullptr);
+  SectionSP text_sp = sections->FindSectionByName(ConstString(".text"));
   ASSERT_TRUE(text_sp);
   ASSERT_TRUE(text_sp->GetParent());
   const addr_t load_addr = 0x10000;

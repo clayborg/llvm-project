@@ -325,12 +325,6 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
                 reads.append(packet)
         return reads
 
-    def allocated_module_paths(self):
-        """The paths of all modules that lldb still holds anywhere."""
-        self.runCmd("statistics dump --all-targets")
-        stats = json.loads(self.res.GetOutput())
-        return [module["path"] for module in stats["modules"]]
-
     def listen_for_module_events(self):
         listener = lldb.SBListener("module-events")
         self.gpu_target.GetBroadcaster().AddListener(listener, LOADED | UNLOADED)
@@ -415,10 +409,10 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         )
 
     def test_reload_file_backed_module_keeps_breakpoint_location(self):
-        """A module read from a file stays in the shared module cache after it
-        is unloaded, so loading it again brings back the same module. Its
-        breakpoint location must keep its ID and ignore count, and move to the
-        new load address."""
+        """Loading a module read from a file again must bring back the same
+        module, even after lldb frees the modules that only the shared module
+        cache holds. Its breakpoint location must keep its ID and ignore
+        count, and move to the new load address."""
         obj_path, _ = self.build_elf("file_mod.elf")
         self.connect_cpu_and_gpu()
         bp = self.gpu_target.BreakpointCreateByName("kernel_fn")
@@ -436,7 +430,10 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         self.assertEqual(self.gpu_target.GetNumModules(), 0)
         self.assertNothingAt(0x40000)
         self.assertLocations(bp, total=1, resolved=0)
+        # Take the unload event off the listener's queue. It holds the module.
+        self.assertEqual(self.module_events(listener), [(UNLOADED, 1)])
 
+        lldb.SBDebugger.MemoryPressureDetected()
         self.dyld_stop(self.load_entry(obj_path, 0x50000))
         self.assertEqual(self.gpu_target.GetNumModules(), 1)
         self.assertLocations(bp, total=1, resolved=1)
@@ -456,7 +453,7 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
 
         ".text" is nested in the PT_LOAD segment, and the first reply names it
         by its path from there. Unloading the module must unload that section
-        too, or its address keeps resolving into the freed module."""
+        too, or its address keeps resolving into the unloaded module."""
         self.add_memory_image("lazy.elf", 0x500000)
         # Disable the memory cache so that reading the image again reaches the
         # CPU server and shows up in its packet log.
@@ -551,21 +548,119 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
 
         self.assertEqual(self.image_reads("unnamed.elf"), [])
 
-    def test_unload_in_memory_module_drops_expression_results(self):
-        """An expression result can use a type from an in-memory module.
-        Unloading the module frees it, so lldb must drop such results rather
-        than complete their types from the freed module later."""
-        self.add_memory_image("types.elf", 0x500000)
+    def check_expression_result_outlives_unload(self, pathname, image):
         self.connect_cpu_and_gpu()
-        self.dyld_stop(self.load_entry("types.elf", 0x10000, image="types.elf"))
+        self.dyld_stop(self.load_entry(pathname, 0x10000, image=image))
         # The result's type stays incomplete here. Completing it later needs
         # the module that defines it.
         foo = self.gpu_target.EvaluateExpression("(struct Foo *)0x1000")
         self.assertSuccess(foo.GetError())
 
-        self.dyld_stop(self.unload_entry("types.elf"))
-        self.assertNotIn("types.elf", self.allocated_module_paths())
+        self.dyld_stop(self.unload_entry(pathname))
+        self.assertEqual(self.gpu_target.GetNumModules(), 0)
+        lldb.SBDebugger.MemoryPressureDetected()
+        # A value that a script kept still reads its type from the module.
+        self.assertEqual(foo.GetType().GetPointeeType().GetByteSize(), 4)
         size = self.gpu_target.EvaluateExpression(f"sizeof(*{foo.GetName()})")
-        error = size.GetError()
-        self.assertTrue(error.Fail(), "the result variable was dropped")
-        self.assertIn("undeclared identifier", error.GetCString())
+        self.assertSuccess(size.GetError())
+        self.assertEqual(size.GetValueAsUnsigned(), 4)
+
+    def test_expression_result_outlives_unloaded_in_memory_module(self):
+        """An expression result can use a type from an in-memory module, and
+        lldb completes the type from that module later. Nothing else holds an
+        in-memory module, so lldb must keep it allocated after the unload."""
+        self.add_memory_image("types.elf", 0x500000)
+        self.check_expression_result_outlives_unload("types.elf", "types.elf")
+
+    def test_expression_result_outlives_unloaded_file_backed_module(self):
+        """After the unload, only the shared module cache holds a module read
+        from a file. lldb must keep it allocated when it frees the modules
+        that only the cache holds."""
+        obj_path, _ = self.build_elf("file_types.elf")
+        self.check_expression_result_outlives_unload(obj_path, None)
+
+    def test_clear_load_address_keeps_expression_results(self):
+        """Clearing a module's load addresses while it stays in the target
+        must not flush persistent expression results, even for an in-memory
+        module that is not in the shared module cache."""
+        self.add_memory_image("keep.elf", 0x500000)
+        self.connect_cpu_and_gpu()
+        self.dyld_stop(self.load_entry("keep.elf", 0x10000, image="keep.elf"))
+        result = self.gpu_target.EvaluateExpression("1 + 1")
+        self.assertSuccess(result.GetError())
+
+        module = self.gpu_target.GetModuleAtIndex(0)
+        self.assertSuccess(self.gpu_target.ClearModuleLoadAddress(module))
+        self.assertEqual(self.gpu_target.GetNumModules(), 1)
+        again = self.gpu_target.EvaluateExpression(f"{result.GetName()} + 1")
+        self.assertSuccess(again.GetError())
+        self.assertEqual(again.GetValueAsUnsigned(), 3)
+
+    def test_reloading_a_memory_image_makes_a_new_module(self):
+        """A program can load and unload one image many times, and a plug-in
+        can give each load another name. Each load must get a new module made
+        from the image, while lldb keeps the unloaded one for the results that
+        use it. A breakpoint resolves in each new module."""
+        self.add_memory_image("jit.elf", 0x500000)
+        self.connect_cpu_and_gpu()
+        bp = self.gpu_target.BreakpointCreateByName("kernel_fn")
+        self.dyld_stop(self.load_entry("jit.elf", 0x10000, image="jit.elf"))
+        first = self.gpu_target.GetModuleAtIndex(0)
+        foo = self.gpu_target.EvaluateExpression("(struct Foo *)0x1000")
+        self.assertSuccess(foo.GetError())
+        self.dyld_stop(self.unload_entry("jit.elf"))
+        self.assertEqual(self.gpu_target.GetNumModules(), 0)
+
+        # The same bytes under another name and at another address.
+        self.memory_images["jit-2.elf"] = self.memory_images["jit.elf"]
+        self.dyld_stop(self.load_entry("jit-2.elf", 0x20000, image="jit-2.elf"))
+        self.assertEqual(self.gpu_target.GetNumModules(), 1)
+        self.assertNotEqual(self.gpu_target.GetModuleAtIndex(0), first)
+        self.assertModuleAt(0x20000, "jit-2.elf")
+        self.assertNothingAt(0x10000)
+        self.assertLocations(bp, total=1, resolved=1)
+        self.assertEqual(
+            self.breakpoint_packets(),
+            [("Z0", "10000"), ("z0", "10000"), ("Z0", "20000")],
+        )
+        # Drop the test's own reference. The result must still find its type.
+        del first
+        lldb.SBDebugger.MemoryPressureDetected()
+        size = self.gpu_target.EvaluateExpression(f"sizeof(*{foo.GetName()})")
+        self.assertSuccess(size.GetError())
+        self.assertEqual(size.GetValueAsUnsigned(), 4)
+
+    def test_same_memory_image_loaded_twice(self):
+        """A program can load one image twice at once, and a plug-in can name
+        the two loads differently. lldb must make a module for each load, and
+        an unload must remove only the one it names."""
+        self.add_memory_image("dup.elf", 0x500000)
+        self.connect_cpu_and_gpu()
+        bp = self.gpu_target.BreakpointCreateByName("kernel_fn")
+
+        self.dyld_stop(
+            self.load_entry("dup-1.elf", 0x10000, image="dup.elf"),
+            self.load_entry("dup-2.elf", 0x20000, image="dup.elf"),
+        )
+        self.assertEqual(self.gpu_target.GetNumModules(), 2)
+        self.assertLocations(bp, total=2, resolved=2)
+
+        self.dyld_stop(self.unload_entry("dup-1.elf"))
+        self.assertEqual(self.gpu_target.GetNumModules(), 1)
+        self.assertNothingAt(0x10000)
+        self.assertModuleAt(0x20000, "dup-2.elf")
+        self.assertLocations(bp, total=1, resolved=1)
+
+    def test_failed_memory_read_does_not_fall_back_to_disk(self):
+        """If a load entry names an in-memory image that cannot be read from
+        the CPU process, lldb must skip it instead of falling back to loading
+        a file on disk with the same pathname."""
+        obj_path, data = self.build_elf("disk_fallback.elf")
+        self.connect_cpu_and_gpu()
+
+        entry = self.load_entry(obj_path, 0x10000)
+        entry["native_memory_address"] = 0x900000
+        entry["native_memory_size"] = len(data)
+        self.dyld_stop(entry)
+        self.assertEqual(self.gpu_target.GetNumModules(), 0)
+        self.assertNothingAt(0x10000)

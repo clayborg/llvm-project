@@ -321,10 +321,15 @@ struct GPUDynamicLoaderLibraryInfo {
   /// the client matches modules by UUID alone. Otherwise it matches them by
   /// \a pathname and, when they are set, by \a file_offset and \a file_size.
   /// It removes every module in the target that matches, so an entry with only
-  /// a \a pathname removes every slice of that file. Give each loaded library
-  /// its own UUID, \a pathname, or slice of a file, for example by adding a
-  /// suffix or the address of an in-memory image to its name. The client
-  /// ignores an entry that has no \a pathname and no \a uuid_str.
+  /// a \a pathname removes every slice of that file. A \a pathname with no
+  /// directory matches that file name in any directory. Give each loaded
+  /// library its own UUID, \a pathname, or slice of a file. A module made
+  /// from memory records its whole image as its slice, so give in-memory
+  /// images their own UUIDs or names. To tell images apart by name, add a
+  /// suffix or the address of an in-memory image to the name. A \a uuid_str
+  /// must be the image's own UUID, such as its build ID, because the client
+  /// does not load an image whose UUID differs. The client ignores an entry
+  /// that has no \a pathname and no \a uuid_str.
   ///
   /// The client applies the entries of one reply in order. A reply can unload
   /// a library and then load another one at the same addresses.
