@@ -104,7 +104,8 @@ public:
   void SetNativeProcessExited() { m_native_process_exited = true; }
 
   /// Detach from the AMD debug library without ending this process, when the
-  /// native process execs. The detach resumes the stopped waves.
+  /// native process execs or the GDB server detaches from it. The detach
+  /// resumes the stopped waves.
   Status DetachFromLibrary();
 
   bool handleWaveStop(amd_dbgapi_event_id_t eventId);
