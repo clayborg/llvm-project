@@ -4,7 +4,8 @@ debugger loaded before.
 
 A regenerated core at the same path with the same modification time must read
 its own state, section layout, and cubin bytes rather than reusing modules
-cached from the earlier core.
+cached from the earlier core. Its cubin modules are images read out of the
+core, not the core file, so none of them is named after it.
 """
 
 import os
@@ -21,6 +22,7 @@ from lldbsuite.test.tools.gpu.nvgpu_core_builder import (
 
 class TestNVGPUArtificialCoreRegenerated(NVGPUCoreTestCaseBase):
     CUBIN_PATH = "../disass/elfv8.cubin"
+    OTHER_CUBIN_PATH = "../disass/elfv7.cubin"
     LANE_PC = 0x00007FFFCF280300  # acosf in elfv8.cubin
     CODE_SIZE = 16  # One SASS instruction.
     GLOBAL_ADDR = 0x100000000
@@ -54,6 +56,19 @@ class TestNVGPUArtificialCoreRegenerated(NVGPUCoreTestCaseBase):
         )
         os.utime(core_path, ns=(mtime_ns, mtime_ns))
         self.assertEqual(os.stat(core_path).st_mtime_ns, mtime_ns)
+
+    def _cubin_module_names(self, target):
+        """The names of the target's cubin modules, after checking that none
+        of them is a path."""
+        names = []
+        for cubin in self.cubin_modules(target):
+            file_spec = cubin.GetFileSpec()
+            self.assertFalse(
+                file_spec.GetDirectory(),
+                f"cubin module {file_spec} is named after a file",
+            )
+            names.append(file_spec.GetFilename())
+        return names
 
     def _code_at_lane_pc(self, target):
         """The code at LANE_PC, as the target's cubin module holds it."""
@@ -89,6 +104,32 @@ class TestNVGPUArtificialCoreRegenerated(NVGPUCoreTestCaseBase):
             self._code_at_lane_pc(target),
             bytes(byte ^ 0xFF for byte in old_code),
             "the regenerated core's cubin module holds the old core's code",
+        )
+
+    def test_regenerated_core_names_its_own_cubins(self):
+        """Cubin modules are named after their cubins, not the core file, and a
+        core regenerated at the same path with the same modification time gets
+        modules for the cubins it holds."""
+        cubin = pathlib.Path(self.getSourcePath(self.CUBIN_PATH)).read_bytes()
+        other_cubin = pathlib.Path(
+            self.getSourcePath(self.OTHER_CUBIN_PATH)
+        ).read_bytes()
+        core_path = self.generate_artificial_core(
+            self._builder(cubin), name=self.CORE_NAME
+        )
+        target, _ = self.load_core(core_path)
+        self.assertEqual(self._cubin_module_names(target), ["acos.cubin"])
+        old_mtime_ns = os.stat(core_path).st_mtime_ns
+
+        builder = self._builder(cubin)
+        builder.add_relocated_cubin(other_cubin)
+        self._regenerate_with_same_mtime(core_path, builder, old_mtime_ns)
+
+        target, _ = self.load_core(core_path)
+        self.assertEqual(
+            self._cubin_module_names(target),
+            ["acos.cubin", "memcpyDtoD3D_alignedSrcDst.cubin"],
+            "the regenerated core's cubin modules are the old core's",
         )
 
     def test_regenerated_core_gets_its_own_state(self):

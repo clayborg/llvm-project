@@ -27,8 +27,13 @@
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
 #include "lldb/Utility/NVGPU/CUDAAddressSpaces.h"
+#include "lldb/Utility/NVGPU/CubinName.h"
+#include "lldb/Utility/NVGPU/CubinSections.h"
 #include "lldb/Utility/NVGPU/NVGPUSectionID.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Object/ELFObjectFile.h"
 #include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/MemoryBufferRef.h"
 #include "llvm/Support/Threading.h"
 
 using namespace lldb;
@@ -126,6 +131,10 @@ Status ProcessNVGPUCore::DoLoadCore() {
         "core file has an unrecognized architecture");
   target.SetArchitecture(arch);
   target.SetIsGPUTarget(true);
+  // A GPU target has no executable to be described by, and the first module
+  // of a core's target is just one of its cubins. Name the session after the
+  // core file, which `target list` and stop messages show instead.
+  target.SetTargetSessionName(m_core_file.GetFilename().GetStringRef());
 
   if (PlatformSP nvgpu_platform =
           target.GetDebugger().GetPlatformList().GetOrCreate("nvgpu"))
@@ -166,6 +175,57 @@ Status ProcessNVGPUCore::DoLoadCore() {
   return Status();
 }
 
+/// Get the base name of one of a core's cubins, as live debugging names the
+/// cubins it reads from the GPU.
+///
+/// \param[in] cubin_data
+///     The cubin's bytes.
+///
+/// \param[in] index
+///     The cubin's place among the core's cubins, which names a cubin that has
+///     nothing else to be named after. Live debugging uses the cubin's module
+///     handle there, which this reader does not read.
+///
+/// \param[in] log
+///     The log to report errors reading the cubin to, or null.
+///
+/// \return
+///     The base name, without a file extension.
+static std::string GetCoreCubinBaseName(const DataBuffer &cubin_data,
+                                        size_t index, Log *log) {
+  llvm::Expected<llvm::object::ELF64LEObjectFile> elf =
+      llvm::object::ELF64LEObjectFile::create(llvm::MemoryBufferRef(
+          llvm::toStringRef(cubin_data.GetData()), /*Identifier=*/""));
+  std::optional<std::string> name;
+  if (elf)
+    name = nvgpu::GetCubinBaseName(*elf, log);
+  else
+    LLDB_LOG_ERROR(log, elf.takeError(),
+                   "  cannot name cubin module {1}, which does not parse: {0}",
+                   index);
+  return name.value_or("cuda_elf_" + std::to_string(index));
+}
+
+/// Load the sections of a core's cubin that live debugging loads, each at its
+/// own address: see nvgpu::IsLoadedCubinSection. Like lldb-server, which
+/// reports only sections, leave the segments unloaded.
+///
+/// \param[in] target
+///     The target to load the sections in.
+///
+/// \param[in] sections
+///     The cubin's sections, or those of one of its segments.
+static void LoadCubinSections(Target &target, const SectionList &sections) {
+  for (const SectionSP &section : sections) {
+    if (section->GetType() == eSectionTypeContainer) {
+      LoadCubinSections(target, section->GetChildren());
+      continue;
+    }
+    if (nvgpu::IsLoadedCubinSection(section->Get(), section->GetFileAddress()))
+      target.SetSectionLoadAddress(section, section->GetFileAddress());
+  }
+}
+
 llvm::Error ProcessNVGPUCore::LoadCubinModules() {
   Log *log = GetLog(LLDBLog::Process);
   LLDB_LOG(log, "ProcessNVGPUCore::LoadCubinModules()");
@@ -174,6 +234,7 @@ llvm::Error ProcessNVGPUCore::LoadCubinModules() {
   Target &target = GetTarget();
   ModuleList loaded_modules;
   const FileSpec &core_file = core->GetFileSpec();
+  nvgpu::CubinModuleNames module_names;
 
   size_t cubin_count = 0;
   // Only relocated cubins become Modules. They have absolute, resolvable
@@ -187,11 +248,6 @@ llvm::Error ProcessNVGPUCore::LoadCubinModules() {
     if (cubin_size == 0)
       continue;
 
-    // Point the module at the cubin's range within the core file so the
-    // module system mmaps the same file. The slice bytes have to accompany the
-    // bounds: an explicit object offset and size are only honored for
-    // data-backed specs, and without them the core file's own ELF header is
-    // read from offset 0 instead of the cubin's.
     DataBufferSP cubin_data_sp = FileSystem::Instance().CreateDataBuffer(
         core_file.GetPath(), cubin_size, cubin_offset);
     if (!cubin_data_sp) {
@@ -203,17 +259,22 @@ llvm::Error ProcessNVGPUCore::LoadCubinModules() {
       continue;
     }
 
-    ModuleSpec module_spec(core_file, UUID(), cubin_data_sp);
-    module_spec.SetObjectOffset(cubin_offset);
-    module_spec.SetObjectSize(cubin_size);
+    // Make the module from the cubin's bytes, named as live debugging names
+    // the cubins it reads from the GPU. Like those, it is an image held in
+    // memory rather than a file: a module named after the core file would
+    // claim that file for it, and show every cubin by the same path.
+    ModuleSpec module_spec(
+        FileSpec(module_names.GetUniqueName(
+            GetCoreCubinBaseName(*cubin_data_sp, cubin_count, log))),
+        UUID(), cubin_data_sp);
 
     // Make the cubin's module for this target alone, as live debugging does
     // for the cubins it reads from the GPU, rather than get it from the shared
-    // module cache. The cache would match it by the core's path and the
-    // cubin's offset and size, and never sees the core change, so a core
-    // regenerated at the same path would get the old core's cubin. A core
-    // lists each cubin once, so unlike the live path, this need not look for
-    // the module in the target's images first.
+    // module cache. The cache would match it by name alone and never sees it
+    // change, so a later core with a cubin of the same name, such as this core
+    // regenerated, would get this core's cubin. A core lists each cubin once,
+    // so unlike the live path, this need not look for the module in the
+    // target's images first.
     auto module_sp = std::make_shared<Module>(module_spec);
     if (!module_sp->GetObjectFile()) {
       LLDB_LOG(log,
@@ -230,14 +291,17 @@ llvm::Error ProcessNVGPUCore::LoadCubinModules() {
     // address is set, and each notification rescans every module loaded so far.
     target.GetImages().Append(module_sp, /*notify=*/false);
 
-    bool changed = false;
-    module_sp->SetLoadAddress(target, 0, /*value_is_offset=*/true, changed);
+    if (SectionList *sections = module_sp->GetSectionList())
+      LoadCubinSections(target, *sections);
     // Collect every cubin added above, even one with no loadable sections:
     // the ModulesDidLoad call after this loop is its only announcement.
     loaded_modules.Append(module_sp);
 
-    LLDB_LOG(log, "  loaded cubin module {0} ({1}) at offset {2:x} ({3} bytes)",
-             cubin_count, cubin->GetName(), cubin_offset, cubin_size);
+    LLDB_LOG(log,
+             "  loaded cubin module {0} ({1}) at offset {2:x} ({3} bytes) as "
+             "{4}",
+             cubin_count, cubin->GetName(), cubin_offset, cubin_size,
+             module_sp->GetFileSpec().GetFilename());
     ++cubin_count;
   }
 

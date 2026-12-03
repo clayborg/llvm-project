@@ -169,6 +169,8 @@ session:
     target #0: /path/to/a.out ( arch=x86_64-unknown-linux-gnu, platform=host, pid=12345, state=stopped )
   * target #1: NVIDIA GPU Session ( arch=nvptx64-nvidia-cuda, platform=nvgpu, pid=1, state=stopped )
 
+The target of a GPU core file is shown by the core file's name.
+
 If the CUDA debugger API fails to initialize, for example because no CUDA
 device is visible, LLDB reports the error and adds no GPU target. The program
 keeps running, without GPU debugging.
@@ -331,6 +333,15 @@ built from several source files, such as one device-linked with ``-rdc``, after
 only the first. The name is a label for display and may change. It does not
 identify a kernel or a source file: use the module's symbols and line tables
 for that.
+
+The cubins in a GPU core file are named the same way, so a program's cubin has
+the same name in its core as when it is debugged live. LLDB does not read the
+driver's handles from a core, so a core's cubin with nothing to name it after
+is named after its place among the core's cubins, as in ``cuda_elf_0.cubin``.
+
+In a live session and in a core alike, LLDB loads the sections of a cubin that
+the driver gave an address, such as its code, and not those it left at address
+0, such as a kernel's constant bank.
 
 A cubin that is not a valid ELF file becomes no module. lldb-server logs why to
 its ``gdb-remote plugin`` log channel.

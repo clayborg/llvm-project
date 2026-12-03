@@ -9,8 +9,7 @@ add_lldb_library(lldbServerPluginNVGPU
   ThreadNVGPU.cpp
 
   LINK_COMPONENTS
-    DebugInfoDWARF
-    Demangle
+    Object
 )
 
 # Include shared CUDA setup

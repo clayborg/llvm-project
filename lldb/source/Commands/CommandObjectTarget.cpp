@@ -93,12 +93,12 @@ static void DumpTargetInfo(uint32_t target_idx, Target *target,
   if (!exe_valid)
     ::strcpy(exe_path, "<none>");
 
-  // [NVIDIA] A GPU target that a plug-in made for a native process has no
-  // executable of its own, so the module above is just the first one it
-  // loaded. Describe it by the session name the plug-in gave it. Other targets
+  // [NVIDIA] A GPU target has no executable of its own, so the module above is
+  // just the first one it loaded. Describe it by the session name its plug-in
+  // gave it, such as the name of the core file it was loaded from. CPU targets
   // only have the default "Session <id>".
   llvm::StringRef session_name = target->GetTargetSessionName();
-  if (target->GetNativeTargetForGPU() && !session_name.empty())
+  if (target->IsGPUTarget() && !session_name.empty())
     ::snprintf(exe_path, sizeof(exe_path), "%.*s",
                static_cast<int>(session_name.size()), session_name.data());
 
