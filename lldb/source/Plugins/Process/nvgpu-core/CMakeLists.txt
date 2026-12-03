@@ -10,6 +10,7 @@ add_lldb_library(lldbPluginProcessNVGPUCore PLUGIN
 
   LINK_COMPONENTS
     BinaryFormat
+    Object
     Support
   LINK_LIBS
     lldbCore

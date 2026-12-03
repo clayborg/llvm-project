@@ -171,3 +171,17 @@ class NVGPUCoreTestCaseBase(NVGPUTestCaseBase):
         Returns (gpu_target, gpu_process).
         """
         return self.load_core(self.generate_artificial_core(builder, name))
+
+    @staticmethod
+    def cubin_modules(target):
+        """The cubin modules of a target that loaded a core, in the order the
+        core lists the cubins. Leaves out the module the core registers for
+        itself, which holds only the synthetic nvgpucore section tree."""
+        return [
+            module
+            for module in target.module_iter()
+            if not (
+                module.GetNumSections() == 1
+                and module.GetSectionAtIndex(0).GetName() == "nvgpucore"
+            )
+        ]
