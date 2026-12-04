@@ -9,6 +9,7 @@ add_lldb_unittest(TargetTests
   MemoryTagMapTest.cpp
   ModuleCacheTest.cpp
   PathMappingListTest.cpp
+  ProcessLanguageRuntimeTest.cpp
   RegisterFlagsTest.cpp
   RemoteAwarePlatformTest.cpp
   SectionLoadListTest.cpp
@@ -32,6 +33,7 @@ add_lldb_unittest(TargetTests
       lldbPluginPlatformLinux
       lldbPluginPlatformMacOSX
       lldbPluginPlatformAndroid
+      lldbPluginScriptInterpreterNone
       lldbPluginSymbolFileBreakpad
       lldbPluginSymbolFileSymtab
       lldbTarget
