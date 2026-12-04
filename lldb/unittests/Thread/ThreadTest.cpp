@@ -24,6 +24,7 @@
 #include "lldb/Host/HostThread.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Target/StopInfo.h"
+#include "lldb/Target/ThreadList.h"
 #include "lldb/Utility/ArchSpec.h"
 #include "gtest/gtest.h"
 
@@ -227,4 +228,147 @@ TEST_F(ThreadTest, GetPrivateStopInfo) {
   ASSERT_TRUE(stopinfo_sp->IsValid() == false);
   StopInfoSP new_stopinfo_sp = thread_sp->GetPrivateStopInfo();
   ASSERT_TRUE(new_stopinfo_sp && stopinfo_sp->IsValid() == true);
+}
+namespace {
+/// A dummy process that the ThreadList tests create threads and lists for.
+struct ThreadListTestProcess {
+  DebuggerSP debugger_sp;
+  TargetSP target_sp;
+  ProcessSP process_sp;
+
+  /// Creates the debugger, target and process; leaves process_sp empty if any
+  /// of them can't be created.
+  ThreadListTestProcess() {
+    ArchSpec arch("x86_64-pc-linux");
+    Platform::SetHostPlatform(
+        platform_linux::PlatformLinux::CreateInstance(true, &arch));
+    debugger_sp = Debugger::CreateInstance();
+    if (debugger_sp)
+      target_sp = CreateTarget(debugger_sp, arch);
+    if (target_sp)
+      process_sp = std::make_shared<DummyProcess>(
+          target_sp, Listener::MakeListener("dummy"));
+  }
+
+  /// Creates a thread of the dummy process with the ID \a tid.
+  ThreadSP MakeThread(lldb::tid_t tid) {
+    return std::make_shared<DummyThread>(*process_sp, tid);
+  }
+};
+} // namespace
+
+TEST_F(ThreadTest, ThreadListFindThreadByIDAfterChanges) {
+  ThreadListTestProcess test;
+  ASSERT_TRUE(test.process_sp);
+  ThreadList list(*test.process_sp);
+
+  // Created first, so it has the lowest index ID.
+  ThreadSP early = test.MakeThread(99);
+  std::vector<ThreadSP> threads;
+  for (lldb::tid_t tid = 1; tid <= 10; ++tid) {
+    threads.push_back(test.MakeThread(tid));
+    list.AddThread(threads.back());
+  }
+  // Look a thread up, so that the list has an index before it changes.
+  ASSERT_EQ(list.FindThreadByID(10, false), threads[9]);
+
+  // Removing a thread moves the threads after it.
+  EXPECT_EQ(list.RemoveThreadByID(5, false), threads[4]);
+  EXPECT_EQ(list.FindThreadByID(5, false), nullptr);
+  for (lldb::tid_t tid : {1, 4, 6, 10})
+    EXPECT_EQ(list.FindThreadByID(tid, false), threads[tid - 1]);
+
+  // Inserting a thread moves the threads after it too.
+  ThreadSP inserted = test.MakeThread(42);
+  list.InsertThread(inserted, 0);
+  EXPECT_EQ(list.FindThreadByID(42, false), inserted);
+  for (lldb::tid_t tid : {1, 4, 6, 10})
+    EXPECT_EQ(list.FindThreadByID(tid, false), threads[tid - 1]);
+
+  // A new thread can reuse the ID of a thread that went away.
+  ThreadSP reused = test.MakeThread(5);
+  list.AddThread(reused);
+  EXPECT_EQ(list.FindThreadByID(5, false), reused);
+
+  // Adding a thread in index ID order can put it anywhere in the list.
+  list.AddThreadSortedByIndexID(early);
+  EXPECT_EQ(list.GetThreadAtIndex(0, false), early);
+  EXPECT_EQ(list.FindThreadByID(99, false), early);
+  EXPECT_EQ(list.FindThreadByID(42, false), inserted);
+  EXPECT_EQ(list.FindThreadByID(10, false), threads[9]);
+
+  // Adding through a ThreadCollection reference calls the same functions.
+  ThreadSP added = test.MakeThread(77);
+  ThreadCollection &collection = list;
+  collection.InsertThread(added, 0);
+  EXPECT_EQ(list.FindThreadByID(77, false), added);
+  EXPECT_EQ(list.FindThreadByID(99, false), early);
+
+  // Removing by protocol ID moves the threads after it too.
+  EXPECT_EQ(list.RemoveThreadByProtocolID(1, false), threads[0]);
+  EXPECT_EQ(list.FindThreadByID(1, false), nullptr);
+  EXPECT_EQ(list.FindThreadByID(42, false), inserted);
+  EXPECT_EQ(list.FindThreadByID(10, false), threads[9]);
+
+  // Copies have their own index.
+  ThreadList copy(list);
+  EXPECT_EQ(copy.FindThreadByID(42, false), inserted);
+  EXPECT_EQ(copy.RemoveThreadByID(42, false), inserted);
+  EXPECT_EQ(copy.FindThreadByID(42, false), nullptr);
+  EXPECT_EQ(list.FindThreadByID(42, false), inserted);
+  copy = list;
+  EXPECT_EQ(copy.FindThreadByID(42, false), inserted);
+
+  // Update swaps the threads of the two lists.
+  ThreadList new_list(*test.process_sp);
+  ThreadSP new_thread = test.MakeThread(500);
+  new_list.AddThread(new_thread);
+  list.Update(new_list);
+  EXPECT_EQ(list.FindThreadByID(500, false), new_thread);
+  EXPECT_EQ(list.FindThreadByID(42, false), nullptr);
+  EXPECT_EQ(new_list.FindThreadByID(42, false), inserted);
+  EXPECT_EQ(new_list.FindThreadByID(500, false), nullptr);
+
+  list.Clear();
+  EXPECT_EQ(list.FindThreadByID(500, false), nullptr);
+}
+
+TEST_F(ThreadTest, ThreadListFindThreadByIDDuplicateIDs) {
+  ThreadListTestProcess test;
+  ASSERT_TRUE(test.process_sp);
+  ThreadList list(*test.process_sp);
+
+  // Two threads with the same ID: the first one is found, before and after the
+  // index is built.
+  ThreadSP first = test.MakeThread(7);
+  ThreadSP second = test.MakeThread(7);
+  ThreadSP other = test.MakeThread(8);
+  list.AddThread(first);
+  list.AddThread(second);
+  list.AddThread(other);
+  EXPECT_EQ(list.FindThreadByID(7, false), first);
+  EXPECT_EQ(list.FindThreadByID(8, false), other);
+  EXPECT_EQ(list.FindThreadByID(7, false), first);
+}
+
+TEST_F(ThreadTest, ThreadListFindThreadByIDLargeValues) {
+  ThreadListTestProcess test;
+  ASSERT_TRUE(test.process_sp);
+  ThreadList list(*test.process_sp);
+
+  // Thread IDs come from the debug stub, the OS plugin or the core file, so
+  // they can be any 64-bit value, including the largest ones.
+  const lldb::tid_t max_tid = std::numeric_limits<lldb::tid_t>::max();
+  ThreadSP max_thread = test.MakeThread(max_tid);
+  ThreadSP max_minus_one_thread = test.MakeThread(max_tid - 1);
+  ThreadSP small_thread = test.MakeThread(1);
+  list.AddThread(max_thread);
+  list.AddThread(max_minus_one_thread);
+  list.AddThread(small_thread);
+  EXPECT_EQ(list.FindThreadByID(1, false), small_thread);
+  EXPECT_EQ(list.FindThreadByID(max_tid, false), max_thread);
+  EXPECT_EQ(list.FindThreadByID(max_tid - 1, false), max_minus_one_thread);
+  EXPECT_EQ(list.RemoveThreadByID(max_tid, false), max_thread);
+  EXPECT_EQ(list.FindThreadByID(max_tid, false), nullptr);
+  EXPECT_EQ(list.FindThreadByID(1, false), small_thread);
 }
