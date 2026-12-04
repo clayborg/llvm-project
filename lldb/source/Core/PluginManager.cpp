@@ -22,6 +22,7 @@
 #include "llvm/Support/DynamicLibrary.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/raw_ostream.h"
+#include <atomic>
 #include <cassert>
 #include <map>
 #include <memory>
@@ -813,19 +814,35 @@ static LanguageRuntimeInstances &GetLanguageRuntimeInstances() {
   return g_instances;
 }
 
+/// Changes whenever a language runtime plugin is registered, unregistered,
+/// enabled or disabled, so that a process that cached a missing language
+/// runtime knows to search again.
+static std::atomic<uint32_t> g_language_runtime_plugin_generation = 0;
+
 bool PluginManager::RegisterPlugin(
     llvm::StringRef name, llvm::StringRef description,
     LanguageRuntimeCreateInstance create_callback,
     LanguageRuntimeGetCommandObject command_callback,
     LanguageRuntimeGetExceptionPrecondition precondition_callback) {
-  return GetLanguageRuntimeInstances().RegisterPlugin(
+  bool registered = GetLanguageRuntimeInstances().RegisterPlugin(
       name, description, create_callback, nullptr, command_callback,
       precondition_callback);
+  if (registered)
+    ++g_language_runtime_plugin_generation;
+  return registered;
 }
 
 bool PluginManager::UnregisterPlugin(
     LanguageRuntimeCreateInstance create_callback) {
-  return GetLanguageRuntimeInstances().UnregisterPlugin(create_callback);
+  bool unregistered =
+      GetLanguageRuntimeInstances().UnregisterPlugin(create_callback);
+  if (unregistered)
+    ++g_language_runtime_plugin_generation;
+  return unregistered;
+}
+
+uint32_t PluginManager::GetLanguageRuntimePluginGeneration() {
+  return g_language_runtime_plugin_generation;
 }
 
 LanguageRuntimeCreateInstance
@@ -2375,7 +2392,10 @@ PluginManager::GetLanguageRuntimePluginInfo() {
 }
 bool PluginManager::SetLanguageRuntimePluginEnabled(llvm::StringRef name,
                                                     bool enable) {
-  return GetLanguageRuntimeInstances().SetInstanceEnabled(name, enable);
+  bool found = GetLanguageRuntimeInstances().SetInstanceEnabled(name, enable);
+  if (found)
+    ++g_language_runtime_plugin_generation;
+  return found;
 }
 
 std::vector<RegisteredPluginInfo> PluginManager::GetMemoryHistoryPluginInfo() {
