@@ -123,15 +123,21 @@ void WaveAMDGPU::UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason) {
   SetStopReason(reason, description);
 }
 
+/// Resume the wave. A wave that already exited or is already running has
+/// nothing to resume, which is not an error.
 Status WaveAMDGPU::Resume(bool single_step) {
   // TODO: Handle forwarding or suppressing pending GPU exceptions on resume.
   amd_dbgapi_exceptions_t exception = AMD_DBGAPI_EXCEPTION_NONE;
   llvm::Error err = RunAmdDbgApiCommand([&] {
-    return amd_dbgapi_wave_resume(m_wave_id,
-                                  single_step
-                                      ? AMD_DBGAPI_RESUME_MODE_SINGLE_STEP
-                                      : AMD_DBGAPI_RESUME_MODE_NORMAL,
-                                  exception);
+    amd_dbgapi_status_t status =
+        amd_dbgapi_wave_resume(m_wave_id,
+                               single_step ? AMD_DBGAPI_RESUME_MODE_SINGLE_STEP
+                                           : AMD_DBGAPI_RESUME_MODE_NORMAL,
+                               exception);
+    if (status == AMD_DBGAPI_STATUS_ERROR_INVALID_WAVE_ID ||
+        status == AMD_DBGAPI_STATUS_ERROR_WAVE_NOT_STOPPED)
+      return AMD_DBGAPI_STATUS_SUCCESS;
+    return status;
   });
   Status status = Status::FromError(std::move(err));
   if (status.Success())

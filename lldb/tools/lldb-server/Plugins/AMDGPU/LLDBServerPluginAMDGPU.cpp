@@ -660,6 +660,9 @@ LLDBServerPluginAMDGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
       if (process->IsRunning()) {
         response.actions.wait_for_gpu_process_to_resume = true;
         response.actions.stop_id = GetGPUProcess()->GetNextStopID();
+        // Waves can exit while the GPU runs. Drop their threads so the stop
+        // isn't reported on, or read from, a wave that no longer exists.
+        GetGPUProcess()->UpdateThreads();
         ThreadAMDGPU *thread = (ThreadAMDGPU *)process->GetCurrentThread();
         thread->SetStopReason(lldb::eStopReasonDynamicLoader);
         process->Halt();

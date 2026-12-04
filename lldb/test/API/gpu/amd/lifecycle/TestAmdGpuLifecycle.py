@@ -32,6 +32,22 @@ class AmdGpuLifecycleTestCase(AmdGpuTestCaseBase):
         )
         self.assertEqual(cpu_process.GetExitStatus(), 0)
 
+    def test_continue_from_gpu_breakpoint_to_exit(self):
+        """Test that the program runs to completion after a GPU breakpoint
+        stop. The waves exit while the GPU runs, before the code objects are
+        unloaded at exit."""
+        listener = self.stop_at_gpu_breakpoint()
+
+        gpu_process = self.gpu_process
+        self.gpu_target.DeleteAllBreakpoints()
+        self.select_gpu()
+        self.runCmd("c")
+        lldbutil.expect_state_changes(self, listener, gpu_process, [lldb.eStateRunning])
+
+        self.continue_cpu_to_exit(listener)
+        lldbutil.expect_state_changes(self, listener, gpu_process, [lldb.eStateExited])
+        self.assertEqual(gpu_process.GetExitStatus(), 0)
+
     def test_gpu_detach_resumes_waves(self):
         """Test that detaching from the GPU resumes the stopped waves and
         leaves the CPU process under the debugger."""
