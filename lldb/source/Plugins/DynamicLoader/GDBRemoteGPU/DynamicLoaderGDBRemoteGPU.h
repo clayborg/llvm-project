@@ -12,7 +12,11 @@
 #include "lldb/Target/DynamicLoader.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Utility/FileSpec.h"
+#include "lldb/Utility/GPUGDBRemotePackets.h"
 #include "lldb/Utility/UUID.h"
+#include "llvm/ADT/ArrayRef.h"
+
+#include <vector>
 
 /// A dynamic loader class for lldb-server GPU plug-ins.
 ///
@@ -70,6 +74,28 @@ private:
   /// \returns True if the GDB server supports the packet named 
   ///     "jGPUPluginGetDynamicLoaderLibraryInfo", false otherwise.
   bool LoadModulesFromGDBServer(bool full);
+
+  void LoadLibraries(
+      llvm::ArrayRef<lldb_private::GPUDynamicLoaderLibraryInfo> infos);
+
+  void UnloadLibraries(
+      llvm::ArrayRef<lldb_private::GPUDynamicLoaderLibraryInfo> infos);
+
+  /// Read a library's image from the CPU process's memory.
+  ///
+  /// \param[in] info
+  ///     A library that the plug-in reported as loaded.
+  ///
+  /// \return
+  ///     The image, or an empty pointer if \a info gives no memory address
+  ///     and size. An error if the image cannot be read.
+  llvm::Expected<lldb::DataBufferSP>
+  ReadMemoryImage(const lldb_private::GPUDynamicLoaderLibraryInfo &info) const;
+
+  /// Modules that this loader removed from the target. Values, types and
+  /// expression results can point into a module without owning it, so the
+  /// loader keeps these allocated until the process goes away.
+  std::vector<lldb::ModuleSP> m_unloaded_modules;
 };
 
 #endif // LLDB_SOURCE_PLUGINS_DYNAMICLOADER_STATIC_DYNAMICLOADERGDBREMOTEGPU_H

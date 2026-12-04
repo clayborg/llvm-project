@@ -320,6 +320,33 @@ struct GPUDynamicLoaderLibraryInfo {
   std::optional<std::string> uuid_str;
   /// Set to true if this shared library is being loaded, false if the library
   /// is being unloaded.
+  ///
+  /// An unload names the library the way its load did. If \a uuid_str is set,
+  /// the client matches modules by UUID alone. Otherwise it matches them by
+  /// \a pathname and, when they are set, by \a file_offset and \a file_size.
+  /// It removes every module in the target that matches, so an entry with only
+  /// a \a pathname removes every slice of that file. A \a pathname with no
+  /// directory matches that file name in any directory. Give each loaded
+  /// library its own UUID, \a pathname, or slice of a file. A module made
+  /// from memory records its whole image as its slice, so give in-memory
+  /// images their own UUIDs or names. To tell images apart by name, add a
+  /// suffix or the address of an in-memory image to the name. A \a uuid_str
+  /// must be the image's own UUID, such as its build ID, because the client
+  /// does not load an image whose UUID differs. The client ignores an entry
+  /// that has no \a pathname and no \a uuid_str.
+  ///
+  /// A load matches the modules in the target the way an unload does. If a
+  /// module matches, the client reuses it and does not read the image again.
+  /// It sets the module's addresses as \a load_address describes. An entry
+  /// with neither \a load_address nor \a loaded_sections moves the module to
+  /// its file addresses. An entry with only \a loaded_sections leaves the
+  /// sections it does not name as they are. An entry changes nothing if it
+  /// gives the addresses the module already has. If a section moves, the
+  /// breakpoints already set in it stay at its old address. To load a new
+  /// image of a library or load it at other addresses, unload it first.
+  ///
+  /// The client applies the entries of one reply in order. A reply can unload
+  /// a library and then load another one at the same addresses.
   bool load = true;
   /// The address where the object file is loaded. This value only be checked
   /// if \a load is true and will be ignored if \a load is false. If this member
