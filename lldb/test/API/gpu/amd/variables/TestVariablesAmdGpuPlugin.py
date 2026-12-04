@@ -143,3 +143,18 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
             "global_struct_value",
             ["global_struct_value.x = 50", "global_struct_value.y = 60"],
         )
+
+    def test_pointers(self):
+        """Test reading memory through pointers into each address space."""
+        gpu_threads = self.run_to_first_gpu_breakpoint()
+        lane_1 = gpu_threads[1]
+
+        # output points to hipMalloc'd global memory filled with 5000 + i.
+        self.check_variable(lane_1, "*output", "*(output) = 5000")
+        self.check_variable(lane_1, "output[1]", "= 5001")
+
+        # thread_ptr points to this lane's thread_array[2] in private memory.
+        self.check_variable(lane_1, "*thread_ptr", "*(thread_ptr) = 3")
+
+        # shared_ptr points to shared_array[5] in shared memory.
+        self.check_variable(lane_1, "*shared_ptr", "*(shared_ptr) = 5")
