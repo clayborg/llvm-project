@@ -9,7 +9,6 @@
 #ifndef LLDB_TARGET_UNWINDLLDB_H
 #define LLDB_TARGET_UNWINDLLDB_H
 
-#include <optional>
 #include <vector>
 
 #include "lldb/Symbol/FuncUnwinders.h"
@@ -49,7 +48,7 @@ protected:
       eRegisterNotSaved = 0, // register was not preserved by callee.  If
                              // volatile reg, is unavailable
       eRegisterSavedAtMemoryLocation, // register is saved at a specific word of
-                                      // target mem (target_memory_location)
+                                      // target mem (target_memory)
       eRegisterInRegister, // register is available in a (possible other)
                            // register (register_number)
       eRegisterIsRegisterPlusOffset, // register is available in a (possible
@@ -64,7 +63,12 @@ protected:
     };
     int type;
     union {
-      lldb::addr_t target_memory_location;
+      /// Where the register is saved, and the address space of addr (0 is the
+      /// default address space).
+      struct {
+        lldb::addr_t addr;
+        uint64_t address_space;
+      } target_memory;
       uint32_t
           register_number; // in eRegisterKindLLDB register numbering system
       void *host_memory_location;
@@ -76,8 +80,12 @@ protected:
         uint64_t offset;
       } reg_plus_offset;
     } location;
-    /// Address space of target_memory_location, if not the default one.
-    std::optional<uint64_t> address_space;
+
+    /// Reset to a register that isn't saved anywhere.
+    void Clear() {
+      type = eRegisterNotSaved;
+      location.target_memory = {LLDB_INVALID_ADDRESS, 0};
+    }
   };
 
   void DoClear() override {

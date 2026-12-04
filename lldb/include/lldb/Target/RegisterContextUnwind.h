@@ -13,6 +13,7 @@
 
 #include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Symbol/UnwindPlan.h"
+#include "lldb/Target/AddressSpec.h"
 #include "lldb/Target/RegisterContext.h"
 #include "lldb/Target/RegisterNumber.h"
 #include "lldb/Target/UnwindLLDB.h"
@@ -194,17 +195,15 @@ private:
 
   bool ReadGPRValue(const RegisterNumber &reg_num, lldb::addr_t &value);
 
-  // Get the Frame Address register for a given frame.
-  /// Read a register saved at \p addr in \p address_space.
-  bool ReadRegisterValueFromAddressSpace(const RegisterInfo *reg_info,
-                                         lldb::addr_t addr,
-                                         uint64_t address_space,
-                                         RegisterValue &value);
+  /// The memory, in its address space, where \p regloc says a register is
+  /// saved.
+  AddressSpec
+  GetSavedRegisterAddress(const UnwindLLDB::ConcreteRegisterLocation &regloc);
 
+  // Get the Frame Address register, and its address space, for a given frame.
   bool ReadFrameAddress(lldb::RegisterKind register_kind,
                         const UnwindPlan::Row::FAValue &fa,
-                        lldb::addr_t &address,
-                        std::optional<uint64_t> *address_space = nullptr);
+                        AddressSpec &address);
 
   std::shared_ptr<const UnwindPlan> GetFastUnwindPlanForFrame();
 
@@ -238,10 +237,8 @@ private:
                                   // nonvolatile regs?
   int m_frame_type;               // enum FrameType
 
-  lldb::addr_t m_cfa;
-  /// The address space of m_cfa, if the unwind plan specified one.
-  std::optional<uint64_t> m_cfa_address_space;
-  lldb::addr_t m_afa;
+  AddressSpec m_cfa;
+  AddressSpec m_afa;
   lldb_private::Address m_start_pc;
   lldb_private::Address m_current_pc;
 

@@ -222,8 +222,8 @@ void RegisterContextUnwind::InitializeZerothFrame() {
     active_row =
         lang_runtime_plan_sp->GetRowForFunctionOffset(m_current_offset);
     row_register_kind = lang_runtime_plan_sp->GetRegisterKind();
-    if (!ReadFrameAddress(row_register_kind, active_row->GetCFAValue(), m_cfa,
-                          &m_cfa_address_space)) {
+    if (!ReadFrameAddress(row_register_kind, active_row->GetCFAValue(),
+                          m_cfa)) {
       UnwindLogMsg("Cannot set cfa");
     } else {
       m_full_unwind_plan_sp = lang_runtime_plan_sp;
@@ -233,12 +233,13 @@ void RegisterContextUnwind::InitializeZerothFrame() {
                          m_start_pc.GetLoadAddress(exe_ctx.GetTargetPtr()));
         UnwindLogMsg("async active row: %s", active_row_strm.GetData());
       }
-      UnwindLogMsg("m_cfa = 0x%" PRIx64 " m_afa = 0x%" PRIx64, m_cfa, m_afa);
+      UnwindLogMsg("m_cfa = 0x%" PRIx64 " m_afa = 0x%" PRIx64, m_cfa.GetValue(),
+                   m_afa.GetValue());
       UnwindLogMsg(
           "initialized async frame current pc is 0x%" PRIx64
           " cfa is 0x%" PRIx64 " afa is 0x%" PRIx64,
           (uint64_t)m_current_pc.GetLoadAddress(exe_ctx.GetTargetPtr()),
-          (uint64_t)m_cfa, (uint64_t)m_afa);
+          (uint64_t)m_cfa.GetValue(), (uint64_t)m_afa.GetValue());
 
       return;
     }
@@ -264,8 +265,7 @@ void RegisterContextUnwind::InitializeZerothFrame() {
     return;
   }
 
-  if (!ReadFrameAddress(row_register_kind, active_row->GetCFAValue(), m_cfa,
-                        &m_cfa_address_space)) {
+  if (!ReadFrameAddress(row_register_kind, active_row->GetCFAValue(), m_cfa)) {
     // Try the fall back unwind plan since the
     // full unwind plan failed.
     FuncUnwindersSP func_unwinders_sp;
@@ -295,7 +295,8 @@ void RegisterContextUnwind::InitializeZerothFrame() {
   } else
     ReadFrameAddress(row_register_kind, active_row->GetAFAValue(), m_afa);
 
-  if (m_cfa == LLDB_INVALID_ADDRESS && m_afa == LLDB_INVALID_ADDRESS) {
+  if (m_cfa.GetValue() == LLDB_INVALID_ADDRESS &&
+      m_afa.GetValue() == LLDB_INVALID_ADDRESS) {
     UnwindLogMsg(
         "could not read CFA or AFA values for first frame, not valid.");
     m_frame_type = eNotAValidFrame;
@@ -308,8 +309,7 @@ void RegisterContextUnwind::InitializeZerothFrame() {
   UnwindLogMsg("initialized frame current pc is 0x%" PRIx64 " cfa is 0x%" PRIx64
                " afa is 0x%" PRIx64 " using %s UnwindPlan",
                (uint64_t)m_current_pc.GetLoadAddress(exe_ctx.GetTargetPtr()),
-               (uint64_t)m_cfa,
-               (uint64_t)m_afa,
+               (uint64_t)m_cfa.GetValue(), (uint64_t)m_afa.GetValue(),
                m_full_unwind_plan_sp->GetSourceName().GetCString());
 }
 
@@ -445,8 +445,7 @@ void RegisterContextUnwind::InitializeNonZerothFrame() {
       RegisterKind row_register_kind = m_full_unwind_plan_sp->GetRegisterKind();
       if (const UnwindPlan::Row *row =
               m_full_unwind_plan_sp->GetRowForFunctionOffset(0)) {
-        if (!ReadFrameAddress(row_register_kind, row->GetCFAValue(), m_cfa,
-                              &m_cfa_address_space)) {
+        if (!ReadFrameAddress(row_register_kind, row->GetCFAValue(), m_cfa)) {
           UnwindLogMsg("failed to get cfa value");
           if (m_frame_type != eSkipFrame) // don't override eSkipFrame
           {
@@ -458,7 +457,7 @@ void RegisterContextUnwind::InitializeNonZerothFrame() {
         ReadFrameAddress(row_register_kind, row->GetAFAValue(), m_afa);
 
         // A couple of sanity checks..
-        if (!CallFrameAddressIsValid(abi_sp, m_cfa)) {
+        if (!CallFrameAddressIsValid(abi_sp, m_cfa.GetValue())) {
           UnwindLogMsg("could not find a valid cfa address");
           m_frame_type = eNotAValidFrame;
           return;
@@ -466,7 +465,7 @@ void RegisterContextUnwind::InitializeNonZerothFrame() {
 
         // m_cfa should point into the stack memory; if we can query memory
         // region permissions, see if the memory is allocated & readable.
-        if (process->GetLoadAddressPermissions(m_cfa, permissions) &&
+        if (process->GetLoadAddressPermissions(m_cfa.GetValue(), permissions) &&
             (permissions & ePermissionsReadable) == 0) {
           m_frame_type = eNotAValidFrame;
           UnwindLogMsg(
@@ -493,7 +492,7 @@ void RegisterContextUnwind::InitializeNonZerothFrame() {
       TryAdoptArchitectureUnwindPlan();
 
       UnwindLogMsg("initialized frame cfa is 0x%" PRIx64 " afa is 0x%" PRIx64,
-                   (uint64_t)m_cfa, (uint64_t)m_afa);
+                   (uint64_t)m_cfa.GetValue(), (uint64_t)m_afa.GetValue());
       return;
     }
     m_frame_type = eNotAValidFrame;
@@ -608,8 +607,8 @@ void RegisterContextUnwind::InitializeNonZerothFrame() {
     active_row =
         lang_runtime_plan_sp->GetRowForFunctionOffset(m_current_offset);
     row_register_kind = lang_runtime_plan_sp->GetRegisterKind();
-    if (!ReadFrameAddress(row_register_kind, active_row->GetCFAValue(), m_cfa,
-                          &m_cfa_address_space)) {
+    if (!ReadFrameAddress(row_register_kind, active_row->GetCFAValue(),
+                          m_cfa)) {
       UnwindLogMsg("Cannot set cfa");
     } else {
       m_full_unwind_plan_sp = lang_runtime_plan_sp;
@@ -619,12 +618,13 @@ void RegisterContextUnwind::InitializeNonZerothFrame() {
                          m_start_pc.GetLoadAddress(exe_ctx.GetTargetPtr()));
         UnwindLogMsg("async active row: %s", active_row_strm.GetData());
       }
-      UnwindLogMsg("m_cfa = 0x%" PRIx64 " m_afa = 0x%" PRIx64, m_cfa, m_afa);
+      UnwindLogMsg("m_cfa = 0x%" PRIx64 " m_afa = 0x%" PRIx64, m_cfa.GetValue(),
+                   m_afa.GetValue());
       UnwindLogMsg(
           "initialized async frame current pc is 0x%" PRIx64
           " cfa is 0x%" PRIx64 " afa is 0x%" PRIx64,
           (uint64_t)m_current_pc.GetLoadAddress(exe_ctx.GetTargetPtr()),
-          (uint64_t)m_cfa, (uint64_t)m_afa);
+          (uint64_t)m_cfa.GetValue(), (uint64_t)m_afa.GetValue());
 
       return;
     }
@@ -676,8 +676,7 @@ void RegisterContextUnwind::InitializeNonZerothFrame() {
     return;
   }
 
-  if (!ReadFrameAddress(row_register_kind, active_row->GetCFAValue(), m_cfa,
-                        &m_cfa_address_space)) {
+  if (!ReadFrameAddress(row_register_kind, active_row->GetCFAValue(), m_cfa)) {
     UnwindLogMsg("failed to get cfa");
     m_frame_type = eNotAValidFrame;
     return;
@@ -685,7 +684,8 @@ void RegisterContextUnwind::InitializeNonZerothFrame() {
 
   ReadFrameAddress(row_register_kind, active_row->GetAFAValue(), m_afa);
 
-  UnwindLogMsg("m_cfa = 0x%" PRIx64 " m_afa = 0x%" PRIx64, m_cfa, m_afa);
+  UnwindLogMsg("m_cfa = 0x%" PRIx64 " m_afa = 0x%" PRIx64, m_cfa.GetValue(),
+               m_afa.GetValue());
 
   if (CheckIfLoopingStack()) {
     TryFallbackUnwindPlan();
@@ -703,8 +703,7 @@ void RegisterContextUnwind::InitializeNonZerothFrame() {
   UnwindLogMsg("initialized frame current pc is 0x%" PRIx64
                " cfa is 0x%" PRIx64 " afa is 0x%" PRIx64,
                (uint64_t)m_current_pc.GetLoadAddress(exe_ctx.GetTargetPtr()),
-               (uint64_t)m_cfa,
-               (uint64_t)m_afa);
+               (uint64_t)m_cfa.GetValue(), (uint64_t)m_afa.GetValue());
 }
 
 bool RegisterContextUnwind::CheckIfLoopingStack() {
@@ -727,7 +726,7 @@ bool RegisterContextUnwind::CheckIfLoopingStack() {
         next_frame->GetNextFrame();
     addr_t next_next_frame_cfa = LLDB_INVALID_ADDRESS;
     if (next_next_frame && next_next_frame->GetCFA(next_next_frame_cfa)) {
-      if (next_next_frame_cfa == m_cfa) {
+      if (next_next_frame_cfa == m_cfa.GetValue()) {
         // We have a loop in the stack unwind
         return true;
       }
@@ -1100,21 +1099,19 @@ uint32_t RegisterContextUnwind::ConvertRegisterKindToRegisterNumber(
       kind, num);
 }
 
-bool RegisterContextUnwind::ReadRegisterValueFromAddressSpace(
-    const RegisterInfo *reg_info, addr_t addr, uint64_t address_space,
-    RegisterValue &value) {
-  ProcessSP process_sp = m_thread.GetProcess();
-  if (!process_sp)
-    return false;
-  llvm::SmallVector<uint8_t, 256> buf(reg_info->byte_size);
-  Status error;
-  AddressSpec addr_spec(addr, address_space, m_thread.shared_from_this());
-  if (process_sp->ReadMemory(addr_spec, buf.data(), buf.size(), error) !=
-      buf.size())
-    return false;
-  value.SetFromMemoryData(*reg_info, buf.data(), buf.size(),
-                          process_sp->GetByteOrder(), error);
-  return error.Success();
+AddressSpec RegisterContextUnwind::GetSavedRegisterAddress(
+    const UnwindLLDB::ConcreteRegisterLocation &regloc) {
+  const auto &memory = regloc.location.target_memory;
+  if (memory.address_space == 0)
+    return memory.addr;
+  return AddressSpec(memory.addr, memory.address_space,
+                     m_thread.shared_from_this());
+}
+
+/// Whether \p lhs and \p rhs are the same address in the same address space.
+static bool IsSameAddress(const AddressSpec &lhs, const AddressSpec &rhs) {
+  return lhs.GetValue() == rhs.GetValue() &&
+         lhs.GetSpaceId() == rhs.GetSpaceId();
 }
 
 bool RegisterContextUnwind::ReadRegisterValueFromRegisterLocation(
@@ -1180,15 +1177,8 @@ bool RegisterContextUnwind::ReadRegisterValueFromRegisterLocation(
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtHostMemoryLocation:
     llvm_unreachable("FIXME debugger inferior function call unwind");
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtMemoryLocation: {
-    if (regloc.address_space) {
-      success = ReadRegisterValueFromAddressSpace(
-          reg_info, regloc.location.target_memory_location,
-          *regloc.address_space, value);
-      break;
-    }
     Status error(ReadRegisterValueFromMemory(
-        reg_info, regloc.location.target_memory_location, reg_info->byte_size,
-        value));
+        reg_info, GetSavedRegisterAddress(regloc), reg_info->byte_size, value));
     success = error.Success();
   } break;
   default:
@@ -1229,12 +1219,8 @@ bool RegisterContextUnwind::WriteRegisterValueToRegisterLocation(
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtHostMemoryLocation:
     llvm_unreachable("FIXME debugger inferior function call unwind");
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtMemoryLocation: {
-    // Writing to a non-default address space is not supported.
-    if (regloc.address_space)
-      break;
     Status error(WriteRegisterValueToMemory(
-        reg_info, regloc.location.target_memory_location, reg_info->byte_size,
-        value));
+        reg_info, GetSavedRegisterAddress(regloc), reg_info->byte_size, value));
     success = error.Success();
   } break;
   default:
@@ -1558,7 +1544,7 @@ RegisterContextUnwind::SavedLocationForRegister(
       return UnwindLLDB::RegisterSearchResult::eRegisterFound;
     }
   }
-  regloc.address_space.reset();
+  regloc.Clear();
 
   RegisterKind abs_regkind;
   std::optional<UnwindPlan::Row::AbstractRegisterLocation> abs_regloc =
@@ -1624,7 +1610,7 @@ RegisterContextUnwind::SavedLocationForRegister(
   if (abs_regloc->IsCFAPlusOffset()) {
     int offset = abs_regloc->GetOffset();
     regloc.type = UnwindLLDB::ConcreteRegisterLocation::eRegisterValueInferred;
-    regloc.location.inferred_value = m_cfa + offset;
+    regloc.location.inferred_value = m_cfa.GetValue() + offset;
     m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
     UnwindLogMsg("supplying caller's register %s (%d), value is CFA plus "
                  "offset %d [value is 0x%" PRIx64 "]",
@@ -1637,23 +1623,23 @@ RegisterContextUnwind::SavedLocationForRegister(
     int offset = abs_regloc->GetOffset();
     regloc.type =
         UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtMemoryLocation;
-    regloc.location.target_memory_location = m_cfa + offset;
-    regloc.address_space = m_cfa_address_space;
+    regloc.location.target_memory = {m_cfa.GetValue() + offset,
+                                     m_cfa.GetSpaceId().value_or(0)};
     m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
     UnwindLogMsg("supplying caller's register %s (%d) from the stack, saved at "
                  "CFA plus offset %d [saved at 0x%" PRIx64 "]",
                  regnum.GetName(), regnum.GetAsKind(eRegisterKindLLDB), offset,
-                 regloc.location.target_memory_location);
+                 regloc.location.target_memory.addr);
     return UnwindLLDB::RegisterSearchResult::eRegisterFound;
   }
 
   if (abs_regloc->IsAFAPlusOffset()) {
-    if (m_afa == LLDB_INVALID_ADDRESS)
+    if (m_afa.GetValue() == LLDB_INVALID_ADDRESS)
         return UnwindLLDB::RegisterSearchResult::eRegisterNotFound;
 
     int offset = abs_regloc->GetOffset();
     regloc.type = UnwindLLDB::ConcreteRegisterLocation::eRegisterValueInferred;
-    regloc.location.inferred_value = m_afa + offset;
+    regloc.location.inferred_value = m_afa.GetValue() + offset;
     m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
     UnwindLogMsg("supplying caller's register %s (%d), value is AFA plus "
                  "offset %d [value is 0x%" PRIx64 "]",
@@ -1663,18 +1649,19 @@ RegisterContextUnwind::SavedLocationForRegister(
   }
 
   if (abs_regloc->IsAtAFAPlusOffset()) {
-    if (m_afa == LLDB_INVALID_ADDRESS)
+    if (m_afa.GetValue() == LLDB_INVALID_ADDRESS)
         return UnwindLLDB::RegisterSearchResult::eRegisterNotFound;
 
     int offset = abs_regloc->GetOffset();
     regloc.type =
         UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtMemoryLocation;
-    regloc.location.target_memory_location = m_afa + offset;
+    regloc.location.target_memory = {m_afa.GetValue() + offset,
+                                     m_afa.GetSpaceId().value_or(0)};
     m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
     UnwindLogMsg("supplying caller's register %s (%d) from the stack, saved at "
                  "AFA plus offset %d [saved at 0x%" PRIx64 "]",
                  regnum.GetName(), regnum.GetAsKind(eRegisterKindLLDB), offset,
-                 regloc.location.target_memory_location);
+                 regloc.location.target_memory.addr);
     return UnwindLLDB::RegisterSearchResult::eRegisterFound;
   }
 
@@ -1705,8 +1692,11 @@ RegisterContextUnwind::SavedLocationForRegister(
     ModuleSP opcode_ctx;
     DWARFExpressionList dwarfexpr(opcode_ctx, dwarfdata, nullptr);
     dwarfexpr.GetMutableExpressionAtAddress()->SetRegisterKind(abs_regkind);
-    Value cfa_val = Scalar(m_cfa);
+    Value cfa_val = Scalar(m_cfa.GetValue());
     cfa_val.SetValueType(Value::ValueType::LoadAddress);
+    // Addresses computed from the CFA are in the CFA's address space.
+    if (std::optional<uint64_t> cfa_space = m_cfa.GetSpaceId())
+      cfa_val.SetAddressSpaceId(*cfa_space);
     llvm::Expected<Value> result =
         dwarfexpr.Evaluate(&exe_ctx, this, 0, &cfa_val, nullptr);
     if (!result) {
@@ -1718,7 +1708,6 @@ RegisterContextUnwind::SavedLocationForRegister(
       // from a register (e.g. "DW_OP_regx VGPR40, DW_OP_LLVM_offset_uconst 24")
       // are the register's value, not an address to dereference.
       const bool is_register_value =
-          result->GetValueType() == Value::ValueType::Scalar &&
           result->GetContextType() == Value::ContextType::RegisterInfo;
       if (result->IsCompositeLocation() || is_register_value ||
           abs_regloc->IsDWARFExpression()) {
@@ -1733,8 +1722,8 @@ RegisterContextUnwind::SavedLocationForRegister(
       } else {
         regloc.type = UnwindLLDB::ConcreteRegisterLocation::
             eRegisterSavedAtMemoryLocation;
-        regloc.location.target_memory_location = val;
-        regloc.address_space = result->GetAddressSpaceId();
+        regloc.location.target_memory = {
+            val, result->GetAddressSpaceId().value_or(0)};
         m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
         UnwindLogMsg("supplying caller's register %s (%d) via DWARF expression "
                      "(IsAtDWARFExpression)",
@@ -1878,8 +1867,8 @@ bool RegisterContextUnwind::TryFallbackUnwindPlan() {
   // the value of the m_cfa ivar.  Save is down below a bit in 'old_cfa'.
   std::shared_ptr<const UnwindPlan> original_full_unwind_plan_sp =
       m_full_unwind_plan_sp;
-  addr_t old_cfa = m_cfa;
-  addr_t old_afa = m_afa;
+  AddressSpec old_cfa = m_cfa;
+  AddressSpec old_afa = m_afa;
 
   m_registers.clear();
 
@@ -1892,21 +1881,18 @@ bool RegisterContextUnwind::TryFallbackUnwindPlan() {
   if (active_row &&
       active_row->GetCFAValue().GetValueType() !=
           UnwindPlan::Row::FAValue::unspecified) {
-    addr_t new_cfa;
-    std::optional<uint64_t> new_cfa_address_space;
+    AddressSpec new_cfa = LLDB_INVALID_ADDRESS;
     ProcessSP process_sp = m_thread.GetProcess();
     ABISP abi_sp = process_sp ? process_sp->GetABI() : nullptr;
     if (!ReadFrameAddress(m_fallback_unwind_plan_sp->GetRegisterKind(),
-                          active_row->GetCFAValue(), new_cfa,
-                          &new_cfa_address_space) ||
-        !CallFrameAddressIsValid(abi_sp, new_cfa)) {
+                          active_row->GetCFAValue(), new_cfa) ||
+        !CallFrameAddressIsValid(abi_sp, new_cfa.GetValue())) {
       UnwindLogMsg("failed to get cfa with fallback unwindplan");
       m_fallback_unwind_plan_sp.reset();
       m_full_unwind_plan_sp = original_full_unwind_plan_sp;
       return false;
     }
     m_cfa = new_cfa;
-    m_cfa_address_space = new_cfa_address_space;
 
     ReadFrameAddress(m_fallback_unwind_plan_sp->GetRegisterKind(),
                      active_row->GetAFAValue(), m_afa);
@@ -1939,8 +1925,7 @@ bool RegisterContextUnwind::TryFallbackUnwindPlan() {
     }
 
     if (old_caller_pc_value == new_caller_pc_value &&
-        m_cfa == old_cfa &&
-        m_afa == old_afa) {
+        IsSameAddress(m_cfa, old_cfa) && IsSameAddress(m_afa, old_afa)) {
       UnwindLogMsg("fallback unwind plan got the same values for this frame "
                    "CFA and caller frame pc, not using");
       m_fallback_unwind_plan_sp.reset();
@@ -1981,14 +1966,12 @@ bool RegisterContextUnwind::ForceSwitchToFallbackUnwindPlan() {
   if (active_row &&
       active_row->GetCFAValue().GetValueType() !=
           UnwindPlan::Row::FAValue::unspecified) {
-    addr_t new_cfa;
-    std::optional<uint64_t> new_cfa_address_space;
+    AddressSpec new_cfa = LLDB_INVALID_ADDRESS;
     ProcessSP process_sp = m_thread.GetProcess();
     ABISP abi_sp = process_sp ? process_sp->GetABI() : nullptr;
     if (!ReadFrameAddress(m_fallback_unwind_plan_sp->GetRegisterKind(),
-                          active_row->GetCFAValue(), new_cfa,
-                          &new_cfa_address_space) ||
-        !CallFrameAddressIsValid(abi_sp, new_cfa)) {
+                          active_row->GetCFAValue(), new_cfa) ||
+        !CallFrameAddressIsValid(abi_sp, new_cfa.GetValue())) {
       UnwindLogMsg("failed to get cfa with fallback unwindplan");
       m_fallback_unwind_plan_sp.reset();
       return false;
@@ -2003,7 +1986,6 @@ bool RegisterContextUnwind::ForceSwitchToFallbackUnwindPlan() {
     m_registers.clear();
 
     m_cfa = new_cfa;
-    m_cfa_address_space = new_cfa_address_space;
 
     PropagateTrapHandlerFlagFromUnwindPlan(m_full_unwind_plan_sp);
 
@@ -2065,12 +2047,10 @@ void RegisterContextUnwind::PropagateTrapHandlerFlagFromUnwindPlan(
 
 bool RegisterContextUnwind::ReadFrameAddress(
     lldb::RegisterKind row_register_kind, const UnwindPlan::Row::FAValue &fa,
-    addr_t &address, std::optional<uint64_t> *address_space) {
+    AddressSpec &address) {
   RegisterValue reg_value;
 
   address = LLDB_INVALID_ADDRESS;
-  if (address_space)
-    address_space->reset();
   addr_t cfa_reg_contents;
   ABISP abi_sp = m_thread.GetProcess()->GetABI();
 
@@ -2094,7 +2074,7 @@ bool RegisterContextUnwind::ReadFrameAddress(
               ", CFA value is 0x%" PRIx64,
               regnum_to_deref.GetName(),
               regnum_to_deref.GetAsKind(eRegisterKindLLDB),
-              reg_to_deref_contents, address);
+              reg_to_deref_contents, address.GetValue());
           return true;
         } else {
           UnwindLogMsg("Tried to deref reg %s (%d) [0x%" PRIx64
@@ -2120,11 +2100,12 @@ bool RegisterContextUnwind::ReadFrameAddress(
         return false;
       }
       address = cfa_reg_contents + fa.GetOffset();
-      UnwindLogMsg(
-          "CFA is 0x%" PRIx64 ": Register %s (%d) contents are 0x%" PRIx64
-          ", offset is %d",
-          address, cfa_reg.GetName(), cfa_reg.GetAsKind(eRegisterKindLLDB),
-          cfa_reg_contents, fa.GetOffset());
+      UnwindLogMsg("CFA is 0x%" PRIx64
+                   ": Register %s (%d) contents are 0x%" PRIx64
+                   ", offset is %d",
+                   address.GetValue(), cfa_reg.GetName(),
+                   cfa_reg.GetAsKind(eRegisterKindLLDB), cfa_reg_contents,
+                   fa.GetOffset());
       return true;
     } else
       UnwindLogMsg("unable to read CFA register %s (%d)", cfa_reg.GetName(),
@@ -2147,12 +2128,15 @@ bool RegisterContextUnwind::ReadFrameAddress(
         dwarfexpr.Evaluate(&exe_ctx, this, 0, nullptr, nullptr);
     if (result) {
       address = result->GetScalar().ULongLong();
-      UnwindLogMsg("CFA value set by DWARF expression is 0x%" PRIx64, address);
+      UnwindLogMsg("CFA value set by DWARF expression is 0x%" PRIx64,
+                   address.GetValue());
       std::optional<uint64_t> address_space_id = result->GetAddressSpaceId();
       UnwindLogMsg("CFA value has address space ID %" PRIu64,
                    address_space_id.has_value() ? *address_space_id : 0);
-      if (address_space)
-        *address_space = address_space_id;
+      // Address space 0 (DW_ASPACE_LLVM_none) is the default address space.
+      if (address_space_id && *address_space_id != 0)
+        address = AddressSpec(address.GetValue(), address_space_id,
+                              m_thread.shared_from_this());
       return true;
     }
     UnwindLogMsg("Failed to set CFA value via DWARF expression: %s",
@@ -2182,7 +2166,7 @@ bool RegisterContextUnwind::ReadFrameAddress(
       if (process.GetLoadAddressPermissions(candidate, permissions) &&
           permissions & lldb::ePermissionsExecutable) {
         address = candidate_addr;
-        UnwindLogMsg("Heuristically found CFA: 0x%" PRIx64, address);
+        UnwindLogMsg("Heuristically found CFA: 0x%" PRIx64, address.GetValue());
         return true;
       }
     }
@@ -2191,7 +2175,7 @@ bool RegisterContextUnwind::ReadFrameAddress(
   }
   case UnwindPlan::Row::FAValue::isConstant: {
     address = fa.GetConstant();
-    UnwindLogMsg("CFA value set by constant is 0x%" PRIx64, address);
+    UnwindLogMsg("CFA value set by constant is 0x%" PRIx64, address.GetValue());
     return true;
   }
   default:
@@ -2404,10 +2388,10 @@ bool RegisterContextUnwind::GetCFA(addr_t &cfa) {
   if (!IsValid()) {
     return false;
   }
-  if (m_cfa == LLDB_INVALID_ADDRESS) {
+  if (m_cfa.GetValue() == LLDB_INVALID_ADDRESS) {
     return false;
   }
-  cfa = m_cfa;
+  cfa = m_cfa.GetValue();
   return true;
 }
 
