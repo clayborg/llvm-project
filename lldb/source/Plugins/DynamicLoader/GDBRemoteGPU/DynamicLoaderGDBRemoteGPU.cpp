@@ -154,31 +154,26 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
     // for it, avoiding an unnecessary memory read below.
     ModuleSP module_sp = target.GetImages().FindFirstModule(module_spec);
 
-    // Skip a library whose image cannot be read. The file at its pathname
-    // need not hold the same image.
-    DataBufferSP data_sp;
+    // Add with notify=false so ModulesDidLoad runs once below after section
+    // load addresses are set.
+    bool added_to_target = false;
     if (!module_sp) {
+      // Skip a library whose image cannot be read. The file at its pathname
+      // need not hold the same image.
       llvm::Expected<DataBufferSP> image = ReadMemoryImage(info);
       if (!image) {
         LLDB_LOG_ERROR(log, image.takeError(), "Skipping \"{1}\": {0}",
                        info.pathname);
         continue;
       }
-      data_sp = std::move(*image);
-    }
-
-    // Add with notify=false so ModulesDidLoad runs once below after section
-    // load addresses are set.
-    bool added_to_target = false;
-    if (!module_sp) {
-      if (data_sp) {
+      if (*image) {
         // Each load of an in-memory image gets a new module, even when an
         // unloaded module was made from the same bytes. Keep in-memory images
         // out of the shared module cache, which would match a later image to
         // this module by name alone. Like Process::ReadModuleFromMemory, this
         // path also skips the platform's locate-module callback.
         module_sp =
-            std::make_shared<Module>(GetModuleSpec(info, std::move(data_sp)));
+            std::make_shared<Module>(GetModuleSpec(info, std::move(*image)));
         if (!module_sp->GetObjectFile()) {
           LLDB_LOG(log, "No object file in the memory image of \"{0}\"",
                    info.pathname);
@@ -265,10 +260,15 @@ llvm::Expected<DataBufferSP> DynamicLoaderGDBRemoteGPU::ReadMemoryImage(
   Status error;
   const size_t bytes_read = cpu_process_sp->ReadMemory(
       address, data_sp->GetBytes(), data_sp->GetByteSize(), error);
-  if (bytes_read != size)
+  if (bytes_read == size)
+    return data_sp;
+  if (error.Fail())
     return llvm::createStringError(
         llvm::formatv("cannot read the image at {0:x}: {1}", address, error));
-  return data_sp;
+  // A read from the memory cache can come up short with no error.
+  return llvm::createStringError(
+      llvm::formatv("read only {0} of the {1} bytes of the image at {2:x}",
+                    bytes_read, size, address));
 }
 
 void DynamicLoaderGDBRemoteGPU::UnloadLibraries(

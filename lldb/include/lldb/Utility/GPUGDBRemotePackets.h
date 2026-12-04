@@ -335,6 +335,16 @@ struct GPUDynamicLoaderLibraryInfo {
   /// does not load an image whose UUID differs. The client ignores an entry
   /// that has no \a pathname and no \a uuid_str.
   ///
+  /// A load matches the modules in the target the way an unload does. If a
+  /// module matches, the client reuses it and does not read the image again.
+  /// It sets the module's addresses as \a load_address describes. An entry
+  /// with neither \a load_address nor \a loaded_sections moves the module to
+  /// its file addresses. An entry with only \a loaded_sections leaves the
+  /// sections it does not name as they are. An entry changes nothing if it
+  /// gives the addresses the module already has. If a section moves, the
+  /// breakpoints already set in it stay at its old address. To load a new
+  /// image of a library or load it at other addresses, unload it first.
+  ///
   /// The client applies the entries of one reply in order. A reply can unload
   /// a library and then load another one at the same addresses.
   bool load = true;
