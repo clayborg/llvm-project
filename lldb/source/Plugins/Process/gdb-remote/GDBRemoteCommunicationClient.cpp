@@ -1764,8 +1764,9 @@ bool GDBRemoteCommunicationClient::GetSupportsDetachAndStayStopped() {
   return m_supports_detach_stay_stopped == eLazyBoolYes;
 }
 
-Status GDBRemoteCommunicationClient::Detach(bool keep_stopped,
-                                            lldb::pid_t pid) {
+Status
+GDBRemoteCommunicationClient::Detach(bool keep_stopped, lldb::pid_t pid,
+                                     StringExtractorGDBRemote *exit_packet) {
   Status error;
   lldb_private::StreamString packet;
 
@@ -1799,6 +1800,9 @@ Status GDBRemoteCommunicationClient::Detach(bool keep_stopped,
     error = Status::FromErrorString("Sending disconnect packet failed.");
   else if (response.IsErrorResponse())
     error = response.GetStatus();
+  else if (exit_packet && (response.GetStringRef().starts_with("W") ||
+                           response.GetStringRef().starts_with("X")))
+    *exit_packet = response;
   return error;
 }
 

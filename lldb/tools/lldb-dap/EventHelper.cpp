@@ -324,8 +324,7 @@ void SendMemoryEvent(DAP &dap, lldb::SBValue variable) {
 // the original DAP::Handle*Event pattern while supporting multi-session
 // debugging.
 
-void HandleProcessEvent(const lldb::SBEvent &event, bool &process_exited,
-                        Log *log) {
+void HandleProcessEvent(const lldb::SBEvent &event, Log *log) {
   lldb::SBProcess process = lldb::SBProcess::GetProcessFromEvent(event);
 
   // Find the DAP instance that owns this process's target.
@@ -342,7 +341,6 @@ void HandleProcessEvent(const lldb::SBEvent &event, bool &process_exited,
     auto state = lldb::SBProcess::GetStateFromEvent(event);
     switch (state) {
     case lldb::eStateConnected:
-    case lldb::eStateDetached:
     case lldb::eStateInvalid:
     case lldb::eStateUnloaded:
       break;
@@ -366,6 +364,7 @@ void HandleProcessEvent(const lldb::SBEvent &event, bool &process_exited,
       dap->WillContinue();
       SendContinuedEvent(*dap);
       break;
+    case lldb::eStateDetached:
     case lldb::eStateExited:
       lldb::SBStream stream;
       process.GetStatus(stream);
@@ -378,12 +377,15 @@ void HandleProcessEvent(const lldb::SBEvent &event, bool &process_exited,
           process.GetProcessID() == dap->restarting_process_id) {
         dap->restarting_process_id = LLDB_INVALID_PROCESS_ID;
       } else {
-        // Run any exit LLDB commands the user specified in the
-        // launch.json
-        dap->RunExitCommands();
-        SendProcessExitedEvent(*dap, process);
+        // A detached process didn't exit, so it has no exit code to report
+        // and no exit commands to run.
+        if (state == lldb::eStateExited) {
+          // Run any exit LLDB commands the user specified in the
+          // launch.json
+          dap->RunExitCommands();
+          SendProcessExitedEvent(*dap, process);
+        }
         dap->SendTerminatedEvent();
-        process_exited = true;
       }
       break;
     }
@@ -608,7 +610,9 @@ void EventThread(lldb::SBDebugger debugger, lldb::SBBroadcaster broadcaster,
 
     const uint32_t event_mask = event.GetType();
     if (lldb::SBProcess::EventIsProcessEvent(event)) {
-      HandleProcessEvent(event, /*&process_exited=*/done, log);
+      // Sessions share this thread, so a process exit doesn't stop it. It
+      // stops when the last session releases its ManagedEventThread.
+      HandleProcessEvent(event, log);
     } else if (lldb::SBTarget::EventIsTargetEvent(event)) {
       HandleTargetEvent(event, log);
     } else if (lldb::SBBreakpoint::EventIsBreakpointEvent(event)) {
