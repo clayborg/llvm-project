@@ -14,6 +14,7 @@
 #include "lldb/Interpreter/CommandInterpreter.h"
 #include "lldb/Interpreter/CommandReturnObject.h"
 #include "lldb/Target/Platform.h"
+#include "lldb/Target/Process.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Target/TargetGroupList.h"
 #include "lldb/Target/TargetList.h"
@@ -54,6 +55,36 @@ public:
     EXPECT_TRUE(error.Success());
     return target_sp;
   }
+};
+
+/// A member process that stays stopped and counts its resumes.
+class GroupMemberProcess : public Process {
+public:
+  GroupMemberProcess(TargetSP target_sp, ListenerSP listener_sp)
+      : Process(target_sp, listener_sp) {
+    m_private_state.SetValue(eStateStopped);
+  }
+
+  bool CanDebug(TargetSP target, bool plugin_specified_by_name) override {
+    return true;
+  }
+  Status DoDestroy() override { return {}; }
+  void RefreshStateAfterStop() override {}
+  size_t DoReadMemory(addr_t vm_addr, void *buf, size_t size,
+                      Status &error) override {
+    return 0;
+  }
+  bool DoUpdateThreadList(ThreadList &old_thread_list,
+                          ThreadList &new_thread_list) override {
+    return false;
+  }
+  llvm::StringRef GetPluginName() override { return "GroupMember"; }
+  Status DoResume(RunDirection direction) override {
+    ++resume_count;
+    return {};
+  }
+
+  int resume_count = 0;
 };
 
 } // namespace
@@ -371,4 +402,60 @@ TEST_F(TargetGroupTest, FiltersTargetGroups) {
     EXPECT_TRUE(result.GetErrorString().empty());
     EXPECT_EQ("No matching target groups.\n", result.GetOutputString());
   }
+}
+
+TEST_F(TargetGroupTest, FailedResumeKeepsGroupStop) {
+  DebuggerSP debugger_sp = Debugger::CreateInstance();
+  ASSERT_TRUE(debugger_sp);
+  CommandReturnObject result(false);
+  CommandInterpreter &interpreter = debugger_sp->GetCommandInterpreter();
+  EXPECT_TRUE(interpreter.HandleCommand(
+      "settings set target.group-stop-peers true", eLazyBoolNo, result));
+  TargetSP cpu_target_sp = CreateTarget(*debugger_sp);
+  TargetSP gpu_target_sp = CreateTarget(*debugger_sp);
+  EXPECT_TRUE(interpreter.HandleCommand(
+      "settings clear target.group-stop-peers", eLazyBoolNo, result));
+  ASSERT_TRUE(cpu_target_sp);
+  ASSERT_TRUE(gpu_target_sp);
+
+  ListenerSP listener_sp = Listener::MakeListener("test-listener");
+  auto cpu_process_sp =
+      std::make_shared<GroupMemberProcess>(cpu_target_sp, listener_sp);
+  auto gpu_process_sp =
+      std::make_shared<GroupMemberProcess>(gpu_target_sp, listener_sp);
+  cpu_target_sp->SetProcessSP(cpu_process_sp);
+  gpu_target_sp->SetProcessSP(gpu_process_sp);
+
+  auto group_sp =
+      debugger_sp->GetTargetGroupList()
+          .CreateTargetGroup<TargetGroupCPUAndAccelerators>("run control");
+  ASSERT_TRUE(group_sp);
+  EXPECT_THAT_ERROR(group_sp->AddTarget(cpu_target_sp, TargetGroup::Role::CPU),
+                    llvm::Succeeded());
+  EXPECT_THAT_ERROR(
+      group_sp->AddTarget(gpu_target_sp, TargetGroup::Role::Accelerator),
+      llvm::Succeeded());
+  ASSERT_TRUE(group_sp->WillConnectAccelerator());
+  ASSERT_EQ(TargetGroupSP(group_sp), cpu_target_sp->GetRunControlGroup());
+
+  // The GPU's stop starts a group stop, and the CPU reports its stop for it.
+  group_sp->DidStopPublicly(*gpu_target_sp, PublicStopKind::Independent);
+  ASSERT_TRUE(cpu_process_sp->GetActiveGroupStopRequest());
+  group_sp->DidStopPublicly(*cpu_target_sp, PublicStopKind::Independent);
+  EXPECT_TRUE(cpu_process_sp->IsAtDeliveredStop());
+
+  // Continuing the GPU fails before it runs, so the CPU stays stopped.
+  gpu_process_sp->AddPreResumeAction([](void *) { return false; }, nullptr);
+  EXPECT_TRUE(gpu_process_sp->Resume().Fail());
+  EXPECT_EQ(0, gpu_process_sp->resume_count);
+  EXPECT_EQ(0, cpu_process_sp->resume_count);
+  EXPECT_TRUE(gpu_process_sp->IsAtDeliveredStop());
+  EXPECT_TRUE(cpu_process_sp->IsAtDeliveredStop());
+
+  // The group stop stayed, so continuing the GPU again resumes the CPU too.
+  EXPECT_TRUE(gpu_process_sp->Resume().Success());
+  EXPECT_EQ(1, gpu_process_sp->resume_count);
+  EXPECT_EQ(1, cpu_process_sp->resume_count);
+
+  Debugger::Destroy(debugger_sp);
 }

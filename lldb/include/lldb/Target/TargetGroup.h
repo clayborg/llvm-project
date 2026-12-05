@@ -123,8 +123,10 @@ public:
   virtual bool WillResumePublicly(Target &member) { return false; }
 
   /// Called after the resume of \p member for which WillResumePublicly
-  /// returned true. If \p member resumed, ends the group stop. If it did not
-  /// resume, the group stop stays as it was.
+  /// returned true. If \p member resumed, ends the group stop and resumes the
+  /// other members that have reported their stops; a peer that fails to
+  /// resume is a warning, not \p member's error. If it did not resume, the
+  /// group stop stays as it was.
   virtual void DidResumePublicly(Target &member, bool resumed) {}
 
   /// True if there is no active request or every member has reported its
@@ -178,7 +180,8 @@ public:
   /// The first public stop asks the other members to stop. A peer stopped
   /// solely by the group reports eStopReasonTargetSync. A member has reported
   /// its stop when it is at a delivered stop (Process::IsAtDeliveredStop).
-  /// Continuing a member that has reported releases the request.
+  /// Continuing a member that has reported releases the request and resumes
+  /// the peers that have reported.
   ///
   /// The group decides under m_run_mutex. A decision that reads a process's
   /// state (Process::IsAtDeliveredStop, GetActiveGroupStopRequest) is made in
@@ -231,6 +234,15 @@ private:
   /// The group stop in progress, from the first member's public stop to the
   /// next public resume of a member that reported its stop, or null.
   lldb::GroupStopRequestSP m_request;
+
+  /// A member's public resume that ends m_request once it has resumed.
+  struct PendingResume {
+    lldb::GroupStopRequestSP request;
+    lldb::TargetWP member_wp;
+  };
+  /// Set from WillResumePublicly to DidResumePublicly. A stop of the member
+  /// reported in between cancels it, and the group stop stays in place.
+  std::optional<PendingResume> m_pending_resume;
 };
 
 } // namespace lldb_private

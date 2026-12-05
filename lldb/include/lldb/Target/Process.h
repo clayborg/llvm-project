@@ -2642,6 +2642,11 @@ public:
   /// calls this, under its lock (TargetGroup::DidStopPublicly).
   void DidDeliverPublicStop();
 
+  /// Resume as Resume does, but without the run-control group's hooks. The
+  /// group resumes the other members with it, so that their resumes neither
+  /// end a newer group stop nor resume anyone else.
+  Status ResumeForGroup();
+
   /// @}
 
   const lldb::ABISP &GetABI();
@@ -3248,9 +3253,6 @@ protected:
   /// the run-control group's group stop, tells the group before and after
   /// (TargetGroup::WillResumePublicly and DidResumePublicly).
   Status ResumeWithGroup(llvm::function_ref<Status()> resume);
-
-  /// Resume's body, without the run-control group's hooks.
-  Status ResumeForGroup();
 
   /// Report a delivered public stop to the run-control group, or record it if
   /// there is none (TargetGroup::DidStopPublicly).
