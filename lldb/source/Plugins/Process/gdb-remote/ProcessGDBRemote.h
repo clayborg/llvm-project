@@ -149,8 +149,6 @@ public:
 
   Status DoHalt(bool &caused_stop) override;
 
-  Status WillDetach() override;
-
   Status DoDetach(bool keep_stopped) override;
 
   bool DetachRequiresHalt() override { return true; }
@@ -529,8 +527,21 @@ private:
 
   /// Disable the breakpoints that HandleGPUBreakpoints() set in this process
   /// for the GPU plug-in \a gpu_plugin_name. The plug-in's GPU process calls
-  /// this when it detaches, as the plug-in no longer needs them.
-  void CleanupGPUState(llvm::StringRef gpu_plugin_name);
+  /// this when it detaches or is killed, as the plug-in no longer needs them.
+  ///
+  /// \return
+  ///     The IDs of the breakpoints that were enabled, for RestoreGPUState()
+  ///     if the GPU process stays attached.
+  std::vector<lldb::break_id_t>
+  CleanupGPUState(llvm::StringRef gpu_plugin_name);
+
+  /// Enable again the breakpoints \a bp_ids that CleanupGPUState() disabled.
+  void RestoreGPUState(llvm::ArrayRef<lldb::break_id_t> bp_ids);
+
+  /// \return
+  ///     The CPU process of this GPU process, or nullptr if this is not a GPU
+  ///     plug-in's GPU process or its CPU process is gone.
+  std::shared_ptr<ProcessGDBRemote> GetCPUProcessOfGPU();
 
   Status HandleGPUActions(const GPUActions &gpu_action);
 

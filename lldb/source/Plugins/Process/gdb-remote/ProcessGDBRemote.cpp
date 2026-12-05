@@ -3119,16 +3119,6 @@ Status ProcessGDBRemote::DoHalt(bool &caused_stop) {
   return error;
 }
 
-Status ProcessGDBRemote::WillDetach() {
-  // A GPU plug-in no longer needs its breakpoints in the CPU process.
-  if (!m_gpu_plugin_name.empty())
-    if (TargetSP cpu_target_sp = GetTarget().GetNativeTargetForGPU())
-      if (ProcessSP cpu_process_sp = cpu_target_sp->GetProcessSP())
-        static_cast<ProcessGDBRemote *>(cpu_process_sp.get())
-            ->CleanupGPUState(m_gpu_plugin_name);
-  return Status();
-}
-
 Status ProcessGDBRemote::DoDetach(bool keep_stopped) {
   Status error;
   Log *log = GetLog(GDBRLog::Process);
@@ -3142,6 +3132,15 @@ Status ProcessGDBRemote::DoDetach(bool keep_stopped) {
     if (llvm::Error err = DetachGPUPluginTargets(keep_stopped))
       return Status::FromError(std::move(err));
 
+  // A GPU plug-in no longer needs its breakpoints in the CPU process once its
+  // GPU process detaches. They are disabled before the detach, so that the CPU
+  // process cannot hit one for a GPU process that has gone, and enabled again
+  // if the GPU process stays attached.
+  std::shared_ptr<ProcessGDBRemote> cpu_process_sp = GetCPUProcessOfGPU();
+  std::vector<lldb::break_id_t> disabled_cpu_bp_ids;
+  if (cpu_process_sp)
+    disabled_cpu_bp_ids = cpu_process_sp->CleanupGPUState(m_gpu_plugin_name);
+
   error = m_gdb_comm.Detach(keep_stopped);
   if (log) {
     if (error.Success())
@@ -3153,8 +3152,11 @@ Status ProcessGDBRemote::DoDetach(bool keep_stopped) {
                 error.AsCString() ? error.AsCString() : "<unknown error>");
   }
 
-  if (!error.Success())
+  if (!error.Success()) {
+    if (cpu_process_sp)
+      cpu_process_sp->RestoreGPUState(disabled_cpu_bp_ids);
     return error;
+  }
 
   // Sleep for one second to let the process get all detached...
   StopAsyncThread();
@@ -3184,15 +3186,42 @@ llvm::Error ProcessGDBRemote::DetachGPUPluginTargets(bool keep_stopped) {
 // Cleanup any GPU state in the CPU process. This should be called when the GPU
 // is detaching, destroying or any other time the GPU no longer needs the CPU
 // process synchronization.
-void ProcessGDBRemote::CleanupGPUState(llvm::StringRef gpu_plugin_name) {
+std::vector<lldb::break_id_t>
+ProcessGDBRemote::CleanupGPUState(llvm::StringRef gpu_plugin_name) {
   // Disable the internal breakpoints set in the CPU process by any GPUActions.
+  std::vector<lldb::break_id_t> disabled_bp_ids;
   auto it = m_gpu_plugin_breakpoints.find(gpu_plugin_name);
   if (it == m_gpu_plugin_breakpoints.end())
-    return;
+    return disabled_bp_ids;
   const auto &[plugin_name, bp_ids] = *it;
+  disabled_bp_ids.reserve(bp_ids.size());
+  for (lldb::break_id_t bp_id : bp_ids) {
+    BreakpointSP bp_sp = GetTarget().GetBreakpointByID(bp_id);
+    // A breakpoint that the plug-in already disabled stays disabled.
+    if (!bp_sp || !bp_sp->IsEnabled())
+      continue;
+    bp_sp->SetEnabled(false);
+    disabled_bp_ids.push_back(bp_id);
+  }
+  return disabled_bp_ids;
+}
+
+void ProcessGDBRemote::RestoreGPUState(
+    llvm::ArrayRef<lldb::break_id_t> bp_ids) {
   for (lldb::break_id_t bp_id : bp_ids)
     if (BreakpointSP bp_sp = GetTarget().GetBreakpointByID(bp_id))
-      bp_sp->SetEnabled(false);
+      bp_sp->SetEnabled(true);
+}
+
+std::shared_ptr<ProcessGDBRemote> ProcessGDBRemote::GetCPUProcessOfGPU() {
+  if (m_gpu_plugin_name.empty())
+    return nullptr;
+  TargetSP cpu_target_sp = GetTarget().GetNativeTargetForGPU();
+  if (!cpu_target_sp)
+    return nullptr;
+  // The CPU process connected this GPU process, so it is a ProcessGDBRemote.
+  return std::static_pointer_cast<ProcessGDBRemote>(
+      cpu_target_sp->GetProcessSP());
 }
 
 Status ProcessGDBRemote::WillDestroy() {
@@ -3264,6 +3293,13 @@ Status ProcessGDBRemote::DoDestroy() {
     // status.
     exit_string.assign("destroying when not connected to debugserver");
   }
+
+  // lldb stops debugging a GPU process here, killed or not, so its plug-in no
+  // longer needs its breakpoints in the CPU process. A detach disables them,
+  // but a kill that does not detach first, or that follows a detach that
+  // failed, leaves them.
+  if (std::shared_ptr<ProcessGDBRemote> cpu_process_sp = GetCPUProcessOfGPU())
+    cpu_process_sp->CleanupGPUState(m_gpu_plugin_name);
 
   SetExitStatus(exit_status, exit_string.c_str());
 

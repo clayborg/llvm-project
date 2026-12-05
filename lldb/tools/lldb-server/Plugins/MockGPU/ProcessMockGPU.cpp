@@ -160,7 +160,14 @@ Status ProcessMockGPU::Signal(int signo) {
 ///     Returns an error object.
 Status ProcessMockGPU::Interrupt() { return Halt(); }
 
-Status ProcessMockGPU::Kill() { return Status(); }
+Status ProcessMockGPU::Kill() {
+  // Report the exit, so that lldb gets a reply to its kill packet instead of
+  // waiting for one until the packet times out.
+  std::lock_guard<std::recursive_mutex> guard(m_state_mutex);
+  m_pending_resume_stop.reset();
+  SetExitStatus(WaitStatus(WaitStatus::Signal, SIGKILL), true);
+  return Status();
+}
 
 Status ProcessMockGPU::ReadMemory(lldb::addr_t addr, void *buf, size_t size,
                                   size_t &bytes_read) {

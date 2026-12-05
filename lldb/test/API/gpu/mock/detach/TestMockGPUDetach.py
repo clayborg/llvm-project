@@ -27,10 +27,10 @@ class TestMockGPUDetach(GpuTestCaseBase):
         self.assertTrue(gpu_process.IsValid(), "the plug-in connected its GPU target")
         return process, gpu_process
 
-    def assert_plugin_breakpoints_disabled(self, target):
-        """Check that `breakpoint list --internal` shows each breakpoint that
-        the mock GPU plug-in set in target, all of which are in a.out, as
-        disabled."""
+    def plugin_breakpoint_descriptions(self, target):
+        """Return the `breakpoint list --internal` description of each
+        breakpoint that the mock GPU plug-in set in target, all of which are in
+        a.out."""
         self.dbg.SetSelectedTarget(target)
         self.runCmd("breakpoint list --internal")
         lines = self.res.GetOutput().splitlines()
@@ -40,7 +40,12 @@ class TestMockGPUDetach(GpuTestCaseBase):
             if line == "Kind: GPU plug-in breakpoint" and "a.out" in lines[i + 1]
         ]
         self.assertTrue(descriptions, "the plug-in set no breakpoints")
-        for description in descriptions:
+        return descriptions
+
+    def assert_plugin_breakpoints_disabled(self, target):
+        """Check that each breakpoint that the mock GPU plug-in set in target
+        is disabled."""
+        for description in self.plugin_breakpoint_descriptions(target):
             self.assertIn("Options: disabled", description)
 
     def test_detach_the_gpu_target(self):
@@ -127,6 +132,13 @@ class TestMockGPUDetach(GpuTestCaseBase):
             gpu_process.GetState(), lldb.eStateDetached, "the GPU target detached"
         )
         self.assertState(process.GetState(), lldb.eStateStopped)
+        # The GPU target stays attached, so the plug-in's breakpoints in the
+        # process are as they were: the one on gpu_initialize, which the
+        # plug-in disabled when it connected, stays disabled, and the others,
+        # such as the one on gpu_shlib_load, are enabled again.
+        for description in self.plugin_breakpoint_descriptions(target):
+            expected = "disabled" if "'gpu_initialize'" in description else "enabled"
+            self.assertIn(f"Options: {expected}", description)
         self.assertSuccess(process.Continue())
         for bp in (disabled, disabled_location):
             self.assertFalse(
@@ -140,6 +152,25 @@ class TestMockGPUDetach(GpuTestCaseBase):
         self.assertSuccess(process.Detach())
         self.assertState(gpu_process.GetState(), lldb.eStateDetached)
         self.assertState(process.GetState(), lldb.eStateDetached)
+        self.assert_plugin_breakpoints_disabled(target)
+
+    def test_kill_the_gpu_target_that_cannot_detach(self):
+        """Killing the GPU target kills it when it does not detach. lldb no
+        longer debugs it, so the kill disables the plug-in's breakpoints in the
+        process, as a detach would, although the failed detach enabled them
+        again."""
+        # lldb-server inherits this, and the mock GPU plug-in then refuses to
+        # detach the first time.
+        os.environ["LLDB_MOCK_GPU_FAIL_DETACH"] = "1"
+        self.addTearDownHook(lambda: os.environ.pop("LLDB_MOCK_GPU_FAIL_DETACH"))
+        process, gpu_process = self.run_to_the_gpu_target()
+        self.assertSuccess(gpu_process.Kill())
+        self.assertState(gpu_process.GetState(), lldb.eStateExited)
+        self.assert_plugin_breakpoints_disabled(process.GetTarget())
+        threads = lldbutil.continue_to_source_breakpoint(
+            self, process, "// break again", self.source_spec
+        )
+        self.assertTrue(threads, "the process stopped at the breakpoint")
 
     def test_detach_that_cannot_keep_the_process_stopped(self):
         """A detach that keeps the process stopped fails before it changes
