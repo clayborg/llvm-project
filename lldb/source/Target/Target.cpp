@@ -405,6 +405,13 @@ std::vector<TargetGroupSP> Target::GetTargetGroups() const {
   return m_target_groups.GetGroups();
 }
 
+TargetGroupSP Target::GetRunControlGroup() const {
+  for (const TargetGroupSP &group_sp : GetTargetGroups())
+    if (group_sp->ProvidesRunControl())
+      return group_sp;
+  return nullptr;
+}
+
 void Target::AddTargetGroup(const TargetGroupSP &group_sp) {
   m_target_groups.Add(group_sp);
 }
@@ -5208,6 +5215,12 @@ bool TargetProperties::GetRequireHardwareBreakpoints() const {
 void TargetProperties::SetRequireHardwareBreakpoints(bool b) {
   const uint32_t idx = ePropertyRequireHardwareBreakpoints;
   m_collection_sp->SetPropertyAtIndex(idx, b);
+}
+
+bool TargetProperties::GetGroupStopPeers() const {
+  const uint32_t idx = ePropertyGroupStopPeers;
+  return GetPropertyAtIndexAs<bool>(
+      idx, g_target_properties[idx].default_uint_value != 0);
 }
 
 bool TargetProperties::GetAutoInstallMainExecutable() const {
