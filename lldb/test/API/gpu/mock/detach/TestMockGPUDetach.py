@@ -135,10 +135,14 @@ class TestMockGPUDetach(GpuTestCaseBase):
         # The GPU target stays attached, so the plug-in's breakpoints in the
         # process are as they were: the one on gpu_initialize, which the
         # plug-in disabled when it connected, stays disabled, and the others,
-        # such as the one on gpu_shlib_load, are enabled again.
+        # such as the one on gpu_shlib_load, are enabled again. The description
+        # of an enabled breakpoint shows no options.
         for description in self.plugin_breakpoint_descriptions(target):
-            expected = "disabled" if "'gpu_initialize'" in description else "enabled"
-            self.assertIn(f"Options: {expected}", description)
+            self.assertEqual(
+                "Options: disabled" in description,
+                "'gpu_initialize'" in description,
+                description,
+            )
         self.assertSuccess(process.Continue())
         for bp in (disabled, disabled_location):
             self.assertFalse(
