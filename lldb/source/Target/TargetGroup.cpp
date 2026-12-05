@@ -8,8 +8,13 @@
 
 #include "lldb/Target/TargetGroup.h"
 #include "lldb/Core/Debugger.h"
+#include "lldb/Target/Process.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Target/TargetGroupList.h"
+#include "lldb/Target/TargetList.h"
+#include "lldb/Utility/LLDBLog.h"
+#include "lldb/Utility/Log.h"
+#include "llvm/Support/FormatVariadic.h"
 
 #include <algorithm>
 #include <cassert>
@@ -161,4 +166,131 @@ std::vector<TargetSP> TargetGroup::GetTargets(Role role) const {
       targets.push_back(std::move(target_sp));
   }
   return targets;
+}
+
+std::vector<ProcessSP> TargetGroup::GetLiveProcesses() const {
+  std::vector<ProcessSP> processes;
+  for (const TargetSP &target_sp : GetTargets())
+    if (ProcessSP process_sp = target_sp->GetProcessSP();
+        process_sp && process_sp->IsAlive())
+      processes.push_back(std::move(process_sp));
+  return processes;
+}
+
+//===----------------------------------------------------------------------===//
+// TargetGroupCPUAndAccelerators run control
+//===----------------------------------------------------------------------===//
+
+bool TargetGroupCPUAndAccelerators::WillConnectAccelerator() {
+  TargetSP cpu_target_sp = GetCPUTarget();
+  std::lock_guard<std::mutex> guard(m_run_mutex);
+  for (const TargetSP &target_sp : GetTargets(Role::Accelerator))
+    if (ProcessSP process_sp = target_sp->GetProcessSP();
+        process_sp && process_sp->IsAlive())
+      return m_run_control;
+  m_run_control = cpu_target_sp && cpu_target_sp->GetGroupStopPeers();
+  // A group stop that the previous run ended in was never resumed.
+  if (m_request) {
+    m_request->released = true;
+    m_request.reset();
+  }
+  return m_run_control;
+}
+
+void TargetGroupCPUAndAccelerators::StartGroupStopLocked(Target &initiator) {
+  m_request = std::make_shared<GroupStopRequest>(initiator.shared_from_this());
+  LLDB_LOG(GetLog(LLDBLog::Process), "target group: stop started by target {0}",
+           initiator.GetTargetSessionName());
+  for (const ProcessSP &process_sp : GetLiveProcesses())
+    if (&process_sp->GetTarget() != &initiator)
+      process_sp->RequestGroupStop(m_request);
+}
+
+void TargetGroupCPUAndAccelerators::DidStopPublicly(Target &member) {
+  {
+    std::lock_guard<std::mutex> guard(m_run_mutex);
+    // The member whose resume was to end the group stop stopped again before
+    // the group resumed the others. This stop is its report for the same
+    // group stop, which stays in place.
+    if (m_pending_resume && m_pending_resume->member_wp.lock().get() == &member)
+      m_pending_resume.reset();
+    // With a group stop in progress, this stop is the member's report for it.
+    if (m_request)
+      return;
+    StartGroupStopLocked(member);
+  }
+  // Select the member whose stop started the group stop, so that its stop is
+  // the one printed in full.
+  member.GetDebugger().GetTargetList().SetSelectedTarget(
+      member.shared_from_this());
+}
+
+bool TargetGroupCPUAndAccelerators::WillResumePublicly(Target &member) {
+  ProcessSP member_process_sp = member.GetProcessSP();
+  if (!member_process_sp)
+    return false;
+  std::lock_guard<std::mutex> guard(m_run_mutex);
+  // Only resuming a member that has reported its stop ends the group stop.
+  // Any other resume, such as one from a breakpoint callback while the
+  // member's stop is being delivered, leaves it in place, and the member is
+  // interrupted again if the group stop is still waiting for it. While one
+  // member's resume is ending the group stop, another member resumes alone.
+  if (!m_request || m_pending_resume || !member_process_sp->IsAtDeliveredStop())
+    return false;
+  m_pending_resume = PendingResume{m_request, member.shared_from_this()};
+  return true;
+}
+
+void TargetGroupCPUAndAccelerators::DidResumePublicly(Target &member,
+                                                      bool resumed) {
+  std::vector<ProcessSP> peers;
+  {
+    std::lock_guard<std::mutex> guard(m_run_mutex);
+    // DidStopPublicly cancelled the pending resume.
+    if (!m_pending_resume ||
+        m_pending_resume->member_wp.lock().get() != &member)
+      return;
+    GroupStopRequestSP request = std::move(m_pending_resume->request);
+    m_pending_resume.reset();
+    if (!resumed || request != m_request)
+      return;
+
+    // Resume the peers whose stops have been delivered. Leave queued events
+    // to DoOnRemoval, where independent breakpoints still run their actions.
+    // The CPU is the group's first member, so it resumes before any
+    // accelerator and can service hostcalls before a wave runs.
+    LLDB_LOG(GetLog(LLDBLog::Process),
+             "target group: stop ended by resuming target {0}",
+             member.GetTargetSessionName());
+    for (const ProcessSP &process_sp : GetLiveProcesses())
+      if (&process_sp->GetTarget() != &member &&
+          process_sp->IsAtDeliveredStop())
+        peers.push_back(process_sp);
+    m_request->released = true;
+    m_request.reset();
+  }
+
+  for (const ProcessSP &process_sp : peers) {
+    // The member stopped again and started a newer group stop, which holds
+    // this peer. If that happens after this check, the peer's resume
+    // interrupts itself for it.
+    if (process_sp->GetActiveGroupStopRequest())
+      continue;
+    if (Status error = process_sp->ResumeForGroup(); error.Fail())
+      Debugger::ReportWarning(
+          llvm::formatv("failed to resume target {0} with the group: {1}",
+                        process_sp->GetTarget().GetTargetSessionName(), error)
+              .str(),
+          member.GetDebugger().GetID());
+  }
+}
+
+bool TargetGroupCPUAndAccelerators::AllMembersReportedStop() {
+  std::lock_guard<std::mutex> guard(m_run_mutex);
+  if (!m_request)
+    return true;
+  for (const ProcessSP &process_sp : GetLiveProcesses())
+    if (!process_sp->IsBlockedOnPeer() && !process_sp->IsAtDeliveredStop())
+      return false;
+  return true;
 }

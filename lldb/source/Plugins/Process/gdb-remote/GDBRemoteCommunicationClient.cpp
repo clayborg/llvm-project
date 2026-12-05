@@ -733,6 +733,19 @@ GDBRemoteCommunicationClient::SendGPUSymbols(const GPUPluginSymbolsArgs &args) {
   return std::nullopt;
 }
 
+bool GDBRemoteCommunicationClient::SendGPUGroupPolicy(
+    const GPUGroupPolicy &policy) {
+  if (m_supports_gpu_plugins != eLazyBoolYes)
+    return false;
+  StreamGDBRemote packet;
+  packet.PutCString("jGPUPluginGroupPolicy:");
+  packet.PutAsJSON(policy, /*hex_ascii=*/false);
+  StringExtractorGDBRemote response;
+  return SendPacketAndWaitForResponse(packet.GetString(), response) ==
+             PacketResult::Success &&
+         response.IsOKResponse();
+}
+
 std::optional<LLDBSettings>
 GDBRemoteCommunicationClient::GetLLDBSettings() {
   // Get JSON information containing GPU process settings required by a GDB

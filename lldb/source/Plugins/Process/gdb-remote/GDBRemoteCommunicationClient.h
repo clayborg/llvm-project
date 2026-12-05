@@ -452,6 +452,13 @@ public:
 
   std::optional<LLDBSettings> GetLLDBSettings();
 
+  /// Send the client's effective group run-control policy to a GPU plug-in
+  /// with a jGPUPluginGroupPolicy packet.
+  ///
+  /// \return
+  ///     True if the server replied OK to the policy packet.
+  bool SendGPUGroupPolicy(const GPUGroupPolicy &policy);
+
   std::optional<GPUPluginBreakpointHitResponse> 
   GPUBreakpointHit(const GPUPluginBreakpointHitArgs &args);
 

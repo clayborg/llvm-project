@@ -290,6 +290,9 @@ void GDBRemoteCommunicationServerLLGS::RegisterPacketHandlers() {
   RegisterMemberFunctionHandler(
       StringExtractorGDBRemote::eServerPacketType_jGPUPluginSymbols,
       &GDBRemoteCommunicationServerLLGS::Handle_jGPUPluginSymbols);
+  RegisterMemberFunctionHandler(
+      StringExtractorGDBRemote::eServerPacketType_jGPUPluginGroupPolicy,
+      &GDBRemoteCommunicationServerLLGS::Handle_jGPUPluginGroupPolicy);
 }
 
 void GDBRemoteCommunicationServerLLGS::SetLaunchInfo(
@@ -4113,6 +4116,24 @@ GDBRemoteCommunicationServerLLGS::Handle_jGPUPluginSymbols(
       StreamGDBRemote response;
       response.PutAsJSON(symbols_response, /*hex_ascii=*/false);
       return SendPacketNoLock(response.GetString());
+    }
+  }
+  return SendErrorResponse(Status::FromErrorString("Invalid plugin name."));
+}
+
+GDBRemoteCommunication::PacketResult
+GDBRemoteCommunicationServerLLGS::Handle_jGPUPluginGroupPolicy(
+    StringExtractorGDBRemote &packet) {
+  packet.ConsumeFront("jGPUPluginGroupPolicy:");
+  Expected<GPUGroupPolicy> policy =
+      json::parse<GPUGroupPolicy>(packet.Peek(), "GPUGroupPolicy");
+  if (!policy)
+    return SendErrorResponse(policy.takeError());
+
+  for (auto &plugin_up : m_plugins) {
+    if (plugin_up->GetPluginName() == policy->plugin_name) {
+      plugin_up->SetGroupPolicy(*policy);
+      return SendOKResponse();
     }
   }
   return SendErrorResponse(Status::FromErrorString("Invalid plugin name."));

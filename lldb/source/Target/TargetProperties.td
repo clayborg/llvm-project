@@ -204,6 +204,9 @@ let Definition = "target" in {
   def RequireHardwareBreakpoints: Property<"require-hardware-breakpoint", "Boolean">,
     DefaultFalse,
     Desc<"Require all breakpoints to be hardware breakpoints.">;
+  def GroupStopPeers: Property<"group-stop-peers", "Boolean">,
+    DefaultFalse,
+    Desc<"When the CPU or an accelerator stops for inspection, ask its peers to stop. Continuing from a reported stop resumes peers that have also reported. Set this on the CPU target before connecting the accelerator. LLDB sends the setting to its plug-in at connection time.">;
   def AutoInstallMainExecutable: Property<"auto-install-main-executable", "Boolean">,
     DefaultTrue,
     Desc<"Always install the main executable when connected to a remote platform.">;

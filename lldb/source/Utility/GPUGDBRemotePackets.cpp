@@ -108,6 +108,23 @@ llvm::json::Value toJSON(const LLDBSettings &data) {
 }
 
 //------------------------------------------------------------------------------
+// GPUGroupPolicy
+//------------------------------------------------------------------------------
+bool fromJSON(const llvm::json::Value &value, GPUGroupPolicy &data,
+              llvm::json::Path path) {
+  ObjectMapper o(value, path);
+  return o && o.map("plugin_name", data.plugin_name) &&
+         o.map("stop_peers", data.stop_peers);
+}
+
+llvm::json::Value toJSON(const GPUGroupPolicy &data) {
+  return json::Value(Object{
+      {"plugin_name", data.plugin_name},
+      {"stop_peers", data.stop_peers},
+  });
+}
+
+//------------------------------------------------------------------------------
 // GPUPluginConnectionInfo
 //------------------------------------------------------------------------------
 bool fromJSON(const llvm::json::Value &value, GPUPluginConnectionInfo &data,

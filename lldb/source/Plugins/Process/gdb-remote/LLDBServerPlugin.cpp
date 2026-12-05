@@ -19,5 +19,7 @@ LLDBServerPlugin::LLDBServerPlugin(GDBServer &native_process, MainLoop &main_loo
 LLDBServerPlugin::~LLDBServerPlugin() {}
 
 void LLDBServerPlugin::HaltNativeProcessIfNeeded() {
+  if (m_client_stops_peers)
+    return;
   m_native_process.QueueInterrupt(lldb::eStopReasonTargetSync, GetPluginName());
 }
