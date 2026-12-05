@@ -84,6 +84,7 @@ public:
     return Status();
   }
 
+  using T::WriteMemory;
   Status WriteMemory(addr_t Addr, const void *Buf, size_t Size,
                      size_t &BytesWritten) /*override*/ {
     auto ExpectedBytes = this->WriteMemory(

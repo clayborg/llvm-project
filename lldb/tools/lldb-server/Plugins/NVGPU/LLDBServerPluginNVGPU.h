@@ -175,16 +175,22 @@ private:
   /// error if it is waiting for a stop reply, and the native process stops too
   /// unless NVGPU_DISABLE_CPU_STOP_ON_GPU_STOP=1.
   ///
+  /// If native exit has already been observed, log the fault and return
+  /// without reporting a stop.
+  ///
   /// \param[in] description
   ///     What went wrong, which the stop shows.
   void ReportDebuggerAPIFault(std::string description);
 
-  /// Drain the event queue until it is empty or a stop is reported, then
-  /// acknowledge once, returning how many events were handled. One
-  /// notification can cover several events, so draining one at a time would
-  /// strand the rest. While the GPU process is stopped, nothing is drained,
-  /// for the reasons in the class comment of ProcessNVGPU.
-  llvm::Expected<int> DrainSyncEvents();
+  /// Drain the event queue while the GPU is running. One notification can
+  /// cover several events. Acknowledge the events before publishing a
+  /// suspension stop. A module-load stop is acknowledged on resume, as
+  /// described in the ProcessNVGPU class comment.
+  ///
+  /// \return
+  ///     A failure for the caller to report as a debugger API fault, or
+  ///     success otherwise.
+  llvm::Error DrainSyncEvents();
 
   /// Stop the GPU if a late attach has finished and the GPU process runs, or
   /// return the error to report as a fault if the driver attached without
@@ -355,10 +361,11 @@ private:
   /// and used only on that thread afterwards.
   AttachState m_attach_state = AttachState::None;
 
-  /// Set on the native server's thread when the native process exits, before
-  /// the GPU MainLoop thread reports the exit to lldb. From then on, the
-  /// debugger API's events are left alone: acknowledging the events of an
-  /// application that has exited can crash the debugger library.
+  /// Set on the native server's thread when it observes native process exit,
+  /// before the GPU MainLoop thread reports the exit to lldb. The GPU loop
+  /// checks this flag before acknowledging events because acknowledging an
+  /// exited application's events can crash the debugger library. A fault can
+  /// still reach lldb if the reporting check runs before this flag is set.
   std::atomic<bool> m_native_process_exited = false;
 };
 

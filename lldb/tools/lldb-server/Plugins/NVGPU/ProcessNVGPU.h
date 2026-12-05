@@ -190,11 +190,11 @@ public:
 
   /// Stop the GPU at the client's request. The devices are suspended in the
   /// background, and the debugger API reports the suspension with
-  /// CUDBG_EVENT_ALL_DEVICES_SUSPENDED, whose handler reports the stop: see
-  /// OnAllDevicesSuspended. Suspending the devices this way needs a CUDA 13.2
-  /// or newer driver. With an older one, no stop answers the interrupt, and
-  /// the client ends the GPU process with "lost connection" when its
-  /// interrupt times out.
+  /// CUDBG_EVENT_ALL_DEVICES_SUSPENDED. The event drain reports the stop
+  /// prepared by OnAllDevicesSuspended. Suspending the devices this way needs
+  /// a CUDA 13.2 or newer driver. With an older one, no stop answers the
+  /// interrupt, and the client ends the GPU process with "lost connection"
+  /// when its interrupt times out.
   ///
   /// \return
   ///     Success. A failure to suspend the devices is reported as a fault of
@@ -205,7 +205,7 @@ public:
   /// Stop the GPU once a late attach has finished, so that lldb shows the
   /// threads of the kernels that were already running. As Interrupt does,
   /// this asks the debugger API to suspend every device in the background,
-  /// and OnAllDevicesSuspended reports the stop. Suspending the devices this
+  /// and the event drain reports the stop. Suspending the devices this
   /// way needs a CUDA 13.2 or newer driver. With an older one, the GPU goes on
   /// running.
   ///
@@ -372,7 +372,7 @@ public:
   ///     True if unreported libraries exist, false otherwise.
   bool HasUnreportedLibraries() const;
 
-  /// The stop that OnAllDevicesSuspended reports.
+  /// The stop that OnAllDevicesSuspended prepares.
   enum class SuspendStop {
     /// No stop: a dyld stop answered the interrupt that requested the
     /// suspension.
@@ -391,10 +391,12 @@ public:
   /// suspended every device. The event drain handles it only while the GPU
   /// process is running, that is, while the client waits for a stop.
   ///
-  /// Reads the state of the devices and reports a stop. While the client
-  /// waits for the stop that answers its interrupt, or StopAfterAttach waits
-  /// for the stop that ends a late attach, the selected thread stops with
-  /// SIGSTOP, unless a thread hit a breakpoint or raised an exception.
+  /// Reads the state of the devices and prepares a stop. If the event drain
+  /// has not observed native exit, it calls Halt() for Interrupted or Stopped.
+  /// While the client waits for the stop that answers its interrupt, or
+  /// StopAfterAttach waits for the stop that ends a late attach, the selected
+  /// thread stops with SIGSTOP, unless a thread hit a breakpoint or raised an
+  /// exception.
   /// The event for the suspension that Interrupt requested reports no stop
   /// when a dyld stop answered the interrupt first, and resumes the devices
   /// instead, since the client has resumed the GPU from that stop.
@@ -403,7 +405,7 @@ public:
   ///     Event data containing information about the suspended devices.
   ///
   /// \return
-  ///     The stop reported, or an error if the state of the devices cannot be
+  ///     The stop to report, or an error if the state of the devices cannot be
   ///     read or decoded, or the devices cannot be resumed. The threads are
   ///     then partially updated, so the caller has to stop with
   ///     OnDebuggerAPIFault, which reports the fallback thread alone.

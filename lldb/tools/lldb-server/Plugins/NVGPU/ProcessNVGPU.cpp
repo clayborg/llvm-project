@@ -615,7 +615,6 @@ llvm::Expected<ProcessNVGPU::SuspendStop> ProcessNVGPU::OnAllDevicesSuspended(
     if (!ends_attach)
       stop = SuspendStop::Interrupted;
   }
-  Halt();
   return stop;
 }
 

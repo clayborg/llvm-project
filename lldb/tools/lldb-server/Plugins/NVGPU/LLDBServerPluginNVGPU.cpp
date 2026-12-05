@@ -25,6 +25,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <optional>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/uio.h>
@@ -785,10 +786,12 @@ void LLDBServerPluginNVGPU::OnDebuggerAPIEvent() {
   // debugger library.
   if (m_native_process_exited)
     return;
-  if (Expected<int> handled = DrainSyncEvents(); !handled) {
-    ReportDebuggerAPIFault(llvm::toString(handled.takeError()));
+  if (Error err = DrainSyncEvents()) {
+    ReportDebuggerAPIFault(llvm::toString(std::move(err)));
     return;
   }
+  if (m_native_process_exited)
+    return;
   if (Error err = StopIfAttachFinished())
     ReportDebuggerAPIFault(llvm::toString(std::move(err)));
 }
@@ -812,21 +815,24 @@ Error LLDBServerPluginNVGPU::StopIfAttachFinished() {
   return gpu->StopAfterAttach();
 }
 
-Expected<int> LLDBServerPluginNVGPU::DrainSyncEvents() {
+Error LLDBServerPluginNVGPU::DrainSyncEvents() {
   // Without a GPU process, which the GPU server forgets when lldb detaches
   // from it, nothing can handle the events. A poisoned API must not be touched
   // again.
   ProcessNVGPU *gpu = GetGPUProcess();
   if (!gpu || gpu->HasDebuggerAPIFaulted())
-    return 0;
+    return Error::success();
 
   Log *log = GetLog(GDBRLog::Plugin);
   CUDADebuggerAPI &cuda_api = *m_cuda_api;
 
   int events_handled = 0;
+  std::optional<CUDBGEvent::cases_st::allDevicesSuspended_st> suspension;
   // Handle events only while the GPU process runs, that is, while the client
   // waits for a stop. The class comment of ProcessNVGPU says why.
-  while (StateIsRunningState(gpu->GetState())) {
+  while (!suspension && StateIsRunningState(gpu->GetState())) {
+    if (m_native_process_exited)
+      return Error::success();
     CUDBGEvent event;
     CUDBGResult res = cuda_api->getNextEvent(
         CUDBGEventQueueType::CUDBG_EVENT_QUEUE_TYPE_SYNC, &event);
@@ -839,6 +845,11 @@ Expected<int> LLDBServerPluginNVGPU::DrainSyncEvents() {
     // The API also signals "no more events" with this sentinel kind.
     if (event.kind == CUDBG_EVENT_INVALID)
       break;
+    if (m_native_process_exited) {
+      LLDB_LOG(log, "Ignoring CUDA event {0} after native process exit",
+               EventKindName(event.kind));
+      return Error::success();
+    }
 
     ++events_handled;
     LLDB_LOG(log, "{0}", EventKindName(event.kind));
@@ -850,38 +861,27 @@ Expected<int> LLDBServerPluginNVGPU::DrainSyncEvents() {
       // and drains the rest. This will need to change once we support multiple
       // contexts.
       if (Error err = gpu->OnElfImageLoaded(event.cases.elfImageLoaded))
-        return std::move(err);
+        return err;
+      if (m_native_process_exited)
+        return Error::success();
       // A cubin that does not parse is skipped, which leaves nothing to load.
       if (!gpu->HasUnreportedLibraries())
         break;
       gpu->ReportDyldStop();
-      return events_handled;
+      return Error::success();
     }
-    case CUDBG_EVENT_INTERNAL_ERROR: {
+    case CUDBG_EVENT_INTERNAL_ERROR:
       // Acknowledging would go through the poisoned API.
-      ReportDebuggerAPIFault(
-          formatv("CUDA debugger API internal error: {0}",
-                  cudbgGetErrorString(event.cases.internalError.errorType))
-              .str());
-      return events_handled;
-    }
+      return createStringErrorFmt(
+          "CUDA debugger API internal error: {0}",
+          cudbgGetErrorString(event.cases.internalError.errorType));
     case CUDBG_EVENT_ALL_DEVICES_SUSPENDED: {
       LLDB_LOG(log, "broken devices {0:x}, faulted devices {1:x}",
                event.cases.allDevicesSuspended.brokenDevicesMask,
                event.cases.allDevicesSuspended.faultedDevicesMask);
-      Expected<ProcessNVGPU::SuspendStop> stop =
-          gpu->OnAllDevicesSuspended(event.cases.allDevicesSuspended);
-      if (!stop)
-        return stop.takeError();
-      if (*stop == ProcessNVGPU::SuspendStop::Stopped) {
-        // This stop shows the threads that the stop at the end of a late
-        // attach would.
-        m_attach_state = AttachState::None;
-        // An interrupt can be lldb sending a packet, after which it resumes
-        // the GPU at once, so the CPU keeps running.
-        if (CPUStopsWithGPU())
-          HaltNativeProcessIfNeeded();
-      }
+      // Acknowledge before publishing a stop, so an API failure reaches the
+      // client in place of an ordinary suspension.
+      suspension = event.cases.allDevicesSuspended;
       break;
     }
     case CUDBG_EVENT_ATTACH_COMPLETE: {
@@ -903,19 +903,60 @@ Expected<int> LLDBServerPluginNVGPU::DrainSyncEvents() {
   if (events_handled == 0) {
     LLDB_LOG(log, "no events handled while the GPU process is {0}",
              StateToString(gpu->GetState()));
-    return events_handled;
+    return Error::success();
   }
 
+  if (m_native_process_exited)
+    return Error::success();
   CUDBGResult res = cuda_api->acknowledgeSyncEvents();
   if (res != CUDBG_SUCCESS)
     return createStringErrorFmt(
         "Failed to acknowledge CUDA Debugger API events. {0}",
         cudbgGetErrorString(res));
-  return events_handled;
+
+  if (!suspension)
+    return Error::success();
+  if (m_native_process_exited) {
+    LLDB_LOG(log,
+             "Ignoring acknowledged CUDA suspension after native process exit");
+    return Error::success();
+  }
+  // Acknowledging earlier events can unblock host threads. The suspension
+  // acknowledgement leaves the devices stopped while we read their state.
+  Expected<ProcessNVGPU::SuspendStop> stop =
+      gpu->OnAllDevicesSuspended(*suspension);
+  if (!stop)
+    return stop.takeError();
+  // The native process can exit while the device state is read.
+  if (m_native_process_exited) {
+    LLDB_LOG(log, "Ignoring CUDA suspension result after native process exit");
+    return Error::success();
+  }
+  if (*stop != ProcessNVGPU::SuspendStop::None)
+    gpu->Halt();
+  if (*stop == ProcessNVGPU::SuspendStop::Stopped) {
+    // This stop shows the threads that the stop at the end of a late attach
+    // would. An interrupt can be lldb sending a packet, after which it resumes
+    // the GPU at once, so the CPU keeps running.
+    m_attach_state = AttachState::None;
+    if (CPUStopsWithGPU())
+      HaltNativeProcessIfNeeded();
+  }
+  // A stale suspension leaves the GPU running. Later events may already be
+  // queued, with no further driver notification.
+  if (StateIsRunningState(gpu->GetState()) && !m_native_process_exited)
+    m_main_loop_event_notifier_up->FireEvent();
+  return Error::success();
 }
 
 void LLDBServerPluginNVGPU::ReportDebuggerAPIFault(std::string description) {
   Log *log = GetLog(GDBRLog::Plugin);
+  if (m_native_process_exited) {
+    LLDB_LOG(log,
+             "Ignoring CUDA Debugger API fault after native process exit: {0}",
+             description);
+    return;
+  }
   LLDB_LOG(log, "{0}", description);
 
   // The GPU process has exited, or lldb has detached from it.
