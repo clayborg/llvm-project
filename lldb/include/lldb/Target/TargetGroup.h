@@ -96,7 +96,8 @@ public:
   virtual bool WillResumePublicly(Target &member) { return false; }
 
   /// After the resume WillResumePublicly ended the group stop for. If
-  /// \p resumed, ends the group stop; otherwise it stays.
+  /// \p resumed, resumes the members that reported their stops; otherwise the
+  /// group stop stays.
   virtual void DidResumePublicly(Target &member, bool resumed) {}
 
   /// True if no group stop is active or every member has reported its stop.
@@ -150,7 +151,7 @@ public:
   /// stop, and a member stopped only for it reports eStopReasonTargetSync. A
   /// member has reported once it is at a delivered stop
   /// (Process::IsAtDeliveredStop). Resuming a member that has reported ends
-  /// the group stop.
+  /// the group stop and resumes the others that have.
   ///
   /// The group decides under m_run_mutex, in the same critical section that
   /// records a member's delivery. Lock order: m_run_mutex, the TargetGroupList
@@ -189,6 +190,9 @@ private:
   std::atomic<bool> m_run_control{false};
   /// The group stop in progress, or null.
   lldb::GroupStopRequestSP m_request_sp;
+  /// The member whose resume is ending m_request_sp, from WillResumePublicly to
+  /// DidResumePublicly. A stop of that member in between clears it.
+  lldb::TargetWP m_pending_resume_wp;
 };
 
 } // namespace lldb_private

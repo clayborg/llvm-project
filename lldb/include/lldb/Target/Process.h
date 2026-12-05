@@ -2633,6 +2633,12 @@ public:
   /// there is none.
   void ReportPublicStop(PublicStopKind kind);
 
+  /// Resume this process and no other: take the public run lock and resume,
+  /// without the run-control group's hooks. Resume() calls this inside those
+  /// hooks. The group calls it for each other member, and so does a resume
+  /// that must not end a group stop.
+  Status ResumeThisProcessOnly();
+
   /// @}
 
   const lldb::ABISP &GetABI();
@@ -3253,9 +3259,6 @@ protected:
   /// Run \p resume, calling the group's WillResumePublicly and
   /// DidResumePublicly around it.
   Status ResumeWithGroup(llvm::function_ref<Status()> resume);
-
-  /// Resume's body, without the run-control group's hooks.
-  Status ResumeThisProcessOnly();
 
   /// ResumeSynchronous's wait with peers: pull every member's events from
   /// \p listener_sp until this process stops, then until every member has

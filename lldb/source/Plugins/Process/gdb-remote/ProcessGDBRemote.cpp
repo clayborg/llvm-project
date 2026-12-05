@@ -1088,7 +1088,8 @@ Status ProcessGDBRemote::HandleGPUActions(const GPUActions &gpu_action) {
   if (gpu_action.resume_gpu_process) {
     LLDB_LOG(log, "ProcessGDBRemote::HandleGPUActions(...) "
              "gpu_action.resume_gpu_process");
-    error = gpu_process->Resume();
+    // Not the user's resume, so it must not end a group stop.
+    error = gpu_process->ResumeThisProcessOnly();
     if (error.Fail()) {
       LLDB_LOG(log, "ProcessGDBRemote::HandleGPUActions(...) GPU process "
                "failed to resume {0}", error);
