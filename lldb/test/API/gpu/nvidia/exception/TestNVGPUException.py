@@ -5,6 +5,10 @@ one.
 
 import lldb
 from lldbsuite.test.decorators import expectedFailureAll
+from lldbsuite.test.tools.gpu.nvgpu_decorators import (
+    BREAKPOINT_HANDLES,
+    skipUnlessNVGPU,
+)
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
 SOURCE = "exception.cu"
@@ -32,16 +36,8 @@ class TestNVGPUException(NVGPUTestCaseBase):
             status, 1, f"exit status; the program's output:\n{self.read_stdout()}"
         )
 
-    @expectedFailureAll(
-        "lldb-server reports a `__trap()` as a breakpoint stop, and lldb, which "
-        "has no breakpoint at that address, resumes the GPU past the trap "
-        "without showing a stop"
-    )
     def test_device_trap_stops_the_gpu(self):
-        """`__trap()` in device code stops the GPU, as a failed `assert()`
-        does. The thread that ran it reports SIGTRAP with a "trap" stop
-        description, matching the core-file reader, and its backtrace shows the
-        kernel at the call."""
+        """A lane that runs `__trap()` reports SIGTRAP and can continue."""
         self.launch_and_wait_for_gpu_target(self.make_shared_target(EXE, args=["trap"]))
         # The kernel is the program's first CUDA call, so the trap follows the
         # GPU target at once. Resume the CPU if lldb-server holds it in a
@@ -53,17 +49,7 @@ class TestNVGPUException(NVGPUTestCaseBase):
             lambda thread: self.thread_coords(thread) == ((0, 0, 0), (5, 0, 0)),
             description="with threadIdx.x 5, the one that runs __trap()",
         )
-        self.assertStopReason(
-            thread.GetStopReason(),
-            lldb.eStopReasonSignal,
-            f"stop reason of {thread.GetName()}, which ran __trap()",
-        )
-        self.assertEqual(
-            thread.GetStopReasonDataAtIndex(0),
-            self.gpu_process.GetUnixSignals().GetSignalNumberFromName("SIGTRAP"),
-            thread.GetStopDescription(256),
-        )
-        self.assertIn("trap", thread.GetStopDescription(256))
+        self.assert_sigtrap(thread)
         # With -G, nvcc compiles __trap() as CALL.ABS.NOINC __trap, a function
         # whose first instruction is BPT.TRAP 0x1, so frame 0 is __trap and the
         # kernel is its caller.
@@ -73,3 +59,61 @@ class TestNVGPUException(NVGPUTestCaseBase):
         self.assert_frame_at(
             thread.frames[functions.index(kernel)], kernel, SOURCE, "// trap"
         )
+        self.continue_gpu_to_exit()
+
+    def assert_sigtrap(self, thread):
+        self.assert_stopped_by_signal(thread, "SIGTRAP")
+        self.assertEqual(thread.GetStopDescription(256), "signal SIGTRAP")
+
+    def test_continue_to_a_program_breakpoint(self):
+        """A compiled-in `brkpt` reports SIGTRAP and can continue."""
+        self.launch_and_wait_for_gpu_target(
+            self.make_shared_target(EXE, args=["brkpt"])
+        )
+        self.wait_for_gpu_to_stop(keep_cpu_running=True)
+        self.assert_sigtrap(self.assert_gpu_stop_reason(lldb.eStopReasonSignal))
+        self.continue_gpu_to_exit()
+
+    def test_breakpoint_outside_device_code(self):
+        first = self.run_to_gpu_line(
+            SOURCE,
+            "if (threadIdx.x == 5)",
+            target=self.make_shared_target(EXE, args=["trap"]),
+        )
+        self.assert_gpu_stop_at_breakpoint(first)
+        invalid = self.gpu_target.BreakpointCreateByAddress(0x10)
+        self.assertEqual(invalid.GetNumLocations(), 1)
+        self.assertEqual(invalid.GetNumResolvedLocations(), 0)
+
+        thread = self.continue_gpu_until_stop_reason(
+            lldb.eStopReasonSignal, max_continues=1
+        )
+        self.assert_sigtrap(thread)
+        self.assertEqual(invalid.GetHitCount(), 0)
+        self.continue_gpu_to_exit(keep_breakpoints=True)
+
+    def check_breakpoint_near_trap(self, marker, instruction_offset):
+        breakpoint = self.run_to_gpu_line(
+            SOURCE, marker, target=self.make_shared_target(EXE, args=["brkpt"])
+        )
+        threads = self.assert_gpu_stop_at_breakpoint(breakpoint)
+        frame = threads[0].frame[0]
+        instructions = list(frame.GetFunction().GetInstructions(self.gpu_target))
+        (trap,) = (
+            i
+            for i, insn in enumerate(instructions)
+            if insn.GetMnemonic(self.gpu_target) == "BPT.TRAP"
+        )
+        address = instructions[trap + instruction_offset].GetAddress()
+        self.assertEqual(frame.GetPC(), address.GetLoadAddress(self.gpu_target))
+        # The kernel runs one warp. Each of its 32 lanes hits the breakpoint.
+        self.assertEqual(breakpoint.GetHitCount(), 32)
+        self.continue_gpu_to_exit(keep_breakpoints=True)
+        self.assertEqual(breakpoint.GetHitCount(), 32)
+
+    def test_continue_to_breakpoint_on_trap(self):
+        self.check_breakpoint_near_trap("// program breakpoint", 0)
+
+    @skipUnlessNVGPU(BREAKPOINT_HANDLES)
+    def test_continue_to_breakpoint_after_trap(self):
+        self.check_breakpoint_near_trap("// after the program breakpoint", 1)

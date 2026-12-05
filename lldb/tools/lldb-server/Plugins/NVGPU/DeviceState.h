@@ -230,6 +230,13 @@ public:
   }
 
   /// \return
+  ///     The breakpoint handle reported by the driver, or std::nullopt when
+  ///     the optional attribute is unavailable.
+  std::optional<CUDBGBreakpointHandle> GetHitBreakpointHandle() const {
+    return m_hit_breakpoint_handle;
+  }
+
+  /// \return
   ///     A reference to the collection of threads.
   llvm::MutableArrayRef<ThreadState> GetThreads() const { return m_threads; }
 
@@ -291,6 +298,8 @@ private:
 
   /// Exception information if this warp encountered an exception.
   std::optional<ExceptionInfo> m_exception;
+
+  std::optional<CUDBGBreakpointHandle> m_hit_breakpoint_handle;
 
   /// All threads in this warp.
   std::vector<ThreadState> m_threads;

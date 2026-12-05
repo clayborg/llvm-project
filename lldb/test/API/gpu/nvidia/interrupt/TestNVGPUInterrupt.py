@@ -37,12 +37,7 @@ class TestNVGPUInterrupt(NVGPUTestCaseBase):
             self._describe_gpu_threads(),
         )
         thread = self.gpu_process.GetSelectedThread()
-        self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonSignal)
-        self.assertEqual(
-            thread.GetStopReasonDataAtIndex(0),
-            self.gpu_process.GetUnixSignals().GetSignalNumberFromName("SIGSTOP"),
-            thread.GetStopDescription(256),
-        )
+        self.assert_stopped_by_signal(thread, "SIGSTOP")
 
     def breakpoint_in_the_loop(self):
         breakpoint = self.gpu_target.BreakpointCreateByLocation(

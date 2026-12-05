@@ -1012,6 +1012,15 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         where = f"thread {thread_index}" if thread_index is not None else "a thread"
         return match, f"with {where} stopped for {reason}"
 
+    def assert_stopped_by_signal(self, thread: lldb.SBThread, name: str) -> None:
+        """Check that the thread stopped for the named target signal."""
+        self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonSignal)
+        self.assertEqual(
+            thread.GetStopReasonDataAtIndex(0),
+            thread.GetProcess().GetUnixSignals().GetSignalNumberFromName(name),
+            thread.GetStopDescription(256),
+        )
+
     def assert_gpu_stop_reason(
         self, stop_reason: int, *, thread_index: Optional[int] = None
     ) -> lldb.SBThread:

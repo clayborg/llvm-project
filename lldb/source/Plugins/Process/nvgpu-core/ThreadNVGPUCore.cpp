@@ -302,7 +302,7 @@ bool ThreadNVGPUCore::CalculateStopInfo() {
     std::string desc = ("CUDA Exception: " + CUDAExceptionToString(exc)).str();
     SetStopInfo(StopInfo::CreateStopReasonWithException(*this, desc.c_str()));
   } else if (m_stop_attribution->at_trap) {
-    SetStopInfo(StopInfo::CreateStopReasonWithSignal(*this, SIGTRAP, "trap"));
+    SetStopInfo(StopInfo::CreateStopReasonWithSignal(*this, SIGTRAP));
   } else if (!m_stop_attribution->decode_error.empty()) {
     std::string desc = "error: " + m_stop_attribution->decode_error;
     SetStopInfo(StopInfo::CreateStopReasonWithException(*this, desc.c_str()));

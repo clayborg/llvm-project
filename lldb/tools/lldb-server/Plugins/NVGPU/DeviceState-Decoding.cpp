@@ -12,9 +12,12 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "../Utils/Utils.h"
 #include "DeviceState.h"
+
+#include "../Utils/Utils.h"
 #include "Plugins/Process/gdb-remote/ProcessGDBRemoteLog.h"
+#include "lldb/Utility/DataExtractor.h"
+#include "lldb/Utility/Endian.h"
 
 using namespace lldb_private;
 using namespace lldb_private::lldb_server;
@@ -120,6 +123,7 @@ llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
   m_uniform_predicate_registers.reset();
   m_current_num_regular_registers = std::nullopt;
   m_exception = std::nullopt;
+  m_hit_breakpoint_handle.reset();
   std::optional<uint64_t> errorPC;
   std::optional<nvgpu::Dim3u> cluster_idx;
   std::optional<nvgpu::Dim3u> cluster_dim;
@@ -137,6 +141,16 @@ llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
     case CUDBG_WARP_ATTRIBUTE_EXCEPTION: {
       exception = static_cast<CUDBGException_t>(
           *reinterpret_cast<const uint32_t *>(buffer + buffer_offset));
+      break;
+    }
+    case CUDBG_WARP_ATTRIBUTE_HIT_BREAKPOINT_HANDLE: {
+      uint32_t size = device_info_sizes.warpInfoAttributeSizes[flag];
+      if (size < sizeof(CUDBGBreakpointHandle))
+        return createStringErrorFmt("Invalid breakpoint handle size {0}", size);
+      DataExtractor data(buffer + buffer_offset, size,
+                         endian::InlHostByteOrder(), sizeof(uint64_t));
+      lldb::offset_t offset = 0;
+      m_hit_breakpoint_handle = data.GetU64(&offset);
       break;
     }
     case CUDBG_WARP_ATTRIBUTE_ERRORPC: {

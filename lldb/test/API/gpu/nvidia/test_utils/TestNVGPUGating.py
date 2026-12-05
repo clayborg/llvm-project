@@ -22,6 +22,7 @@ from lldbsuite.test.lldbtest import TestBase
 from lldbsuite.test.tools.gpu import nvgpu_decorators
 from lldbsuite.test.tools.gpu import nvgpu_host
 from lldbsuite.test.tools.gpu.nvgpu_decorators import (
+    BREAKPOINT_HANDLES,
     SM,
     Driver,
     skipUnlessNVGPU,
@@ -47,9 +48,11 @@ class FakeLibcuda:
         devices=TWO_GPUS,
         attribute_result=0,
         debugger_minor=0,
+        debugger_revision=0,
     ):
         self.debugger_major = debugger_major
         self.debugger_minor = debugger_minor
+        self.debugger_revision = debugger_revision
         self.init_result = init_result
         self.devices = devices
         self.attribute_result = attribute_result
@@ -57,6 +60,7 @@ class FakeLibcuda:
     def cudbgGetAPIVersion(self, major, minor, revision):
         major._obj.value = self.debugger_major
         minor._obj.value = self.debugger_minor
+        revision._obj.value = self.debugger_revision
         return 0
 
     def cuInit(self, flags):
@@ -191,10 +195,12 @@ class TestNVGPUGating(TestBase):
             "nvgpu: GPUs: sm_120, sm_86; driver debugger API: 13; "
             "this lldb targets CUDA 13",
         )
-        self.assertIn(
-            "driver debugger API: 13.4;",
-            nvgpu_host.decide(gpu_info(TWO_GPUS, 13, debugger_minor=4), 13, True)[0][1],
-        )
+        for revision, version in [(None, "13.5"), (201, "13.5.201"), (0, "13.5.0")]:
+            info = gpu_info(TWO_GPUS, 13, debugger_minor=5, debugger_revision=revision)
+            self.assertIn(
+                f"driver debugger API: {version};",
+                nvgpu_host.decide(info, 13, True)[0][1],
+            )
         level, warning = nvgpu_host.decide(gpu_info(TWO_GPUS, 12), 13, True)[1]
         self.assertTrue(
             warning.startswith(
@@ -247,15 +253,16 @@ class TestNVGPUGating(TestBase):
         child = nvgpu_host.probe_child
         self.assertEqual(
             child(lambda name: FakeLibcuda()),
-            gpu_info(TWO_GPUS, 13, debugger_minor=0),
+            gpu_info(TWO_GPUS, 13, debugger_minor=0, debugger_revision=0),
         )
         self.assertEqual(
-            child(lambda name: FakeLibcuda(debugger_minor=4))["debugger_minor"], 4
+            child(lambda name: FakeLibcuda(debugger_minor=2, debugger_revision=170)),
+            gpu_info(TWO_GPUS, 13, debugger_minor=2, debugger_revision=170),
         )
         # A machine with no visible GPU is not an error.
         self.assertEqual(
             child(lambda name: FakeLibcuda(init_result=100)),
-            gpu_info([], 13, debugger_minor=0),
+            gpu_info([], 13, debugger_minor=0, debugger_revision=0),
         )
         self.assertEqual(
             child(lambda name: FakeLibcuda(init_result=999))["error"],
@@ -505,6 +512,34 @@ class TestNVGPUGating(TestBase):
             Driver((13, 2))
         with self.assertRaises(TypeError):
             Driver(at_least=13.2)
+
+    def test_driver_revision(self):
+        def reason(minor, revision=None):
+            info = gpu_info(
+                TWO_GPUS, 13, debugger_minor=minor, debugger_revision=revision
+            )
+            return Driver(at_least=(13, 2, 170)).reason(info)
+
+        self.assertEqual(
+            reason(2, 169),
+            "the driver's CUDA debugger API is 13.2.169; "
+            "the test needs 13.2.170 or newer",
+        )
+        self.assertIsNone(reason(2, 170))
+        self.assertIsNone(reason(2, 171))
+        self.assertIsNone(reason(3, 0))
+        self.assertIsNone(reason(2))
+        self.assertIn("the test needs 13.2.170", reason(1))
+
+    def test_breakpoint_handles(self):
+        # Revisions 169 and 170 can report a stale breakpoint handle.
+        def reason(revision):
+            info = gpu_info(TWO_GPUS, 13, debugger_minor=2, debugger_revision=revision)
+            return BREAKPOINT_HANDLES.reason(info)
+
+        self.assertIn("the test needs 13.2.171", reason(169))
+        self.assertIn("the test needs 13.2.171", reason(170))
+        self.assertIsNone(reason(171))
 
     def test_setup_skips_on_unmet_requirements(self):
         # Device 0 is sm_86.

@@ -880,6 +880,16 @@ Error LLDBServerPluginNVGPU::DrainSyncEvents() {
       gpu->ReportDyldStop();
       return Error::success();
     }
+    case CUDBG_EVENT_ELF_IMAGE_UNLOADED: {
+      const auto &image = event.cases.elfImageUnloaded;
+      gpu->OnCodeUnloaded(image.dev, image.context, image.handle);
+      break;
+    }
+    case CUDBG_EVENT_CTX_DESTROY: {
+      const auto &ctx = event.cases.contextDestroy;
+      gpu->OnCodeUnloaded(ctx.dev, ctx.context, std::nullopt);
+      break;
+    }
     case CUDBG_EVENT_INTERNAL_ERROR:
       // Acknowledging would go through the poisoned API.
       return createStringErrorFmt(

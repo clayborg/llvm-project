@@ -228,7 +228,7 @@ class TestNVGPUArtificialCore(NVGPUCoreTestCaseBase):
             }
         )
 
-        # An inline trap surfaces as isWarpBroken -> SIGTRAP "trap".
+        # An inline trap is reported as SIGTRAP.
         trap_block = (2, 0, 0)
         trap_thread = (0, 2, 0)
         cta2 = b.add_cta(sm, grid_id=3, block_idx=trap_block)
@@ -242,7 +242,7 @@ class TestNVGPUArtificialCore(NVGPUCoreTestCaseBase):
             {
                 "name": self.trap_thread_name,
                 "reason": lldb.eStopReasonSignal,
-                "substr": "trap",
+                "substr": "signal SIGTRAP",
             }
         )
         self.grid2_no_local_thread_name = self._thread_name(t1_block, (0, 3, 0))

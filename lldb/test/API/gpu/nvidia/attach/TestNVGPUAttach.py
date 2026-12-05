@@ -147,12 +147,7 @@ class TestNVGPUAttach(NVGPUTestCaseBase):
             self._describe_gpu_threads(),
         )
         thread = self.gpu_process.GetSelectedThread()
-        self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonSignal)
-        self.assertEqual(
-            thread.GetStopReasonDataAtIndex(0),
-            self.gpu_process.GetUnixSignals().GetSignalNumberFromName("SIGSTOP"),
-            thread.GetStopDescription(256),
-        )
+        self.assert_stopped_by_signal(thread, "SIGSTOP")
         self.assertIn("spinKernel", thread.GetFrameAtIndex(0).GetFunctionName())
 
     @skipUnlessNVGPU(ATTACH_STOP_DRIVER)

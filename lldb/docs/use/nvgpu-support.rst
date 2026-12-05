@@ -388,6 +388,18 @@ another source file of the same module. A breakpoint on that name then has its
 location in the host function disabled as well; enable it with
 ``breakpoint enable``.
 
+Continuing into a compiled-in breakpoint instruction such as ``brkpt`` or
+``__trap()`` stops with ``signal SIGTRAP``. Continuing again lets the kernel
+run on. Under LLDB, ``cudaDeviceSynchronize`` can then return success even
+though the same trap outside the debugger would abort the kernel.
+
+If you set an LLDB breakpoint on the trap instruction itself, continue stops
+at that breakpoint once. The next continue runs past the trap. A breakpoint
+on the instruction immediately after the trap also stops once when the
+driver identifies the trap that preceded it. On drivers that cannot identify
+the trap, LLDB may report that breakpoint twice. On those drivers, LLDB also
+reports a breakpoint stop at an address with no LLDB breakpoint as SIGTRAP.
+
 Running the tests
 ^^^^^^^^^^^^^^^^^
 

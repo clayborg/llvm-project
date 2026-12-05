@@ -95,24 +95,45 @@ class SM:
 
 
 class Driver:
-    """A minimum CUDA version of the driver, which is the version of its CUDA
-    debugger API, written as (major, minor): Driver(at_least=(13, 2)) needs a
-    CUDA 13.2 or newer driver."""
+    """A minimum CUDA debugger API version, written as (major, minor) or
+    (major, minor, revision). Driver(at_least=(13, 2)) needs CUDA 13.2 or
+    newer, regardless of revision."""
 
     def __init__(self, *, at_least):
-        major, minor = at_least
-        self.at_least = (major, minor)
+        self.at_least = tuple(at_least)
+        if len(self.at_least) not in (2, 3):
+            raise ValueError(
+                "Driver version must have a major and minor, and may have a revision"
+            )
 
     def reason(self, info):
         """Return None if the driver that `info`, the GPU info, describes
-        meets this requirement, otherwise why not. If the driver's version is
-        unknown, the test runs."""
+        meets this requirement, otherwise why not. If the major or minor is
+        unknown, the test runs. Compare only those two components when the
+        revision is unknown."""
         version = (info["debugger_major"], info.get("debugger_minor"))
-        if None in version or version >= self.at_least:
+        revision = info.get("debugger_revision")
+        if len(self.at_least) == 3 and revision is not None:
+            version += (revision,)
+        if None in version or version >= self.at_least[: len(version)]:
             return None
-        return "the driver is CUDA {}.{}; the test needs CUDA {}.{} or newer".format(
-            *version, *self.at_least
+        if len(self.at_least) == 2:
+            return (
+                "the driver is CUDA {}.{}; the test needs CUDA {}.{} or newer".format(
+                    *version, *self.at_least
+                )
+            )
+        driver = ".".join(map(str, version))
+        minimum = ".".join(map(str, self.at_least))
+        return (
+            f"the driver's CUDA debugger API is {driver}; "
+            f"the test needs {minimum} or newer"
         )
+
+
+# Revisions 169 and 170 report breakpoint handles, but can give a hard-coded
+# trap the handle of a breakpoint that its warp hit earlier.
+BREAKPOINT_HANDLES = Driver(at_least=(13, 2, 171))
 
 
 def skipUnlessNVGPU(*requirements):

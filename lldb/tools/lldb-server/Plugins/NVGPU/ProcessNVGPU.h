@@ -16,10 +16,13 @@
 #include "lldb/Utility/GPUGDBRemotePackets.h"
 #include "lldb/Utility/NVGPU/CubinName.h"
 #include "lldb/Utility/ProcessInfo.h"
+#include "llvm/ADT/AddressRanges.h"
+#include "llvm/ADT/DenseSet.h"
 
 #include "cudadebugger.h"
 
 #include <functional>
+#include <utility>
 
 namespace lldb_private::lldb_server {
 
@@ -395,8 +398,7 @@ public:
 
   /// The stop that OnAllDevicesSuspended prepares.
   enum class SuspendStop {
-    /// No stop: a dyld stop answered the interrupt that requested the
-    /// suspension.
+    /// The devices resumed without reporting this suspension to the client.
     None,
     /// A stop that answers an interrupt, which no thread stopped for on its
     /// own. lldb interrupts the GPU for the user, and also to send a packet
@@ -461,6 +463,10 @@ public:
   ///     An error if the debugger API cannot provide the ELF image.
   llvm::Error
   OnElfImageLoaded(const CUDBGEvent::cases_st::elfImageLoaded_st &event);
+
+  /// Forget installed sites when an ELF image or its entire context goes away.
+  void OnCodeUnloaded(uint32_t device, uint64_t context,
+                      std::optional<uint64_t> image_handle);
 
   /// Report a stop reason for the dynamic loader. This is used to notify the
   /// client that it should fetch the new libraries. It uses a fake stop
@@ -571,6 +577,17 @@ private:
   std::vector<GPUDynamicLoaderLibraryInfo> m_unreported_libraries;
   /// The names given to cubins, so that no two cubins get the same one.
   nvgpu::CubinModuleNames m_cubin_names;
+
+  struct LoadedCubin {
+    uint32_t device;
+    uint64_t context;
+    uint64_t handle;
+    llvm::AddressRanges code;
+  };
+  std::vector<LoadedCubin> m_loaded_cubins;
+
+  /// Client breakpoints installed at the requested PC on each device.
+  llvm::DenseSet<std::pair<uint32_t, lldb::addr_t>> m_breakpoint_addresses;
 
   /// A flag that indicates that we are faking a stop to the client to report
   /// dyld events. A fake stop means that we don't actually stop the GPU, but

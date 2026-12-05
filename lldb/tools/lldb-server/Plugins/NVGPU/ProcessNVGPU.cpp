@@ -20,6 +20,7 @@
 #include "lldb/Utility/State.h"
 #include "lldb/Utility/Status.h"
 #include "lldb/lldb-enumerations.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Object/ELF.h"
 #include "llvm/Object/ELFObjectFile.h"
 #include "llvm/Support/Base64.h"
@@ -135,6 +136,8 @@ void ProcessNVGPU::QueueDebuggerAPIFault(std::string description) {
 }
 
 void ProcessNVGPU::ClearDebuggerAPI() {
+  m_loaded_cubins.clear();
+  m_breakpoint_addresses.clear();
   m_deferred_stop.reset();
   m_api = nullptr;
 }
@@ -304,25 +307,50 @@ ArchSpec ProcessNVGPU::GetNVPTXArchitecture() {
 
 Status ProcessNVGPU::SetBreakpoint(lldb::addr_t addr, uint32_t size,
                                    bool hardware) {
+  using KeyInfo = llvm::DenseMapInfo<lldb::addr_t>;
+  if (addr == KeyInfo::getEmptyKey() || addr == KeyInfo::getTombstoneKey())
+    return Status::FromErrorStringWithFormatv(
+        "Invalid breakpoint address {0:x}", addr);
   llvm::Expected<const CUDBGAPI_st &> api = GetCudaAPI();
   if (!api)
     return Status::FromError(api.takeError());
 
-  // setBreakpoint doesn't return coherent errors, so we just ignore them.
+  bool installed = false;
   for (DeviceState &device : m_devices.GetDevices()) {
-    CUDBGResult res = api->setBreakpoint(device.GetDeviceId(), addr);
+    const uint32_t device_id = device.GetDeviceId();
+    m_breakpoint_addresses.erase({device_id, addr});
+    // The legacy setBreakpoint can return success for an address outside
+    // device code. Check that the device has an instruction here first.
+    uint64_t breakpoint_pc;
+    CUDBGResult res = api->getAdjustedCodeAddress(
+        device_id, addr, &breakpoint_pc, CUDBG_ADJ_CURRENT_ADDRESS);
+    if (res == CUDBG_SUCCESS)
+      res = api->setBreakpoint(device_id, addr);
     if (res != CUDBG_SUCCESS) {
       LLDB_LOG(GetLog(GDBRLog::Plugin),
                "NVGPU::SetBreakpoint(). Failed to set breakpoint on device "
                "{}: {}",
-               device.GetDeviceId(), cudbgGetErrorString(res));
+               device_id, cudbgGetErrorString(res));
+      continue;
     }
+
+    installed = true;
+    // Only a breakpoint at the requested PC can deliver the expected stop.
+    if (breakpoint_pc == addr)
+      m_breakpoint_addresses.insert({device_id, addr});
   }
 
+  if (!installed)
+    return Status::FromErrorStringWithFormatv(
+        "Could not set breakpoint at {0:x} on any CUDA device", addr);
   return Status();
 }
 
 Status ProcessNVGPU::RemoveBreakpoint(lldb::addr_t addr, bool hardware) {
+  using KeyInfo = llvm::DenseMapInfo<lldb::addr_t>;
+  if (addr == KeyInfo::getEmptyKey() || addr == KeyInfo::getTombstoneKey())
+    return Status::FromErrorStringWithFormatv(
+        "Invalid breakpoint address {0:x}", addr);
   llvm::Expected<const CUDBGAPI_st &> api = GetCudaAPI();
   if (!api)
     return Status::FromError(api.takeError());
@@ -337,6 +365,7 @@ Status ProcessNVGPU::RemoveBreakpoint(lldb::addr_t addr, bool hardware) {
           "{}: {}",
           device.GetDeviceId(), cudbgGetErrorString(res));
     }
+    m_breakpoint_addresses.erase({device.GetDeviceId(), addr});
   }
 
   return Status();
@@ -396,11 +425,15 @@ ProcessNVGPU::Manager::Attach(
 /// \param[in] elf
 ///     The parsed cubin.
 ///
+/// \param[out] code
+///     The relocated executable ranges used to identify breakpoint owners.
+///
 /// \return
 ///     Vector of GPUSectionInfo structures containing section details, or an
 ///     error if the section headers do not parse.
 static llvm::Expected<std::vector<GPUSectionInfo>>
-GetLoadSectionsForCubin(const llvm::object::ELF64LEObjectFile &elf) {
+GetLoadSectionsForCubin(const llvm::object::ELF64LEObjectFile &elf,
+                        llvm::AddressRanges &code) {
   Log *log = GetLog(GDBRLog::Plugin);
   std::vector<GPUSectionInfo> loaded_sections;
 
@@ -431,6 +464,10 @@ GetLoadSectionsForCubin(const llvm::object::ELF64LEObjectFile &elf) {
     LLDB_LOGV(log, "  Section: {0}, Virtual Address: {1:x}, Size: {2}",
               *name_or_err, section.sh_addr, section.sh_size);
 
+    if ((section.sh_flags & llvm::ELF::SHF_EXECINSTR) &&
+        section.sh_size <= UINT64_MAX - section.sh_addr)
+      code.insert({section.sh_addr, section.sh_addr + section.sh_size});
+
     // Add the section to the loaded sections list
     GPUSectionInfo section_info;
     section_info.names.push_back(name_or_err->str());
@@ -446,8 +483,6 @@ llvm::Error ProcessNVGPU::OnElfImageLoaded(
   const auto &[dev_id, context_id, module_id, elf_image_size, handle,
                properties] = event;
 
-  // Note that module_id and handle are the same thing. It is a vestige of the
-  // older debug API.
   Log *log = GetLog(GDBRLog::Plugin);
   LLDB_LOGV(log,
             "LLDBServerPluginNVGPU::OnElfImageLoaded() dev_id: {}, context_id: "
@@ -482,8 +517,10 @@ llvm::Error ProcessNVGPU::OnElfImageLoaded(
                    handle);
     return llvm::Error::success();
   }
+  // Images from the same CUDA module can have distinct handles.
+  LoadedCubin cubin{dev_id, context_id, handle, {}};
   llvm::Expected<std::vector<GPUSectionInfo>> loaded_sections =
-      GetLoadSectionsForCubin(*elf_or_err);
+      GetLoadSectionsForCubin(*elf_or_err, cubin.code);
   if (!loaded_sections) {
     LLDB_LOG_ERROR(log, loaded_sections.takeError(),
                    "NVGPU::OnElfImageLoaded(). Skipping the ELF image of CUDA "
@@ -505,9 +542,36 @@ llvm::Error ProcessNVGPU::OnElfImageLoaded(
       llvm::encodeBase64(elf_buffer_ref.getBuffer()));
   lib1.loaded_sections = std::move(*loaded_sections);
 
+  m_loaded_cubins.push_back(std::move(cubin));
   m_unreported_libraries.push_back(lib1);
   m_all_libraries.push_back(lib1);
   return llvm::Error::success();
+}
+
+void ProcessNVGPU::OnCodeUnloaded(uint32_t device, uint64_t context,
+                                  std::optional<uint64_t> image_handle) {
+  auto unloading = [&](const LoadedCubin &cubin) {
+    return cubin.device == device && cubin.context == context &&
+           (!image_handle || cubin.handle == *image_handle);
+  };
+  // The legacy API identifies sites only by device and PC. Keep a site only
+  // if its code still belongs to a live image. A raw address in an unparsed
+  // cubin has no known owner, so it loses confirmation on unload too.
+  for (auto site : llvm::make_early_inc_range(m_breakpoint_addresses)) {
+    if (site.first != device)
+      continue;
+    bool survives = false;
+    for (const LoadedCubin &cubin : m_loaded_cubins) {
+      if (cubin.device != device || !cubin.code.contains(site.second))
+        continue;
+      survives = !unloading(cubin);
+      if (!survives)
+        break;
+    }
+    if (!survives)
+      m_breakpoint_addresses.erase(site);
+  }
+  llvm::erase_if(m_loaded_cubins, unloading);
 }
 
 bool ProcessNVGPU::HasUnreportedLibraries() const {
@@ -588,28 +652,68 @@ llvm::Expected<ProcessNVGPU::SuspendStop> ProcessNVGPU::OnAllDevicesSuspended(
   // else the first one that is at a breakpoint.
   std::optional<lldb::tid_t> exception_thread_id;
   std::optional<lldb::tid_t> breakpoint_thread_id;
+  bool trap_before_breakpoint = false;
+  const int sigtrap = UnixSignals::Create(GetArchitecture())
+                          ->GetSignalNumberFromName("SIGTRAP");
+  // Revisions 169 and 170 can report a stale breakpoint handle.
+  const bool reliable_handles = GetAPIVersion().AtLeast(13, 2, 171);
 
   for (DeviceState &device : m_devices.GetDevices()) {
     for (SMState &sm : device.GetActiveSMs()) {
       for (WarpState &warp : sm.GetValidWarps()) {
+        const auto handle =
+            reliable_handles ? warp.GetHitBreakpointHandle() : std::nullopt;
+        bool logged_unmatched = false;
         for (ThreadState &thread_state : warp.GetValidThreads()) {
           ThreadNVGPU &thread = thread_state.GetThreadNVGPU();
 
-          StopReason stop_reason = thread.GetStopReason();
-          if (stop_reason == lldb::eStopReasonBreakpoint &&
-              !breakpoint_thread_id)
-            breakpoint_thread_id = thread.GetID();
-          else if (stop_reason == lldb::eStopReasonException &&
-                   !exception_thread_id)
-            exception_thread_id = thread.GetID();
-
-          /// The threads are owned by the DeviceStateRegistry, but we need to
-          /// add them to the m_threads vector using a std::unique_ptr that
-          /// we'll release later.
+          // The registry owns the threads; m_threads releases them above.
           m_threads.push_back(std::unique_ptr<NativeThreadProtocol>(&thread));
+          StopReason stop_reason = thread.GetStopReason();
+          if (stop_reason == eStopReasonBreakpoint) {
+            const bool program_trap = handle == CUDBG_BREAKPOINT_HANDLE_TRAP;
+            const bool at_breakpoint = m_breakpoint_addresses.contains(
+                {device.GetDeviceId(), thread_state.GetPC()});
+            // A compiled-in trap reports the PC of the following instruction.
+            // Resuming lets its installed breakpoint deliver the actual hit.
+            if (program_trap && at_breakpoint) {
+              trap_before_breakpoint = true;
+              thread.SetStopped();
+              continue;
+            }
+            if (!breakpoint_thread_id)
+              breakpoint_thread_id = thread.GetID();
+            if (!at_breakpoint && handle != CUDBG_BREAKPOINT_HANDLE_INTERNAL) {
+              thread.SetStoppedBySignal(sigtrap);
+              if (!program_trap && !logged_unmatched) {
+                logged_unmatched = true;
+                LLDB_LOG(log,
+                         "Reporting unmatched GPU breakpoint at {0:x} "
+                         "as SIGTRAP (handle: {1})",
+                         thread_state.GetPC(),
+                         handle ? llvm::formatv("{0:x}", *handle).str()
+                                : std::string("none"));
+              }
+            }
+          } else if (stop_reason == eStopReasonException &&
+                     !exception_thread_id) {
+            exception_thread_id = thread.GetID();
+          }
         }
       }
     }
+  }
+
+  if (trap_before_breakpoint && !breakpoint_thread_id && !exception_thread_id &&
+      !event.faultedDevicesMask && !answers_interrupt && !ends_attach) {
+    for (ThreadNVGPU &thread : GPUThreads())
+      thread.SetRunning();
+    llvm::Expected<const CUDBGAPI_st &> api = GetCudaAPI();
+    if (!api)
+      return api.takeError();
+    if (llvm::Error err = ResumeDevices(*api))
+      return std::move(err);
+    return SuspendStop::None;
   }
 
   // We need to report a fake thread in case no actual threads are found, as the

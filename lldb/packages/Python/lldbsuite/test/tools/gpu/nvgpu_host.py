@@ -68,6 +68,7 @@ def gpu_info(
     error=None,
     no_device_param=False,
     debugger_minor=None,
+    debugger_revision=None,
 ):
     """Return the GPU info: a dictionary of what the probe found. The probe,
     lit and the tests all pass this dictionary around.
@@ -81,11 +82,13 @@ def gpu_info(
     no_device_param: True when --param nvgpu-no-device hid the GPUs.
     debugger_minor: the minor version of the driver's CUDA debugger API, which
         is the driver's CUDA minor version. A test can need a minimum one.
+    debugger_revision: the revision within that CUDA debugger API version.
     """
     return {
         "devices": [list(cc) for cc in devices],
         "debugger_major": debugger_major,
         "debugger_minor": debugger_minor,
+        "debugger_revision": debugger_revision,
         "error": error,
         "no_device_param": no_device_param,
     }
@@ -111,7 +114,11 @@ def probe_child(load_library=None):
     result = cuda.cudbgGetAPIVersion(*(ctypes.byref(v) for v in version))
     if result != _CUDBG_SUCCESS:
         return gpu_info(error=f"cudbgGetAPIVersion failed with CUDBGResult {result}")
-    driver = {"debugger_major": version[0].value, "debugger_minor": version[1].value}
+    driver = {
+        "debugger_major": version[0].value,
+        "debugger_minor": version[1].value,
+        "debugger_revision": version[2].value,
+    }
 
     result = cuda.cuInit(0)
     if result == _CUDA_ERROR_NO_DEVICE:
@@ -291,6 +298,8 @@ def _summary(info, build_major):
     driver = info["debugger_major"]
     if driver is not None and info.get("debugger_minor") is not None:
         driver = f"{driver}.{info['debugger_minor']}"
+        if info.get("debugger_revision") is not None:
+            driver = f"{driver}.{info['debugger_revision']}"
     return (
         f"GPUs: {devices or 'none'}; driver debugger API: "
         f"{'unknown' if driver is None else driver}; "

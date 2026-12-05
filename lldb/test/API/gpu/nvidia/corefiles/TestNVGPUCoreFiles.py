@@ -18,7 +18,7 @@ class TestNVGPUCoreFiles(NVGPUCoreTestCaseBase):
     # crash_kernel_2 in corefiles.cu. An argument that hits no switch case
     # spins without faulting and has no stop reason.
     STOP_REASONS = {
-        1: (lldb.eStopReasonSignal, "trap"),
+        1: (lldb.eStopReasonSignal, "^signal SIGTRAP$"),
         # Newer drivers report more specific names for these faults.
         2: (
             lldb.eStopReasonException,
