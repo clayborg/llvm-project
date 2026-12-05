@@ -8,8 +8,12 @@
 
 #include "lldb/Target/TargetGroup.h"
 #include "lldb/Core/Debugger.h"
+#include "lldb/Target/Process.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Target/TargetGroupList.h"
+#include "lldb/Target/TargetList.h"
+#include "lldb/Utility/LLDBLog.h"
+#include "lldb/Utility/Log.h"
 
 #include <algorithm>
 #include <cassert>
@@ -161,4 +165,96 @@ std::vector<TargetSP> TargetGroup::GetTargets(Role role) const {
       targets.push_back(std::move(target_sp));
   }
   return targets;
+}
+
+std::vector<ProcessSP> TargetGroup::GetLiveProcesses() const {
+  std::vector<ProcessSP> processes;
+  for (const TargetSP &target_sp : GetTargets()) {
+    ProcessSP process_sp = target_sp->GetProcessSP();
+    if (process_sp && process_sp->IsAlive())
+      processes.push_back(std::move(process_sp));
+  }
+  return processes;
+}
+
+//===----------------------------------------------------------------------===//
+// TargetGroupCPUAndAccelerators run control
+//===----------------------------------------------------------------------===//
+
+void TargetGroupCPUAndAccelerators::WillConnectAccelerator() {
+  TargetSP cpu_target_sp = GetCPUTarget();
+  ProcessSP cpu_process_sp =
+      cpu_target_sp ? cpu_target_sp->GetProcessSP() : nullptr;
+  const uint32_t cpu_process_id =
+      cpu_process_sp ? cpu_process_sp->GetUniqueID() : 0;
+  std::lock_guard<std::mutex> guard(m_run_mutex);
+  if (cpu_process_id != 0 && cpu_process_id == m_run_cpu_process_id)
+    return;
+  m_run_cpu_process_id = cpu_process_id;
+  m_run_control = cpu_target_sp && cpu_target_sp->GetGroupStopPeers();
+  // The previous run's processes, and any group stop it ended in, are gone. A
+  // process that is still alive must not keep holding that group stop.
+  for (const ProcessSP &process_sp : GetLiveProcesses())
+    process_sp->ClearGroupStopRequest();
+  m_request_sp.reset();
+}
+
+void TargetGroupCPUAndAccelerators::StartGroupStopLocked(Target &initiator) {
+  m_request_sp =
+      std::make_shared<GroupStopRequest>(initiator.shared_from_this());
+  LLDB_LOG(GetLog(LLDBLog::Process), "target group: stop started by target {0}",
+           initiator.GetTargetSessionName());
+  for (const ProcessSP &process_sp : GetLiveProcesses())
+    if (&process_sp->GetTarget() != &initiator)
+      process_sp->RequestGroupStop(m_request_sp);
+}
+
+void TargetGroupCPUAndAccelerators::DidStopPublicly(Target &member,
+                                                    PublicStopKind kind) {
+  ProcessSP process_sp = member.GetProcessSP();
+  if (!process_sp)
+    return;
+  {
+    std::lock_guard<std::mutex> guard(m_run_mutex);
+    // Recorded under m_run_mutex, so a resume that ends the group stop either
+    // sees it or this stop starts the next group stop.
+    process_sp->MarkStopDelivered();
+    if (kind == PublicStopKind::Initial || m_request_sp)
+      return;
+    StartGroupStopLocked(member);
+  }
+  member.GetDebugger().GetTargetList().SetSelectedTarget(
+      member.shared_from_this());
+}
+
+bool TargetGroupCPUAndAccelerators::WillResumePublicly(Target &member) {
+  ProcessSP member_process_sp = member.GetProcessSP();
+  if (!member_process_sp)
+    return false;
+  std::lock_guard<std::mutex> guard(m_run_mutex);
+  // Only a member that has reported its stop can end the group stop.
+  return m_request_sp && member_process_sp->IsAtDeliveredStop();
+}
+
+void TargetGroupCPUAndAccelerators::DidResumePublicly(Target &member,
+                                                      bool resumed) {
+  std::lock_guard<std::mutex> guard(m_run_mutex);
+  if (!resumed || !m_request_sp)
+    return;
+  LLDB_LOG(GetLog(LLDBLog::Process),
+           "target group: stop ended by resuming target {0}",
+           member.GetTargetSessionName());
+  for (const ProcessSP &process_sp : GetLiveProcesses())
+    process_sp->ClearGroupStopRequest();
+  m_request_sp.reset();
+}
+
+bool TargetGroupCPUAndAccelerators::AllMembersReportedStop() {
+  std::lock_guard<std::mutex> guard(m_run_mutex);
+  if (!m_request_sp)
+    return true;
+  for (const ProcessSP &process_sp : GetLiveProcesses())
+    if (!process_sp->IsAtDeliveredStop())
+      return false;
+  return true;
 }

@@ -280,6 +280,16 @@ inline std::string GetStatDescription(lldb_private::StatisticKind K) {
    llvm_unreachable("Statistic not registered!");
 }
 
+/// What a process's delivered public stop is to its run-control group (see
+/// TargetGroup::DidStopPublicly).
+enum class PublicStopKind {
+  /// A stop with a reason of its own, or an interrupt.
+  Independent,
+  /// The first stop of a launch or connect: recorded, but it starts no group
+  /// stop. An attach's stop is the user's.
+  Initial,
+};
+
 } // namespace lldb_private
 
 namespace llvm {

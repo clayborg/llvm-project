@@ -405,6 +405,13 @@ std::vector<TargetGroupSP> Target::GetTargetGroups() const {
   return m_target_groups.GetGroups();
 }
 
+TargetGroupSP Target::GetRunControlGroup() const {
+  for (const TargetGroupSP &group_sp : GetTargetGroups())
+    if (group_sp->ProvidesRunControl())
+      return group_sp;
+  return nullptr;
+}
+
 void Target::AddTargetGroup(const TargetGroupSP &group_sp) {
   m_target_groups.Add(group_sp);
 }
@@ -3569,6 +3576,9 @@ Status Target::Launch(ProcessLaunchInfo &launch_info, Stream *stream) {
                                              rebroadcast_first_stop,
                                              launch_info.GetHijackListener());
   m_process_sp->RestoreProcessEvents();
+  // DoOnRemoval does not report a stop pulled under the launch hijack.
+  if (state == eStateStopped)
+    m_process_sp->ReportPublicStop(PublicStopKind::Initial);
 
   if (rebroadcast_first_stop) {
     // We don't need to run the stop hooks by hand here, they will get
@@ -3734,7 +3744,11 @@ Status Target::Attach(ProcessAttachInfo &attach_info, Stream *stream) {
 
       // Run the stop hooks here.  Since we were hijacking the events, they
       // wouldn't have gotten run as part of event delivery.
-      RunStopHooks(/* at_initial_stop= */ true);
+      const bool restarted = RunStopHooks(/* at_initial_stop= */ true);
+      // Report the user's stop as DoOnRemoval does for an asynchronous attach:
+      // after the stop hooks, unless they restarted the process.
+      if (state == eStateStopped && !restarted)
+        process_sp->ReportPublicStop(PublicStopKind::Independent);
 
       if (state != eStateStopped) {
         const char *exit_desc = process_sp->GetExitDescription();
@@ -5208,6 +5222,12 @@ bool TargetProperties::GetRequireHardwareBreakpoints() const {
 void TargetProperties::SetRequireHardwareBreakpoints(bool b) {
   const uint32_t idx = ePropertyRequireHardwareBreakpoints;
   m_collection_sp->SetPropertyAtIndex(idx, b);
+}
+
+bool TargetProperties::GetGroupStopPeers() const {
+  const uint32_t idx = ePropertyGroupStopPeers;
+  return GetPropertyAtIndexAs<bool>(
+      idx, g_target_properties[idx].default_uint_value != 0);
 }
 
 bool TargetProperties::GetAutoInstallMainExecutable() const {

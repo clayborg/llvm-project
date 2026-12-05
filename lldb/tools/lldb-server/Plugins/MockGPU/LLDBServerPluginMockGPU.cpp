@@ -275,7 +275,10 @@ LLDBServerPluginMockGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
   } else if (bp_identifier == BreakpointIDDyldStopGPUWhenRunning) {
     // Make the GPU stop to report new code objects once it runs, as a real
     // GPU does when its driver loads code. The client loads the libraries and
-    // resumes the GPU without stopping publicly.
+    // resumes the GPU without stopping publicly. The native process waits
+    // here for that stop, so it comes during a step the native process takes.
+    response.actions.stop_id = gpu_process->GetStopID() + 1;
+    response.actions.wait_for_gpu_process_to_stop = true;
     WhenRunning(
         [this] { return GetGPUProcess(); },
         [this] { GetGPUProcess()->StopWith(eStopReasonDynamicLoader); });

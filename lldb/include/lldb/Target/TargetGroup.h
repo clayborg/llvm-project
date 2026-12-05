@@ -10,10 +10,12 @@
 #define LLDB_TARGET_TARGETGROUP_H
 
 #include "lldb/lldb-forward.h"
+#include "lldb/lldb-private-enumerations.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ExtensibleRTTI.h"
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -23,6 +25,16 @@
 namespace lldb_private {
 
 class TargetGroupList;
+
+/// One group stop, held by each peer until it delivers a stop or the group
+/// releases the request.
+struct GroupStopRequest {
+  explicit GroupStopRequest(const lldb::TargetSP &initiator_sp)
+      : initiator_wp(initiator_sp) {}
+
+  /// The member whose stop started it, named by the peers' TargetSync stops.
+  const lldb::TargetWP initiator_wp;
+};
 
 /// A group of related targets and the roles they play in that relationship.
 ///
@@ -66,6 +78,35 @@ public:
   /// Return targets whose role is \p role.
   std::vector<lldb::TargetSP> GetTargets(Role role) const;
 
+  /// \name Run control
+  ///
+  /// Hooks Process calls on a member's public stops and resumes, only for the
+  /// group Target::GetRunControlGroup returns, which is one whose
+  /// ProvidesRunControl() is true. See TargetGroupCPUAndAccelerators.
+  /// @{
+  virtual bool ProvidesRunControl() const { return false; }
+
+  /// \p member's stop was delivered publicly, after its breakpoint actions
+  /// and stop hooks ran (DoOnRemoval), or by Process::Halt. Records the
+  /// delivery (Process::MarkStopDelivered). Must not block.
+  virtual void DidStopPublicly(Target &member, PublicStopKind kind) {}
+
+  /// Before a public resume of \p member. True if the resume ends the group
+  /// stop; DidResumePublicly then follows the resume.
+  virtual bool WillResumePublicly(Target &member) { return false; }
+
+  /// After the resume WillResumePublicly ended the group stop for. If
+  /// \p resumed, ends the group stop; otherwise it stays.
+  virtual void DidResumePublicly(Target &member, bool resumed) {}
+
+  /// True if no group stop is active or every member has reported its stop.
+  virtual bool AllMembersReportedStop() { return true; }
+
+  /// The live processes of the group's targets: its members for run control.
+  std::vector<lldb::ProcessSP> GetLiveProcesses() const;
+
+  /// @}
+
 protected:
   TargetGroup(TargetGroupList &group_list, llvm::StringRef description);
 
@@ -103,6 +144,31 @@ public:
   /// Return the CPU target, or nullptr if the group has no CPU target.
   lldb::TargetSP GetCPUTarget() const;
 
+  /// \name Run control: group all-stop
+  ///
+  /// A member's public stop starts a group stop: the group asks the others to
+  /// stop, and a member stopped only for it reports eStopReasonTargetSync. A
+  /// member has reported once it is at a delivered stop
+  /// (Process::IsAtDeliveredStop). Resuming a member that has reported ends
+  /// the group stop.
+  ///
+  /// The group decides under m_run_mutex, in the same critical section that
+  /// records a member's delivery. Lock order: m_run_mutex, the TargetGroupList
+  /// membership mutex (GetLiveProcesses), Process::m_group_stop_mutex. Under
+  /// m_run_mutex the group only queues interrupts; it resumes and selects
+  /// members after releasing it.
+  /// @{
+  bool ProvidesRunControl() const override { return m_run_control; }
+  void DidStopPublicly(Target &member, PublicStopKind kind) override;
+  bool WillResumePublicly(Target &member) override;
+  void DidResumePublicly(Target &member, bool resumed) override;
+  bool AllMembersReportedStop() override;
+
+  /// Called before an accelerator's process connects. The first call for a
+  /// CPU process starts a run, which reads target.group-stop-peers once.
+  void WillConnectAccelerator();
+  /// @}
+
 private:
   friend class TargetGroupList;
 
@@ -111,6 +177,18 @@ private:
 
   llvm::Error ValidateTargetAddition(const lldb::TargetSP &target_sp,
                                      Role role) const override;
+
+  /// Start a group stop with \p initiator's stop. Requires m_run_mutex.
+  void StartGroupStopLocked(Target &initiator);
+
+  /// Guards the run-control state below.
+  mutable std::mutex m_run_mutex;
+  /// The unique ID of the current run's CPU process, or 0.
+  uint32_t m_run_cpu_process_id = 0;
+  /// Run control is on for the current run.
+  std::atomic<bool> m_run_control{false};
+  /// The group stop in progress, or null.
+  lldb::GroupStopRequestSP m_request_sp;
 };
 
 } // namespace lldb_private

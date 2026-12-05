@@ -276,6 +276,9 @@ public:
 
   bool GetAutoInstallMainExecutable() const;
 
+  /// Read from the CPU target of a TargetGroupCPUAndAccelerators.
+  bool GetGroupStopPeers() const;
+
   void UpdateLaunchInfoFromProperties();
 
   void SetDebugUtilityExpression(bool debug);
@@ -1725,6 +1728,11 @@ public:
 
   /// Return the target groups this target belongs to.
   std::vector<lldb::TargetGroupSP> GetTargetGroups() const;
+
+  /// Return the first target group whose run control is on, or null. Process
+  /// calls that group's run-control hooks on this target's public stops and
+  /// resumes.
+  lldb::TargetGroupSP GetRunControlGroup() const;
 
   /// Return the first target group that can be cast to GroupT.
   template <typename GroupT>
