@@ -1339,7 +1339,18 @@ Status Process::ResumeWithGroup(llvm::function_ref<Status()> resume) {
   TargetGroupSP group_sp = GetTarget().GetRunControlGroup();
   if (!group_sp || !group_sp->WillResumePublicly(GetTarget()))
     return resume();
+  // This resume ends the group stop, so its request must not interrupt it;
+  // put the request back if the resume fails.
+  GroupStopRequestSP request_sp;
+  {
+    std::lock_guard<std::mutex> guard(m_group_stop_mutex);
+    request_sp = std::move(m_group_stop_request_sp);
+  }
   Status error = resume();
+  if (error.Fail()) {
+    std::lock_guard<std::mutex> guard(m_group_stop_mutex);
+    m_group_stop_request_sp = std::move(request_sp);
+  }
   group_sp->DidResumePublicly(GetTarget(), error.Success());
   return error;
 }
@@ -1518,11 +1529,8 @@ void Process::RequestGroupStop(const GroupStopRequestSP &request_sp) {
   bool interrupt;
   {
     std::lock_guard<std::mutex> guard(m_group_stop_mutex);
-    // A process at a delivered stop has already reported.
-    if (m_stop_phase == StopPhase::Delivered)
-      return;
+    // A broadcast or delivered stop satisfies it without an interrupt.
     m_group_stop_request_sp = request_sp;
-    // A broadcast stop satisfies it without an interrupt.
     interrupt = m_stop_phase == StopPhase::Running;
   }
   if (interrupt)
@@ -1559,20 +1567,32 @@ void Process::ClearGroupStopRequest() {
 void Process::MarkStopDelivered() {
   std::lock_guard<std::mutex> guard(m_group_stop_mutex);
   m_stop_phase = StopPhase::Delivered;
-  m_group_stop_request_sp.reset();
 }
 
-void Process::ReportPublicStop(PublicStopKind kind) {
+bool Process::ReportPublicStop(PublicStopKind kind) {
   if (TargetGroupSP group_sp = GetTarget().GetRunControlGroup())
-    group_sp->DidStopPublicly(GetTarget(), kind);
-  else
-    MarkStopDelivered();
+    return group_sp->DidStopPublicly(GetTarget(), kind);
+  MarkStopDelivered();
+  return true;
 }
 
-void Process::ConvertInterruptStopsToTargetSync(
+void Process::RunAtBroadcastStop(std::function<void()> work) {
+  {
+    std::lock_guard<std::mutex> guard(m_group_stop_mutex);
+    if (m_stop_phase == StopPhase::Running) {
+      m_broadcast_stop_work.push_back(std::move(work));
+      return;
+    }
+  }
+  work();
+}
+
+bool Process::ConvertInterruptStopsToTargetSync(
     const GroupStopRequestSP &request_sp) {
   TargetSP initiator_sp =
       request_sp ? request_sp->initiator_wp.lock() : nullptr;
+  if (initiator_sp.get() == &GetTarget())
+    initiator_sp.reset(); // Interrupted again during its own group stop.
   UnixSignalsSP signals_sp = GetUnixSignals();
   const int32_t sigstop =
       signals_sp ? signals_sp->GetSignalNumberFromName("SIGSTOP") : -1;
@@ -1580,6 +1600,7 @@ void Process::ConvertInterruptStopsToTargetSync(
       signals_sp ? signals_sp->GetSignalNumberFromName("SIGINT") : -1;
 
   std::vector<ThreadSP> interrupted_threads;
+  bool group_only = true;
   for (const ThreadSP &thread_sp : m_thread_list.Threads()) {
     StopInfoSP stop_info_sp = thread_sp->GetPrivateStopInfo();
     if (!stop_info_sp)
@@ -1599,10 +1620,10 @@ void Process::ConvertInterruptStopsToTargetSync(
         (reason == eStopReasonTrace && completed_no_step) ||
         (reason == eStopReasonBreakpoint && !stop_info_sp->ShouldSelect() &&
          completed_no_step);
-    // A thread stopped for a reason of its own: the stop is the process's.
-    if (!is_interrupt)
-      return;
-    interrupted_threads.push_back(thread_sp);
+    if (is_interrupt)
+      interrupted_threads.push_back(thread_sp);
+    else
+      group_only = false;
   }
   for (const ThreadSP &thread_sp : interrupted_threads)
     thread_sp->SetStopInfoToNothing();
@@ -1610,13 +1631,14 @@ void Process::ConvertInterruptStopsToTargetSync(
   ThreadSP thread_sp = interrupted_threads.empty()
                            ? m_thread_list.GetThreadAtIndex(0)
                            : interrupted_threads.front();
-  if (thread_sp) {
+  if (group_only && thread_sp) {
     LLDB_LOG(GetLog(LLDBLog::Process),
              "target group: thread {0:x} reported as target sync",
              thread_sp->GetID());
     thread_sp->SetStopInfo(
         StopInfo::CreateStopReasonTargetSync(*thread_sp, initiator_sp));
   }
+  return group_only;
 }
 
 bool Process::StateChangedIsHijackedForSynchronousResume() {
@@ -4111,9 +4133,39 @@ bool Process::ShouldBroadcastEvent(Event *event_ptr) {
         request_sp = GetActiveGroupStopRequest();
       // Let thread plans record a completed step before classifying the stop.
       m_thread_list.ShouldStop(event_ptr);
-      if (group_interrupt)
-        ConvertInterruptStopsToTargetSync(request_sp);
-      return_value = true;
+      const bool group_only =
+          group_interrupt && ConvertInterruptStopsToTargetSync(request_sp);
+      // Stale: its group stop ended before the interrupt landed.
+      bool restarted_stale_stop = false;
+      if (group_only && !request_sp) {
+        Status error = PrivateResume();
+        restarted_stale_stop = error.Success();
+        if (error.Fail())
+          LLDB_LOG(log,
+                   "Process::ShouldBroadcastEvent failed to restart from a "
+                   "stale target group interrupt, reporting the stop: {0}",
+                   error);
+      }
+      if (restarted_stale_stop) {
+        LLDB_LOGF(log,
+                  "Process::ShouldBroadcastEvent (%p) restarting from a "
+                  "stale target group interrupt",
+                  static_cast<void *>(event_ptr));
+        ProcessEventData::SetRestartedInEvent(event_ptr, true);
+        return_value = false;
+      } else {
+        if (group_only) {
+          ProcessEventData::SetGroupStopKindInEvent(
+              event_ptr, ProcessEventData::GroupStopKind::GroupOnly);
+        } else if (group_interrupt) {
+          // It raced a stop with a reason of its own, such as a breakpoint:
+          // deliver that as a natural stop, so its actions run.
+          ProcessEventData::SetInterruptedInEvent(event_ptr, false);
+          ProcessEventData::SetGroupStopKindInEvent(
+              event_ptr, ProcessEventData::GroupStopKind::None);
+        }
+        return_value = true;
+      }
     } else {
       bool was_restarted = ProcessEventData::GetRestartedFromEvent(event_ptr);
       bool should_resume = false;
@@ -4175,9 +4227,15 @@ bool Process::ShouldBroadcastEvent(Event *event_ptr) {
     m_last_broadcast_state = state;
     if (StateIsStoppedState(state, /*must_exist=*/true) &&
         !ProcessEventData::GetRestartedFromEvent(event_ptr)) {
-      std::lock_guard<std::mutex> guard(m_group_stop_mutex);
-      if (m_stop_phase == StopPhase::Running)
-        m_stop_phase = StopPhase::Broadcast;
+      std::vector<std::function<void()>> work;
+      {
+        std::lock_guard<std::mutex> guard(m_group_stop_mutex);
+        if (m_stop_phase == StopPhase::Running)
+          m_stop_phase = StopPhase::Broadcast;
+        work.swap(m_broadcast_stop_work);
+      }
+      for (const std::function<void()> &item : work)
+        item();
     }
   }
 
@@ -4788,9 +4846,24 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
   // the halt request came through) don't do the StopInfo actions, as they may
   // end up restarting the process.
   if (m_interrupted) {
-    // An interrupted stop is final. Halt reports its own stops.
-    if (!hijacked && m_state == eStateStopped)
+    // An interrupted stop is final: report it, unless it is a group-only stop
+    // whose group stop has ended, which restarts like an auto-continue.
+    if (!hijacked && m_state == eStateStopped &&
+        !process_sp->ReportPublicStop(m_group_stop_kind ==
+                                              GroupStopKind::GroupOnly
+                                          ? PublicStopKind::GroupOnly
+                                          : PublicStopKind::Independent)) {
+      Status error = process_sp->PrivateResume();
+      if (error.Success()) {
+        SetRestarted(true);
+        return;
+      }
+      LLDB_LOG(GetLog(LLDBLog::Process),
+               "target group: failed to restart process {0} from a stale "
+               "group stop, reporting the stop: {1}",
+               process_sp->GetID(), error);
       process_sp->ReportPublicStop(PublicStopKind::Independent);
+    }
     return;
   }
 

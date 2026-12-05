@@ -603,6 +603,7 @@ public:
     enum class GroupStopKind {
       None,
       GroupInterrupt, ///< Only a group interrupt was pending at the stop.
+      GroupOnly,      ///< Only the group's interrupt stopped the process.
       InitialStop,    ///< The first stop after an asynchronous connect.
     };
     static GroupStopKind GetGroupStopKindFromEvent(const Event *event_ptr);
@@ -2612,9 +2613,9 @@ public:
   /// decides with.
   /// @{
 
-  /// Hold this process for the group stop \p request_sp until it delivers a
-  /// public stop or the group releases the request. Interrupts it if running;
-  /// a private restart while held is interrupted again (PrivateResume).
+  /// Hold this process for the group stop \p request_sp until the group
+  /// releases it. Interrupts it if running; a private restart while held, such
+  /// as a plug-in's resume, is interrupted again (PrivateResume).
   void RequestGroupStop(const lldb::GroupStopRequestSP &request_sp);
 
   /// True at a delivered public stop, until a resume other than an
@@ -2625,19 +2626,23 @@ public:
   lldb::GroupStopRequestSP GetActiveGroupStopRequest();
   void ClearGroupStopRequest();
 
-  /// Record a delivered public stop, which satisfies the request. With a
-  /// run-control group, only the group calls this (DidStopPublicly).
+  /// Record a delivered public stop. With a run-control group, only the group
+  /// calls this (DidStopPublicly).
   void MarkStopDelivered();
 
   /// Report a delivered public stop to the run-control group, or record it if
-  /// there is none.
-  void ReportPublicStop(PublicStopKind kind);
+  /// there is none. False if the group found a group-only stop stale.
+  bool ReportPublicStop(PublicStopKind kind);
 
   /// Resume this process and no other: take the public run lock and resume,
   /// without the run-control group's hooks. Resume() calls this inside those
   /// hooks. The group calls it for each other member, and so does a resume
   /// that must not end a group stop.
   Status ResumeThisProcessOnly();
+
+  /// True while the private state thread waits for a peer to move, so the
+  /// wait for peer reports skips this process.
+  virtual bool IsBlockedOnPeer() const { return false; }
 
   /// @}
 
@@ -3227,12 +3232,12 @@ protected:
   ///     An Status object describing the success or failure of the resume.
   Status PrivateResume();
 
-  /// For a stop the group's interrupt caused: if every thread with a reason
-  /// stopped for the interrupt (SIGSTOP or SIGINT, eStopReasonInterrupt, or a
-  /// trace or internal breakpoint stop that completed no plan), one thread
-  /// reports eStopReasonTargetSync naming \p request_sp's initiator, and the
-  /// others report no reason.
-  void
+  /// Clear the interrupt stops (SIGSTOP or SIGINT, eStopReasonInterrupt, or a
+  /// trace or internal breakpoint stop that completed no plan) of a stop the
+  /// group's interrupt caused. If no thread stopped for a reason of its own,
+  /// one thread reports eStopReasonTargetSync naming \p request_sp's
+  /// initiator, and this returns true.
+  bool
   ConvertInterruptStopsToTargetSync(const lldb::GroupStopRequestSP &request_sp);
 
   /// The data of an eBroadcastBitInterrupt event that SendGroupInterrupt sent.
@@ -3259,6 +3264,10 @@ protected:
   /// Run \p resume, calling the group's WillResumePublicly and
   /// DidResumePublicly around it.
   Status ResumeWithGroup(llvm::function_ref<Status()> resume);
+
+  /// Run \p work on the private state thread at the next stop selected for
+  /// broadcast, or now if the process is at one.
+  void RunAtBroadcastStop(std::function<void()> work);
 
   /// ResumeSynchronous's wait with peers: pull every member's events from
   /// \p listener_sp until this process stops, then until every member has
@@ -3594,6 +3603,7 @@ protected:
     Delivered, ///< Delivered publicly; it will not restart.
   };
   StopPhase m_stop_phase = StopPhase::Running;
+  std::vector<std::function<void()>> m_broadcast_stop_work;
   bool m_can_interpret_function_calls; // Some targets, e.g the OSX kernel,
                                        // don't support the ability to modify
                                        // the stack.

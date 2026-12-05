@@ -26,8 +26,7 @@ namespace lldb_private {
 
 class TargetGroupList;
 
-/// One group stop, held by each peer until it delivers a stop or the group
-/// releases the request.
+/// One group stop, held by each member until the group releases it.
 struct GroupStopRequest {
   explicit GroupStopRequest(const lldb::TargetSP &initiator_sp)
       : initiator_wp(initiator_sp) {}
@@ -89,7 +88,13 @@ public:
   /// \p member's stop was delivered publicly, after its breakpoint actions
   /// and stop hooks ran (DoOnRemoval), or by Process::Halt. Records the
   /// delivery (Process::MarkStopDelivered). Must not block.
-  virtual void DidStopPublicly(Target &member, PublicStopKind kind) {}
+  ///
+  /// \return
+  ///     False, without recording it, for a GroupOnly stop whose group stop
+  ///     has ended. The caller restarts it.
+  virtual bool DidStopPublicly(Target &member, PublicStopKind kind) {
+    return true;
+  }
 
   /// Before a public resume of \p member. True if the resume ends the group
   /// stop; DidResumePublicly then follows the resume.
@@ -151,7 +156,9 @@ public:
   /// stop, and a member stopped only for it reports eStopReasonTargetSync. A
   /// member has reported once it is at a delivered stop
   /// (Process::IsAtDeliveredStop). Resuming a member that has reported ends
-  /// the group stop and resumes the others that have.
+  /// the group stop and resumes the others that have. Every member holds the
+  /// request until then, so a private resume of one is interrupted again. A
+  /// group-only stop that no request holds any more is stale and restarts.
   ///
   /// The group decides under m_run_mutex, in the same critical section that
   /// records a member's delivery. Lock order: m_run_mutex, the TargetGroupList
@@ -160,7 +167,7 @@ public:
   /// members after releasing it.
   /// @{
   bool ProvidesRunControl() const override { return m_run_control; }
-  void DidStopPublicly(Target &member, PublicStopKind kind) override;
+  bool DidStopPublicly(Target &member, PublicStopKind kind) override;
   bool WillResumePublicly(Target &member) override;
   void DidResumePublicly(Target &member, bool resumed) override;
   bool AllMembersReportedStop() override;

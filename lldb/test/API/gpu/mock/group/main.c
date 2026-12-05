@@ -39,6 +39,8 @@ static void wait_steps(int steps) {
     usleep(WAIT_STEP_US);
 }
 void host_conditional_breakpoint(void) {}
+// The mock plug-in resumes the GPU here.
+void gpu_resume_and_wait_for_resume(void) {}
 
 int main(void) {
   gpu_initialize();

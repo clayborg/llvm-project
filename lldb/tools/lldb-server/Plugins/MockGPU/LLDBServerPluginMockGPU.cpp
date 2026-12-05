@@ -246,6 +246,7 @@ LLDBServerPluginMockGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
   } else if (bp_identifier == BreakpointIDResumeAndWaitForResume) {
     response.actions.resume_gpu_process = true;
     response.actions.wait_for_gpu_process_to_resume = true;
+    response.actions.stop_id = gpu_process->GetNextStopID();
   } else if (bp_identifier == BreakpointIDWaitForStop) {
     // Update the stop ID to make sure it reflects the fact that we will need
     // to stop at the next stop ID.

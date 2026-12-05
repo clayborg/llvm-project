@@ -404,7 +404,7 @@ TEST_F(TargetGroupTest, FiltersTargetGroups) {
   }
 }
 
-TEST_F(TargetGroupTest, FailedResumeKeepsGroupStop) {
+TEST_F(TargetGroupTest, RequestHeldUntilTheGroupResumes) {
   DebuggerSP debugger_sp = Debugger::CreateInstance();
   ASSERT_TRUE(debugger_sp);
   CommandReturnObject result(false);
@@ -439,23 +439,37 @@ TEST_F(TargetGroupTest, FailedResumeKeepsGroupStop) {
   ASSERT_EQ(TargetGroupSP(group_sp), cpu_target_sp->GetRunControlGroup());
 
   // The GPU's stop starts a group stop, and the CPU reports its stop for it.
-  group_sp->DidStopPublicly(*gpu_target_sp, PublicStopKind::Independent);
-  ASSERT_TRUE(cpu_process_sp->GetActiveGroupStopRequest());
-  group_sp->DidStopPublicly(*cpu_target_sp, PublicStopKind::Independent);
+  // Both hold the request, delivered or not.
+  EXPECT_TRUE(
+      group_sp->DidStopPublicly(*gpu_target_sp, PublicStopKind::Independent));
+  EXPECT_TRUE(
+      group_sp->DidStopPublicly(*cpu_target_sp, PublicStopKind::GroupOnly));
   EXPECT_TRUE(cpu_process_sp->IsAtDeliveredStop());
+  EXPECT_TRUE(gpu_process_sp->GetActiveGroupStopRequest());
+  EXPECT_TRUE(cpu_process_sp->GetActiveGroupStopRequest());
 
-  // Continuing the GPU fails before it runs, so the CPU stays stopped.
+  // Continuing the GPU fails before it runs, so the group stop stays.
   gpu_process_sp->AddPreResumeAction([](void *) { return false; }, nullptr);
   EXPECT_TRUE(gpu_process_sp->Resume().Fail());
   EXPECT_EQ(0, gpu_process_sp->resume_count);
   EXPECT_EQ(0, cpu_process_sp->resume_count);
-  EXPECT_TRUE(gpu_process_sp->IsAtDeliveredStop());
+  EXPECT_TRUE(gpu_process_sp->GetActiveGroupStopRequest());
   EXPECT_TRUE(cpu_process_sp->IsAtDeliveredStop());
 
-  // The group stop stayed, so continuing the GPU again resumes the CPU too.
+  // A private resume, such as a plug-in's, keeps the request, so it is
+  // interrupted again and the CPU has to report again.
+  EXPECT_TRUE(cpu_process_sp->ResumeThisProcessOnly().Success());
+  EXPECT_EQ(1, cpu_process_sp->resume_count);
+  EXPECT_TRUE(cpu_process_sp->GetActiveGroupStopRequest());
+  EXPECT_FALSE(group_sp->AllMembersReportedStop());
+
+  // Continuing the GPU ends the group stop. The CPU has not reported again,
+  // so the group does not resume it a second time.
   EXPECT_TRUE(gpu_process_sp->Resume().Success());
   EXPECT_EQ(1, gpu_process_sp->resume_count);
   EXPECT_EQ(1, cpu_process_sp->resume_count);
+  EXPECT_FALSE(gpu_process_sp->GetActiveGroupStopRequest());
+  EXPECT_FALSE(cpu_process_sp->GetActiveGroupStopRequest());
 
   Debugger::Destroy(debugger_sp);
 }

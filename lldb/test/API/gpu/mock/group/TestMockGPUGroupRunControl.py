@@ -121,7 +121,8 @@ class TestMockGPUGroupRunControl(GpuTestCaseBase):
 
     def test_gpu_stop_stops_the_host(self):
         """The GPU stopping on its own stops the host for eStopReasonTargetSync
-        with the GPU target, and selects the GPU target."""
+        with the GPU target, and selects the GPU target. A plug-in's resume of
+        the GPU during the group stop is interrupted again."""
         target, process, thread, _ = self.run_to_host_breakpoint(MODE_GPU_STOPS)
         gpu_target = self.gpu_target
         gpu_process = self.gpu_process
@@ -134,6 +135,18 @@ class TestMockGPUGroupRunControl(GpuTestCaseBase):
         self.assertStopReason(gpu_thread.GetStopReason(), lldb.eStopReasonException)
         self.assertEqual(gpu_thread.GetStopDescription(256), "mock GPU exception")
         self.assertEqual(self.dbg.GetSelectedTarget(), gpu_target)
+
+        value = target.EvaluateExpression("(int)(gpu_resume_and_wait_for_resume(), 123)")
+        self.assertEqual(value.GetValueAsSigned(), 123)
+        self.pull_events_until(
+            lambda: gpu_process.GetThreadAtIndex(0).GetStopReason()
+            == lldb.eStopReasonTargetSync
+        )
+        self.assertState(process.GetState(), lldb.eStateStopped)
+        self.dbg.SetAsync(True)
+        self.addTearDownHook(lambda: self.dbg.SetAsync(False))
+        self.assertSuccess(process.Continue())
+        self.pull_events_until(lambda: gpu_process.GetState() == lldb.eStateRunning)
 
     def test_asynchronous_connect_stop(self):
         """The GPU's first stop after an asynchronous connect is delivered but
@@ -365,6 +378,41 @@ class TestMockGPUGroupRunControl(GpuTestCaseBase):
             )
             self.assertEqual(line, step_line, "host stops: %s" % descriptions)
 
+    def continue_gpu_before_host_stop_is_delivered(self, delay):
+        """Continue the GPU delay seconds after its stop, without pulling the
+        host's group interrupt stop. That stop alone is restarted: the host's
+        next breakpoint is still reported. The delay aims at an interrupt in
+        flight or a queued stop, but cannot force either."""
+        target, process, thread, bkpt = self.run_to_host_breakpoint(
+            MODE_GPU_STOPS_BRIEFLY
+        )
+        gpu_process = self.gpu_process
+
+        self.continue_async(process, gpu_process)
+        # Pulling the GPU's stop interrupts the host.
+        self.pull_events_until(lambda: gpu_process.GetState() == lldb.eStateStopped)
+        hit_count = bkpt.GetHitCount()
+        time.sleep(delay)
+        self.assertSuccess(gpu_process.Continue())
+
+        self.pull_stops([process])
+        self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonBreakpoint)
+        self.assertEqual(bkpt.GetHitCount(), hit_count + 1)
+        self.assertEqual(
+            thread.GetFrameAtIndex(1).GetLineEntry().GetLine(),
+            line_number("main.c", "// second host breakpoint"),
+        )
+
+    def test_continue_before_group_interrupt_lands(self):
+        """Continue immediately to exercise an in-flight host interrupt.
+        The next reported host stop should be its own breakpoint."""
+        self.continue_gpu_before_host_stop_is_delivered(0)
+
+    def test_continue_before_group_stop_is_delivered(self):
+        """Give the host stop time to reach the queue before continuing.
+        The next reported host stop should be its own breakpoint."""
+        self.continue_gpu_before_host_stop_is_delivered(0.5)
+
     def test_user_halt_during_stale_group_interrupt(self):
         """Interrupting the host right after continuing the GPU, while the
         host's group interrupt for the ended group stop is in flight, stops the
@@ -448,6 +496,20 @@ class TestMockGPUGroupRunControl(GpuTestCaseBase):
         self.assert_target_sync(gpu_process, target)
         # One GPU stop, for the host's second breakpoint only.
         self.assertEqual(gpu_process.GetStopID() - gpu_stop_id, 1)
+
+    def test_gpu_stop_during_false_conditions(self):
+        """A group stop whose interrupt races a host breakpoint still evaluates
+        the breakpoint's condition, which is false, so the host stops for
+        eStopReasonTargetSync."""
+        target, process, thread, _ = self.run_to_host_breakpoint(
+            MODE_GPU_STOPS_DURING_CONDITIONS
+        )
+        bp = target.BreakpointCreateByName("host_conditional_breakpoint")
+        bp.SetCondition("(g_sum = g_sum + 1) == 0")
+        for _ in range(5):
+            process.Continue()
+            self.assert_target_sync(process, self.gpu_target)
+            self.assertEqual(bp.GetHitCount(), 0)
 
     def test_off_by_default(self):
         """Without target.group-stop-peers, resuming the host leaves the GPU

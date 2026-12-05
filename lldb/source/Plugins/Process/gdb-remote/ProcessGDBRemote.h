@@ -41,6 +41,7 @@
 #include "GDBRemoteRegisterContext.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringMap.h"
 
 namespace lldb_private {
@@ -501,6 +502,23 @@ protected:
                                MemoryRegionInfo &region_info) override;
 
   SyncState &GetSyncState() { return m_sync_state; }
+
+  /// True while HandleGPUActions waits in SyncState for the GPU to move.
+  bool IsBlockedOnPeer() const override { return m_blocked_on_peer; }
+
+  /// Mark this process as blocked on a peer until the returned object goes
+  /// out of scope.
+  [[nodiscard]] auto ScopedBlockedOnPeer() {
+    m_blocked_on_peer = true;
+    return llvm::make_scope_exit([this] { m_blocked_on_peer = false; });
+  }
+
+  /// Load this (GPU) process's modules from the CPU's private state thread.
+  /// Between private stops, such as in the middle of a step, the packets could
+  /// resume a stepping thread with a plain continue, so the reload waits for
+  /// the next broadcast stop (RunAtBroadcastStop).
+  llvm::Error LoadModulesNowOrAtNextStop();
+
 private:
   // For ProcessGDBRemote only
   std::string m_partial_profile_data;
@@ -624,7 +642,8 @@ private:
   llvm::StringMap<std::unique_ptr<FieldEnum>> m_registers_enum_types;
 
   SyncState m_sync_state;
-  
+  std::atomic<bool> m_blocked_on_peer{false};
+
   //  Map to track processed GPU actions.
   std::unordered_map<std::string, uint32_t> m_processed_gpu_actions;
 

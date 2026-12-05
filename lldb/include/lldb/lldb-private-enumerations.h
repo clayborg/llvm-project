@@ -283,8 +283,10 @@ inline std::string GetStatDescription(lldb_private::StatisticKind K) {
 /// What a process's delivered public stop is to its run-control group (see
 /// TargetGroup::DidStopPublicly).
 enum class PublicStopKind {
-  /// A stop with a reason of its own, or an interrupt.
+  /// A stop with a reason of its own, or a user's interrupt.
   Independent,
+  /// Only the group's interrupt stopped the member.
+  GroupOnly,
   /// The first stop of a launch or connect: recorded, but it starts no group
   /// stop. An attach's stop is the user's.
   Initial,

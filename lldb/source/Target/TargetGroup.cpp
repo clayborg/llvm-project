@@ -207,28 +207,39 @@ void TargetGroupCPUAndAccelerators::StartGroupStopLocked(Target &initiator) {
   LLDB_LOG(GetLog(LLDBLog::Process), "target group: stop started by target {0}",
            initiator.GetTargetSessionName());
   for (const ProcessSP &process_sp : GetLiveProcesses())
-    if (&process_sp->GetTarget() != &initiator)
-      process_sp->RequestGroupStop(m_request_sp);
+    process_sp->RequestGroupStop(m_request_sp);
 }
 
-void TargetGroupCPUAndAccelerators::DidStopPublicly(Target &member,
+bool TargetGroupCPUAndAccelerators::DidStopPublicly(Target &member,
                                                     PublicStopKind kind) {
   ProcessSP process_sp = member.GetProcessSP();
   if (!process_sp)
-    return;
+    return true;
   {
     std::lock_guard<std::mutex> guard(m_run_mutex);
+    // Stale group-only stop: its group stop ended and no newer one holds the
+    // member. The caller restarts it.
+    if (kind == PublicStopKind::GroupOnly &&
+        !process_sp->GetActiveGroupStopRequest())
+      return false;
     // Recorded under m_run_mutex, so a resume that ends the group stop either
     // includes this member or this stop starts the next group stop.
     process_sp->MarkStopDelivered();
     if (m_pending_resume_wp.lock().get() == &member)
       m_pending_resume_wp.reset(); // Its own resume no longer ends the stop.
-    if (kind == PublicStopKind::Initial || m_request_sp)
-      return;
+    if (m_request_sp) {
+      // Hold a member that connected during the group stop, or whose resume
+      // this stop cancelled, as well.
+      process_sp->RequestGroupStop(m_request_sp);
+      return true;
+    }
+    if (kind == PublicStopKind::Initial)
+      return true;
     StartGroupStopLocked(member);
   }
   member.GetDebugger().GetTargetList().SetSelectedTarget(
       member.shared_from_this());
+  return true;
 }
 
 bool TargetGroupCPUAndAccelerators::WillResumePublicly(Target &member) {
@@ -237,7 +248,7 @@ bool TargetGroupCPUAndAccelerators::WillResumePublicly(Target &member) {
     return false;
   std::lock_guard<std::mutex> guard(m_run_mutex);
   // Only a member that has reported its stop can end the group stop, and only
-  // one resume at a time.
+  // one resume at a time; any other resume keeps its request.
   if (!m_request_sp || !m_pending_resume_wp.expired() ||
       !member_process_sp->IsAtDeliveredStop())
     return false;
@@ -272,6 +283,10 @@ void TargetGroupCPUAndAccelerators::DidResumePublicly(Target &member,
   }
 
   for (const ProcessSP &process_sp : peers) {
+    // A newer group stop holds this peer. If one starts after this check, the
+    // peer's resume interrupts itself.
+    if (process_sp->GetActiveGroupStopRequest())
+      continue;
     Status error = process_sp->ResumeThisProcessOnly();
     if (error.Fail())
       Debugger::ReportWarning(
@@ -287,7 +302,7 @@ bool TargetGroupCPUAndAccelerators::AllMembersReportedStop() {
   if (!m_request_sp)
     return true;
   for (const ProcessSP &process_sp : GetLiveProcesses())
-    if (!process_sp->IsAtDeliveredStop())
+    if (!process_sp->IsBlockedOnPeer() && !process_sp->IsAtDeliveredStop())
       return false;
   return true;
 }
