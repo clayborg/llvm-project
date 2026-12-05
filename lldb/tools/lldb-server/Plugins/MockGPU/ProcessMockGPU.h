@@ -17,6 +17,8 @@
 namespace lldb_private {
 namespace lldb_server {
 
+class ThreadMockGPU;
+
 /// \class ProcessMockGPU
 /// Abstract class that extends \a NativeProcessProtocol for a mock GPU. This
 /// class is used to unit testing the GPU plugins in lldb-server.
@@ -33,6 +35,7 @@ class ProcessMockGPU : public NativeProcessProtocol {
   // Guarded by m_state_mutex.
   std::shared_ptr<ResumeStop> m_pending_resume_stop;
   bool m_detach_failed = false;
+  bool m_resume_failed = false;
 
 public:
 
@@ -122,6 +125,18 @@ class Manager : public NativeProcessProtocol::Manager {
 
   /// Called when the native process exits to set the GPU process exit status
   void HandleNativeProcessExit(const WaitStatus &exit_status);
+
+  /// Stop the running GPU as if its current thread stopped for \p reason.
+  /// The other threads report no reason, as on a real GPU, where one wave
+  /// carries the stop. Does nothing unless the process is running.
+  void StopWith(lldb::StopReason reason, uint32_t signo = 0,
+                llvm::StringRef description = {});
+
+private:
+  /// Make \p thread the current thread and the one that reports \p reason
+  /// at the next stop. The other threads report no reason.
+  void ReportStop(ThreadMockGPU &thread, lldb::StopReason reason,
+                  uint32_t signo = 0, llvm::StringRef description = {});
 };
 
 

@@ -12,6 +12,7 @@
 #include "Plugins/Process/gdb-remote/LLDBServerPlugin.h"
 #include "lldb/Host/MainLoopBase.h"
 #include "lldb/Utility/Status.h"
+#include <functional>
 #include <mutex>
 
 // This is a mock GPU plugin that is used for testing the LLDBServerPlugin. It
@@ -96,9 +97,11 @@ private:
   ProcessMockGPU *GetGPUProcess() const;
   std::optional<GPUPluginConnectionInfo> CreateConnection();
   void CloseFDs();
-  /// Halt the native process with HaltNativeProcessIfNeeded() once it runs,
-  /// checking from the main loop every 100 ms until then.
-  void HaltNativeProcessWhenItRuns();
+  /// Call \p fn once the process \p get_process returns is running, checking
+  /// from the main loop every 100 ms until then, as long as the native
+  /// process lives.
+  void WhenRunning(std::function<NativeProcessProtocol *()> get_process,
+                   std::function<void()> fn);
 
   // Used with a socketpair to get events on the native ptrace event queue.
   int m_fds[2] = {-1, -1};
