@@ -15,6 +15,7 @@
 #include <climits>
 
 #include <chrono>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -604,8 +605,14 @@ public:
     enum class GroupStopKind {
       None,
       /// A group interrupt was pending when the private state thread
-      /// received this stop, and no user interrupt was.
+      /// received this stop, and no user interrupt was. A thread can still
+      /// have an independent stop reason, such as a breakpoint.
+      /// ShouldBroadcastEvent reclassifies it as GroupOnly or None.
       GroupInterrupt,
+      /// Only the group's interrupt stopped the process, for a group stop
+      /// that was active at broadcast. DoOnRemoval restarts the stop if it
+      /// became stale before delivery.
+      GroupOnly,
       /// The first stop after an asynchronous connect. DoOnRemoval reports it
       /// as PublicStopKind::Connect: delivered, but starting no group stop.
       ConnectStop,
@@ -2647,6 +2654,11 @@ public:
   /// end a newer group stop nor resume anyone else.
   Status ResumeForGroup();
 
+  /// True while this process's private state thread is waiting for a peer.
+  /// The final wait for peer reports skips this process because it may need
+  /// the peer to resume before it can report a stop.
+  virtual bool IsBlockedOnPeer() const { return false; }
+
   /// @}
 
   const lldb::ABISP &GetABI();
@@ -3235,13 +3247,16 @@ protected:
   ///     An Status object describing the success or failure of the resume.
   Status PrivateResume();
 
-  /// For a stop the group's interrupt caused: if every thread with a reason
-  /// stopped for the interrupt (SIGSTOP or SIGINT, eStopReasonInterrupt, or a
-  /// trace or internal breakpoint stop that completed no plan), the first of
-  /// them, or the first thread if none carries a reason, reports
-  /// eStopReasonTargetSync naming \p request's initiator instead, and the
-  /// others report no reason.
-  void
+  /// For a stop the group's interrupt caused: treat each thread's interrupt
+  /// stop (SIGSTOP or SIGINT, eStopReasonInterrupt, or a trace or internal
+  /// breakpoint stop that completed no plan) as the group's, and clear them.
+  /// If no thread stopped for a reason of its own, the first of them, or the
+  /// first thread if none carries a reason, reports eStopReasonTargetSync
+  /// naming \p request's initiator instead.
+  ///
+  /// \return
+  ///     True if no thread stopped for a reason of its own.
+  bool
   ConvertInterruptStopsToTargetSync(const lldb::GroupStopRequestSP &request);
 
   /// Interrupt the process for a group stop. Like SendAsyncInterrupt, but the
@@ -3255,8 +3270,15 @@ protected:
   Status ResumeWithGroup(llvm::function_ref<Status()> resume);
 
   /// Report a delivered public stop to the run-control group, or record it if
-  /// there is none (TargetGroup::DidStopPublicly).
-  void ReportPublicStop(PublicStopKind kind);
+  /// there is none. Returns false if the group found a group-only stop stale
+  /// (TargetGroup::DidStopPublicly).
+  bool ReportPublicStop(PublicStopKind kind);
+
+  /// Run \p work at the next stop selected for broadcast, on the private
+  /// state thread before the broadcast, or now if the process is at such a
+  /// stop. The decision and the broadcast share m_group_stop_mutex, so work
+  /// queued while a stop is being selected runs at that stop.
+  void RunAtBroadcastStop(std::function<void()> work);
 
   /// ResumeSynchronous's wait when the process belongs to a run-control
   /// group whose peers' events \p listener_sp also hijacks: pull every
@@ -3601,6 +3623,8 @@ protected:
     Delivered,
   };
   StopPhase m_stop_phase = StopPhase::Running;
+  /// See RunAtBroadcastStop.
+  std::vector<std::function<void()>> m_broadcast_stop_work;
   bool m_can_interpret_function_calls; // Some targets, e.g the OSX kernel,
                                        // don't support the ability to modify
                                        // the stack.

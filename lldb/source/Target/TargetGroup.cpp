@@ -168,9 +168,10 @@ std::vector<TargetSP> TargetGroup::GetTargets(Role role) const {
   return targets;
 }
 
-void TargetGroup::DidStopPublicly(Target &member, PublicStopKind kind) {
+bool TargetGroup::DidStopPublicly(Target &member, PublicStopKind kind) {
   if (ProcessSP process_sp = member.GetProcessSP())
     process_sp->DidDeliverPublicStop();
+  return true;
 }
 
 std::vector<ProcessSP> TargetGroup::GetLiveProcesses() const {
@@ -213,13 +214,18 @@ void TargetGroupCPUAndAccelerators::StartGroupStopLocked(Target &initiator) {
       process_sp->RequestGroupStop(m_request);
 }
 
-void TargetGroupCPUAndAccelerators::DidStopPublicly(Target &member,
+bool TargetGroupCPUAndAccelerators::DidStopPublicly(Target &member,
                                                     PublicStopKind kind) {
   ProcessSP member_process_sp = member.GetProcessSP();
   if (!member_process_sp)
-    return;
+    return true;
   {
     std::lock_guard<std::mutex> guard(m_run_mutex);
+    // The group stop the interrupt was for has ended, and no newer one holds
+    // the member, as ShouldBroadcastEvent defines a stale group-only stop.
+    if (kind == PublicStopKind::GroupOnly &&
+        !member_process_sp->GetActiveGroupStopRequest())
+      return false;
     // Record the delivery under m_run_mutex, so that a resume that ends the
     // group stop either sees it and resumes this member, or does not, and this
     // stop then starts the next group stop.
@@ -233,13 +239,14 @@ void TargetGroupCPUAndAccelerators::DidStopPublicly(Target &member,
     // connecting never interrupts the CPU. With a group stop in progress, it
     // is the member's report for it, as any other stop is.
     if (kind == PublicStopKind::Connect || m_request)
-      return;
+      return true;
     StartGroupStopLocked(member);
   }
   // Select the member whose stop started the group stop, so that its stop is
   // the one printed in full.
   member.GetDebugger().GetTargetList().SetSelectedTarget(
       member.shared_from_this());
+  return true;
 }
 
 bool TargetGroupCPUAndAccelerators::WillResumePublicly(Target &member) {
@@ -249,9 +256,11 @@ bool TargetGroupCPUAndAccelerators::WillResumePublicly(Target &member) {
   std::lock_guard<std::mutex> guard(m_run_mutex);
   // Only resuming a member that has reported its stop ends the group stop.
   // Any other resume, such as one from a breakpoint callback while the
-  // member's stop is being delivered, leaves it in place. While one member's
-  // resume is ending the group stop, another member's resume does not end it
-  // either.
+  // member's stop is being delivered, leaves it in place, and the member is
+  // interrupted again if the group stop is still waiting for it. While one
+  // member's resume is ending the group stop, another member's resume does
+  // not end it either: that member still holds the request, so its resume
+  // interrupts itself.
   if (!m_request || m_pending_resume || !member_process_sp->IsAtDeliveredStop())
     return false;
   m_pending_resume = PendingResume{m_request, member.shared_from_this()};
@@ -288,13 +297,19 @@ void TargetGroupCPUAndAccelerators::DidResumePublicly(Target &member,
     m_request.reset();
   }
 
-  for (const ProcessSP &process_sp : peers)
+  for (const ProcessSP &process_sp : peers) {
+    // The member stopped again and started a newer group stop, which holds
+    // this peer. If that happens after this check, the peer's resume
+    // interrupts itself for it.
+    if (process_sp->GetActiveGroupStopRequest())
+      continue;
     if (Status error = process_sp->ResumeForGroup(); error.Fail())
       Debugger::ReportWarning(
           llvm::formatv("failed to resume target {0} with the group: {1}",
                         process_sp->GetTarget().GetTargetSessionName(), error)
               .str(),
           member.GetDebugger().GetID());
+  }
 }
 
 bool TargetGroupCPUAndAccelerators::AllMembersReportedStop() {
@@ -302,7 +317,7 @@ bool TargetGroupCPUAndAccelerators::AllMembersReportedStop() {
   if (!m_request)
     return true;
   for (const ProcessSP &process_sp : GetLiveProcesses())
-    if (!process_sp->IsAtDeliveredStop())
+    if (!process_sp->IsBlockedOnPeer() && !process_sp->IsAtDeliveredStop())
       return false;
   return true;
 }

@@ -439,9 +439,11 @@ TEST_F(TargetGroupTest, FailedResumeKeepsGroupStop) {
   ASSERT_EQ(TargetGroupSP(group_sp), cpu_target_sp->GetRunControlGroup());
 
   // The GPU's stop starts a group stop, and the CPU reports its stop for it.
-  group_sp->DidStopPublicly(*gpu_target_sp, PublicStopKind::Independent);
+  EXPECT_TRUE(
+      group_sp->DidStopPublicly(*gpu_target_sp, PublicStopKind::Independent));
   ASSERT_TRUE(cpu_process_sp->GetActiveGroupStopRequest());
-  group_sp->DidStopPublicly(*cpu_target_sp, PublicStopKind::Independent);
+  EXPECT_TRUE(
+      group_sp->DidStopPublicly(*cpu_target_sp, PublicStopKind::GroupOnly));
   EXPECT_TRUE(cpu_process_sp->IsAtDeliveredStop());
 
   // Continuing the GPU fails before it runs, so the CPU stays stopped.

@@ -39,8 +39,10 @@ struct GroupStopRequest {
 /// What a member's delivered public stop is to its group
 /// (TargetGroup::DidStopPublicly).
 enum class PublicStopKind {
-  /// A stop with a reason of its own, or an interrupt.
+  /// A stop with a reason of its own, or a user's interrupt.
   Independent,
+  /// Only the group's interrupt stopped the member.
+  GroupOnly,
   /// The first stop after the member's process connected. The group records
   /// it, but it starts no group stop.
   Connect,
@@ -108,9 +110,14 @@ public:
   /// Runs on the thread that pulled the event and must not block.
   ///
   /// \param[in] kind
-  ///     What the stop is to the group: PublicStopKind::Connect for the first
-  ///     stop after \p member's process connected.
-  virtual void DidStopPublicly(Target &member, PublicStopKind kind);
+  ///     What the stop is to the group: PublicStopKind::GroupOnly if only the
+  ///     group's interrupt stopped \p member, PublicStopKind::Connect for the
+  ///     first stop after \p member's process connected.
+  ///
+  /// \return
+  ///     False, without recording the delivery, if \p kind is GroupOnly and
+  ///     the group stop it was for has ended. The caller restarts the stop.
+  virtual bool DidStopPublicly(Target &member, PublicStopKind kind);
 
   /// Called from Process::Resume and Process::ResumeSynchronous before
   /// \p member resumes. Decides whether this resume ends the current group
@@ -130,7 +137,7 @@ public:
   virtual void DidResumePublicly(Target &member, bool resumed) {}
 
   /// True if there is no active request or every member has reported its
-  /// stop.
+  /// stop. A member blocked on a peer is excluded from this wait.
   virtual bool AllMembersReportedStop() { return true; }
 
   /// The live processes of the group's targets: its members for run control.
@@ -178,10 +185,12 @@ public:
   /// \name Run control: group all-stop
   ///
   /// The first public stop asks the other members to stop. A peer stopped
-  /// solely by the group reports eStopReasonTargetSync. A member has reported
-  /// its stop when it is at a delivered stop (Process::IsAtDeliveredStop).
-  /// Continuing a member that has reported releases the request and resumes
-  /// the peers that have reported.
+  /// solely by the group reports eStopReasonTargetSync. If the group interrupt
+  /// races a user breakpoint, its normal breakpoint actions run.
+  /// A member has reported its stop when it is at a delivered stop
+  /// (Process::IsAtDeliveredStop). Continuing a member that has reported
+  /// releases the request and resumes the peers that have reported. A queued
+  /// group-only stop restarts on delivery if no request holds that process.
   ///
   /// The group decides under m_run_mutex. A decision that reads a process's
   /// state (Process::IsAtDeliveredStop, GetActiveGroupStopRequest) is made in
@@ -195,7 +204,7 @@ public:
   /// @{
   /// True if run control is on for the current run (WillConnectAccelerator).
   bool ProvidesRunControl() const override { return m_run_control; }
-  void DidStopPublicly(Target &member, PublicStopKind kind) override;
+  bool DidStopPublicly(Target &member, PublicStopKind kind) override;
   bool WillResumePublicly(Target &member) override;
   void DidResumePublicly(Target &member, bool resumed) override;
   bool AllMembersReportedStop() override;
