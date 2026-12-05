@@ -10,6 +10,7 @@ lldb_add_cuda_include_dirs(NVGPUDebuggerAPITest PRIVATE)
 add_lldb_unittest(LLDBServerNVGPUPluginTests
   PARTIAL_SOURCES_INTENDED
   EventDrainTests.cpp
+  ProcessNVGPUTest.cpp
 
   LINK_COMPONENTS
     Support

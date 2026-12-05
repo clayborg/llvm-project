@@ -185,7 +185,8 @@ private:
   /// Drain the event queue while the GPU is running. One notification can
   /// cover several events. Acknowledge the events before publishing a
   /// suspension stop. A module-load stop is acknowledged on resume, as
-  /// described in the ProcessNVGPU class comment.
+  /// described in the ProcessNVGPU class comment. If a resume or interrupt
+  /// deferred a stop, report that stop before draining any events.
   ///
   /// \return
   ///     A failure for the caller to report as a debugger API fault, or

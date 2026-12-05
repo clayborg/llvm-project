@@ -34,12 +34,10 @@ using namespace lldb_private;
 using namespace lldb_private::lldb_server;
 using namespace lldb_private::process_gdb_remote;
 
-ProcessNVGPU::ProcessNVGPU(lldb::pid_t pid, NativeDelegate &delegate,
-                           MainLoop &main_loop)
+ProcessNVGPU::ProcessNVGPU(lldb::pid_t pid, NativeDelegate &delegate)
     : NativeProcessProtocol(pid, -1, delegate), m_arch(GetNVPTXArchitecture()),
-      m_api(nullptr), m_main_loop(main_loop),
-      m_fallback_thread(*this,
-                        /*thread_state=*/nullptr, /*tid=*/1) {
+      m_api(nullptr), m_fallback_thread(*this,
+                                        /*thread_state=*/nullptr, /*tid=*/1) {
   // A tid like -1 would be better, but that would make the first real thread to
   // have a thread id of #2 in the client because the fallback thread would have
   // a different internal id. Therefore, we keep tid=1 for the first HW thread
@@ -77,8 +75,7 @@ Status ProcessNVGPU::Resume(const ResumeActionList &resume_actions) {
     // finished handling the resume request.
     std::string reason = llvm::toString(api.takeError());
     LLDB_LOG(log, "NVGPU::Resume(). Stopping again: {0}", reason);
-    m_main_loop.AddPendingCallback(
-        [this, reason](MainLoopBase &) { ReportFallbackStop(reason); });
+    QueueDeferredStop({DeferredStop::Reason::Fallback, std::move(reason)});
     return Status();
   }
 
@@ -130,15 +127,41 @@ llvm::Error ProcessNVGPU::ResumeDevices(const CUDBGAPI_st &api) {
 void ProcessNVGPU::QueueDebuggerAPIFault(std::string description) {
   LLDB_LOG(GetLog(GDBRLog::Plugin), "NVGPU::QueueDebuggerAPIFault(). {0}",
            description);
-  // The event drain can run before the callback, so stop using the API now.
-  m_api = nullptr;
+  // The event drain can run before the stop is reported, so stop using the API
+  // now.
+  ClearDebuggerAPI();
   m_api_fault = description;
-  m_main_loop.AddPendingCallback([this, description](MainLoopBase &) {
-    if (m_api_fault_handler)
-      m_api_fault_handler(description);
-    else
-      ReportFallbackStop(description);
-  });
+  QueueDeferredStop({DeferredStop::Reason::APIFault, std::move(description)});
+}
+
+void ProcessNVGPU::ClearDebuggerAPI() {
+  m_deferred_stop.reset();
+  m_api = nullptr;
+}
+
+void ProcessNVGPU::QueueDeferredStop(DeferredStop stop) {
+  m_deferred_stop = std::move(stop);
+  if (m_deferred_stop_notifier)
+    m_deferred_stop_notifier();
+}
+
+bool ProcessNVGPU::HandleDeferredStop() {
+  if (!m_deferred_stop || !StateIsRunningState(GetState()))
+    return false;
+  DeferredStop stop = std::move(*m_deferred_stop);
+  m_deferred_stop.reset();
+  switch (stop.reason) {
+  case DeferredStop::Reason::APIFault:
+    if (m_api_fault_handler) {
+      m_api_fault_handler(std::move(stop.description));
+      break;
+    }
+    [[fallthrough]];
+  case DeferredStop::Reason::Fallback:
+    ReportFallbackStop(stop.description);
+    break;
+  }
+  return true;
 }
 
 llvm::Error ProcessNVGPU::SetDebuggerAPI(CUDADebuggerAPI &api) {
@@ -179,6 +202,7 @@ bool ProcessNVGPU::IsDeviceStateCurrent() const {
 }
 
 Status ProcessNVGPU::Detach() {
+  ClearDebuggerAPI();
   SetState(StateType::eStateDetached, true);
   return Status();
 }
@@ -350,8 +374,8 @@ ProcessNVGPU::Manager::Launch(
     ProcessLaunchInfo &launch_info,
     NativeProcessProtocol::NativeDelegate &native_delegate) {
   lldb::pid_t pid = 1;
-  auto gpu_up =
-      std::make_unique<ProcessNVGPU>(pid, native_delegate, m_mainloop);
+  auto gpu_up = std::make_unique<ProcessNVGPU>(pid, native_delegate);
+  gpu_up->SetDeferredStopNotifier(m_deferred_stop_notifier);
   gpu_up->SetLaunchInfo(launch_info);
   return gpu_up;
 }
@@ -631,7 +655,7 @@ void ProcessNVGPU::ReportFallbackStop(llvm::StringRef description) {
 }
 
 void ProcessNVGPU::OnDebuggerAPIFault(std::string description) {
-  m_api = nullptr;
+  ClearDebuggerAPI();
   m_api_fault = std::move(description);
   ReportFallbackStop(*m_api_fault);
 }

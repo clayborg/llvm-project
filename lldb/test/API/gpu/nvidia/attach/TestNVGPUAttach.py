@@ -293,12 +293,19 @@ class TestNVGPUAttach(NVGPUTestCaseBase):
     def test_attach_to_a_program_that_loads_lazily(self):
         """CUDA programs load their modules lazily by default. The driver then
         attaches without reporting the program's contexts and modules, so the
-        GPU stops with an error that says how to start the program instead."""
+        GPU stops with an error that says how to start the program instead.
+        Without the debugger API, a resume cannot go ahead, and the GPU stops
+        again with the same error once lldb-server has answered the resume."""
         self.attach(self.start_program("kernel", lazy_loading=True))
         self.continue_and_wait_for_gpu_target()
         self.wait_for_gpu_to_stop()
         thread = self.gpu_process.GetSelectedThread()
         self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonException)
+        self.assertIn("CUDA_MODULE_LOADING=EAGER", thread.GetStopDescription(512))
+
+        self.assertSuccess(self.gpu_process.Continue(), "continue GPU process")
+        self.wait_for_gpu_to_stop()
+        thread = self.assert_gpu_stop_reason(lldb.eStopReasonException)
         self.assertIn("CUDA_MODULE_LOADING=EAGER", thread.GetStopDescription(512))
 
     def test_attach_before_the_driver_is_initialized(self):

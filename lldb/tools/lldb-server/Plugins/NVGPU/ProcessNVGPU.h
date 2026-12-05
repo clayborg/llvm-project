@@ -81,7 +81,12 @@ public:
   /// Class that manages the creation of NVGPU objects.
   class Manager : public NativeProcessProtocol::Manager {
   public:
-    Manager(MainLoop &mainloop) : NativeProcessProtocol::Manager(mainloop) {}
+    /// \param[in] deferred_stop_notifier
+    ///     The notifier that every GPU process this manager creates gets with
+    ///     SetDeferredStopNotifier.
+    Manager(MainLoop &mainloop, std::function<void()> deferred_stop_notifier)
+        : NativeProcessProtocol::Manager(mainloop),
+          m_deferred_stop_notifier(std::move(deferred_stop_notifier)) {}
 
     llvm::Expected<std::unique_ptr<NativeProcessProtocol>>
     Launch(ProcessLaunchInfo &launch_info,
@@ -92,6 +97,9 @@ public:
            NativeProcessProtocol::NativeDelegate &native_delegate) override;
 
     Extension GetSupportedExtensions() const override;
+
+  private:
+    std::function<void()> m_deferred_stop_notifier;
   };
 
   /// Constructor for the NVIDIA GPU process.
@@ -105,11 +113,7 @@ public:
   ///
   /// \param[in] delegate
   ///     Delegate for handling process events and notifications.
-  ///
-  /// \param[in] main_loop
-  ///     The main loop of the GPU's gdb-remote server, for work that has to
-  ///     wait until the request being handled is answered.
-  ProcessNVGPU(lldb::pid_t pid, NativeDelegate &delegate, MainLoop &main_loop);
+  ProcessNVGPU(lldb::pid_t pid, NativeDelegate &delegate);
 
   ~ProcessNVGPU() override;
 
@@ -127,7 +131,8 @@ public:
 
   /// Drop the debugger API pointer just before the plugin finalizes and
   /// destroys it, so this process cannot be left holding a dangling table.
-  void ClearDebuggerAPI() { m_api = nullptr; }
+  /// The stop that waits for HandleDeferredStop, if any, is dropped too.
+  void ClearDebuggerAPI();
 
   /// Register a notifier that Resume calls to drain the sync events that
   /// waited while the GPU process was stopped. The driver notifies only for
@@ -143,6 +148,22 @@ public:
       std::function<void(std::string description)> handler) {
     m_api_fault_handler = std::move(handler);
   }
+
+  /// Register a notifier that is called when a resume or interrupt request
+  /// queues a stop, to have HandleDeferredStop called once the server has
+  /// answered the request. The server can drop this process before then, so
+  /// the notifier must look the GPU process up again instead of holding this
+  /// one.
+  void SetDeferredStopNotifier(std::function<void()> notifier) {
+    m_deferred_stop_notifier = std::move(notifier);
+  }
+
+  /// Report the stop that a resume or interrupt request queued, if the
+  /// process still runs.
+  ///
+  /// \return
+  ///     True if a stop was reported.
+  bool HandleDeferredStop();
 
   /// The API version this session runs at: the lesser of the compiled and the
   /// live driver's versions. Gate calls to entry points newer than the
@@ -488,6 +509,26 @@ private:
   /// request: the client takes a failed request for a lost connection.
   void QueueDebuggerAPIFault(std::string description);
 
+  /// A stop that a resume or interrupt request has to report after the server
+  /// answers the request, since the client takes a failed request for a lost
+  /// connection. The process keeps it until HandleDeferredStop, so no callback
+  /// borrows the process.
+  struct DeferredStop {
+    enum class Reason {
+      /// Report the description with ReportFallbackStop.
+      Fallback,
+      /// Report the description through the handler from
+      /// SetDebuggerAPIFaultHandler, or else as a fallback stop.
+      APIFault,
+    };
+    Reason reason;
+    std::string description;
+  };
+
+  /// Keep \a stop for HandleDeferredStop and call the notifier from
+  /// SetDeferredStopNotifier.
+  void QueueDeferredStop(DeferredStop stop);
+
   /// Resume every device, with a single call on drivers that have one, CUDA
   /// 13.2 and newer. A device that is already running is not an error.
   ///
@@ -561,7 +602,11 @@ private:
   /// See SetDebuggerAPIFaultHandler.
   std::function<void(std::string description)> m_api_fault_handler;
 
-  MainLoop &m_main_loop;
+  /// See SetDeferredStopNotifier.
+  std::function<void()> m_deferred_stop_notifier;
+
+  /// The stop that waits for HandleDeferredStop, if any.
+  std::optional<DeferredStop> m_deferred_stop;
 
   /// Cached device information, updated at every real GPU stop.
   DeviceStateRegistry m_devices;

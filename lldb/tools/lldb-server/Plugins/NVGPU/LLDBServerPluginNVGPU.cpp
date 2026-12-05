@@ -180,7 +180,17 @@ LLDBServerPluginNVGPU::LLDBServerPluginNVGPU(
   SetEnvVar("CUDA_LAUNCH_BLOCKING", CMAKE_NVGPU_CUDA_LAUNCH_BLOCKING, log);
 #endif
 
-  m_process_manager_up.reset(new ProcessNVGPU::Manager(main_loop));
+  // A stop that a resume or interrupt request defers needs no debugger API, so
+  // the wakeup cannot go through the API's event notifier. The server can
+  // forget the GPU process that deferred the stop before the loop runs this,
+  // so look the process up again. As in NativeProcessDidExit, the loop runs
+  // everything queued before it stops.
+  m_process_manager_up.reset(new ProcessNVGPU::Manager(main_loop, [this] {
+    m_main_loop.AddPendingCallback([this](MainLoopBase &) {
+      if (ProcessNVGPU *gpu = GetGPUProcess())
+        gpu->HandleDeferredStop();
+    });
+  }));
   m_gdb_server.reset(new GDBRemoteCommunicationServerLLGS(
       main_loop, *m_process_manager_up, "nvgpu.server"));
 
@@ -820,7 +830,7 @@ Error LLDBServerPluginNVGPU::DrainSyncEvents() {
   // from it, nothing can handle the events. A poisoned API must not be touched
   // again.
   ProcessNVGPU *gpu = GetGPUProcess();
-  if (!gpu || gpu->HasDebuggerAPIFaulted())
+  if (!gpu || gpu->HandleDeferredStop() || gpu->HasDebuggerAPIFaulted())
     return Error::success();
 
   Log *log = GetLog(GDBRLog::Plugin);
