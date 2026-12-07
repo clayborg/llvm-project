@@ -19,22 +19,65 @@
 #include "lldb/Utility/DataExtractor.h"
 #include "lldb/Utility/Endian.h"
 
+#include <initializer_list>
+#include <type_traits>
+
 using namespace lldb_private;
 using namespace lldb_private::lldb_server;
 using namespace lldb_private::process_gdb_remote;
 
 /// Calculate a linearized thread index for a thread given its thread index
 /// and the block dimension.
-static uint64_t CalculateFlatThreadIdx(const CuDim3 &base_thread_idx,
-                                       const CuDim3 &block_dim) {
+static uint64_t CalculateFlatThreadIdx(const nvgpu::Dim3u &base_thread_idx,
+                                       const nvgpu::Dim3u &block_dim) {
   return base_thread_idx.x + base_thread_idx.y * block_dim.x +
          base_thread_idx.z * block_dim.x * block_dim.y;
+}
+
+namespace {
+/// One field of a record in the device information buffer.
+struct RecordField {
+  /// Where the header puts the field in its record.
+  size_t offset;
+  /// The size of the type the decoder reads for the field.
+  size_t size;
+  /// Whether the header declares the field with that type.
+  bool type_matches;
+};
+} // namespace
+
+/// Describe \a field of \a Record, which the decoder reads as a \a Type.
+#define RECORD_FIELD(Record, field, Type)                                      \
+  (RecordField{offsetof(Record, field), sizeof(Type),                          \
+               std::is_same_v<decltype(Record::field), Type>})
+
+/// Return true if a record of \a record_size bytes consists of \a fields, in
+/// that order, with nothing between them or after them.
+static constexpr bool
+RecordHasFields(size_t record_size, std::initializer_list<RecordField> fields) {
+  size_t end = 0;
+  for (const RecordField &field : fields) {
+    if (!field.type_matches || field.offset != end)
+      return false;
+    end += field.size;
+  }
+  return end == record_size;
+}
+
+/// Read a CuDim3 from the device information buffer as a Dim3u.
+static nvgpu::Dim3u GetDim3(const DataExtractor &data,
+                            lldb::offset_t *offset_ptr) {
+  nvgpu::Dim3u dim;
+  dim.x = data.GetU32(offset_ptr);
+  dim.y = data.GetU32(offset_ptr);
+  dim.z = data.GetU32(offset_ptr);
+  return dim;
 }
 
 /// Calculate the thread index for a thread given its linearized thread index
 /// and the block dimension.
 static ThreadIdx CalculateThreadIdx(uint64_t flat_thread_idx,
-                                    const CuDim3 &block_dim) {
+                                    const nvgpu::Dim3u &block_dim) {
   ThreadIdx thread_idx{};
   if (block_dim.x == 0 || block_dim.y == 0 || block_dim.z == 0)
     return thread_idx;
@@ -52,20 +95,29 @@ static ThreadIdx CalculateThreadIdx(uint64_t flat_thread_idx,
 }
 
 size_t ThreadState::DecodeThreadInfoBuffer(
-    uint8_t *buffer, const CUDBGDeviceInfo &device_info,
+    const DataExtractor &data, lldb::offset_t offset,
     const CUDBGDeviceInfoSizes &device_info_sizes,
     bool thread_attributes_present, const ExceptionInfo *warp_exception,
     const ThreadIdx &thread_idx, bool at_breakpoint, bool is_active) {
   Log *log = GetLog(GDBRLog::Plugin);
 
-  size_t buffer_offset = 0;
-  const CUDBGLaneInfo &thread_info =
-      *reinterpret_cast<const CUDBGLaneInfo *>(buffer);
-  buffer_offset += device_info_sizes.laneInfoSize;
+  const lldb::offset_t start = offset;
+  // CUDBGLaneInfo's only field. A header sync that changes the record's
+  // layout fails this assert rather than misdecoding the buffer.
+  static_assert(
+      RecordHasFields(sizeof(CUDBGLaneInfo),
+                      {RECORD_FIELD(CUDBGLaneInfo, virtualPC, uint64_t)}),
+      "the read below follows CUDBGLaneInfo's layout");
+  lldb::offset_t field_offset = offset;
+  uint64_t virtual_pc = data.GetU64(&field_offset);
+  offset += device_info_sizes.laneInfoSize;
 
   if (thread_attributes_present) {
-    uint32_t thread_attribute_flags = *(uint32_t *)(buffer + buffer_offset);
-    buffer_offset += sizeof(uint32_t);
+    // Move past the flags word even when the buffer ends before it, so that
+    // DecodeDeviceInfoBuffer's size check rejects such a response.
+    lldb::offset_t flags_offset = offset;
+    uint32_t thread_attribute_flags = data.GetU32(&flags_offset);
+    offset += sizeof(uint32_t);
 
     for (uint32_t flags = thread_attribute_flags; flags;
          flags = flags & (flags - 1)) {
@@ -74,11 +126,11 @@ size_t ThreadState::DecodeThreadInfoBuffer(
       default:
         LLDB_LOGV(log, "Unknown thread/lane attribute flag: {}", flag);
       }
-      buffer_offset += device_info_sizes.laneInfoAttributeSizes[flag];
+      offset += device_info_sizes.laneInfoAttributeSizes[flag];
     }
   }
 
-  m_pc = thread_info.virtualPC;
+  m_pc = virtual_pc;
   m_thread_idx = thread_idx;
   m_thread_nvgpu.GetRegisterContext().InvalidateAllRegisters();
   SetIsActive(is_active);
@@ -98,11 +150,11 @@ size_t ThreadState::DecodeThreadInfoBuffer(
     m_thread_nvgpu.SetStopped();
   }
 
-  return buffer_offset;
+  return offset - start;
 }
 
 llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
-    uint8_t *buffer, const CUDBGDeviceInfo &device_info,
+    const DataExtractor &data, lldb::offset_t offset,
     const CUDBGDeviceInfoSizes &device_info_sizes,
     std::function<llvm::Expected<const CUDBGGridInfo &>(uint64_t)>
         get_grid_info,
@@ -110,10 +162,27 @@ llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
   Log *log = GetLog(GDBRLog::Plugin);
   llvm::StringRef log_indent = "    ";
 
-  size_t buffer_offset = 0;
-  const CUDBGWarpInfo &warp_info =
-      *reinterpret_cast<const CUDBGWarpInfo *>(buffer);
-  buffer_offset += device_info_sizes.warpInfoSize;
+  const lldb::offset_t start = offset;
+  // CUDBGWarpInfo's fields, in order. A header sync that changes the
+  // record's layout fails this assert rather than misdecoding the buffer.
+  static_assert(
+      RecordHasFields(
+          sizeof(CUDBGWarpInfo),
+          {RECORD_FIELD(CUDBGWarpInfo, gridId, uint64_t),
+           RECORD_FIELD(CUDBGWarpInfo, blockIdx, CuDim3),
+           RECORD_FIELD(CUDBGWarpInfo, baseThreadIdx, CuDim3),
+           RECORD_FIELD(CUDBGWarpInfo, validLanes, uint32_t),
+           RECORD_FIELD(CUDBGWarpInfo, activeLanes, uint32_t),
+           RECORD_FIELD(CUDBGWarpInfo, warpAttributeFlags, uint32_t)}),
+      "the reads below follow CUDBGWarpInfo's layout");
+  lldb::offset_t field_offset = offset;
+  uint64_t grid_id = data.GetU64(&field_offset);
+  nvgpu::Dim3u block_idx = GetDim3(data, &field_offset);
+  nvgpu::Dim3u base_thread_idx = GetDim3(data, &field_offset);
+  uint32_t valid_lanes = data.GetU32(&field_offset);
+  uint32_t active_lanes = data.GetU32(&field_offset);
+  uint32_t warp_attribute_flags = data.GetU32(&field_offset);
+  offset += device_info_sizes.warpInfoSize;
 
   StaticBitset<uint32_t> thread_update_mask(
       std::numeric_limits<uint32_t>::max());
@@ -130,46 +199,42 @@ llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
 
   CUDBGException_t exception = CUDBG_EXCEPTION_NONE;
 
-  for (uint32_t flags = warp_info.warpAttributeFlags; flags;
+  for (uint32_t flags = warp_attribute_flags; flags;
        flags = flags & (flags - 1)) {
     int flag = __builtin_ctz(flags);
+    // Reading an attribute's value moves only this copy of the offset. The
+    // attribute's size from the API moves the offset itself.
+    lldb::offset_t attribute_offset = offset;
     switch (flag) {
     case CUDBG_WARP_ATTRIBUTE_LANE_ATTRIBUTES: {
       thread_attributes_present = true;
       break;
     }
     case CUDBG_WARP_ATTRIBUTE_EXCEPTION: {
-      exception = static_cast<CUDBGException_t>(
-          *reinterpret_cast<const uint32_t *>(buffer + buffer_offset));
+      exception = static_cast<CUDBGException_t>(data.GetU32(&attribute_offset));
       break;
     }
     case CUDBG_WARP_ATTRIBUTE_HIT_BREAKPOINT_HANDLE: {
       uint32_t size = device_info_sizes.warpInfoAttributeSizes[flag];
       if (size < sizeof(CUDBGBreakpointHandle))
         return createStringErrorFmt("Invalid breakpoint handle size {0}", size);
-      DataExtractor data(buffer + buffer_offset, size,
-                         endian::InlHostByteOrder(), sizeof(uint64_t));
-      lldb::offset_t offset = 0;
-      m_hit_breakpoint_handle = data.GetU64(&offset);
+      m_hit_breakpoint_handle = data.GetU64(&attribute_offset);
       break;
     }
     case CUDBG_WARP_ATTRIBUTE_ERRORPC: {
-      errorPC = *reinterpret_cast<const uint64_t *>(buffer + buffer_offset);
+      errorPC = data.GetU64(&attribute_offset);
       break;
     }
     case CUDBG_WARP_ATTRIBUTE_CLUSTERIDX: {
-      cluster_idx = nvgpu::ToDim3u(
-          *reinterpret_cast<const CuDim3 *>(buffer + buffer_offset));
+      cluster_idx = GetDim3(data, &attribute_offset);
       break;
     }
     case CUDBG_WARP_ATTRIBUTE_CLUSTERDIM: {
-      cluster_dim = nvgpu::ToDim3u(
-          *reinterpret_cast<const CuDim3 *>(buffer + buffer_offset));
+      cluster_dim = GetDim3(data, &attribute_offset);
       break;
     }
     case CUDBG_WARP_ATTRIBUTE_LANE_UPDATE_MASK: {
-      thread_update_mask.Update(
-          *reinterpret_cast<const uint32_t *>(buffer + buffer_offset));
+      thread_update_mask.Update(data.GetU32(&attribute_offset));
       break;
     }
     case CUDBG_WARP_ATTRIBUTE_CLUSTER_EXCEPTION_TARGET_BLOCK_IDX: {
@@ -181,7 +246,7 @@ llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
     }
     }
 
-    buffer_offset += device_info_sizes.warpInfoAttributeSizes[flag];
+    offset += device_info_sizes.warpInfoAttributeSizes[flag];
   }
 
   if (errorPC.has_value() && exception == CUDBG_EXCEPTION_NONE)
@@ -192,30 +257,29 @@ llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
   if (exception != CUDBG_EXCEPTION_NONE)
     m_exception = ExceptionInfo(exception, errorPC);
 
-  llvm::Expected<const CUDBGGridInfo &> grid_info =
-      get_grid_info(warp_info.gridId);
+  llvm::Expected<const CUDBGGridInfo &> grid_info = get_grid_info(grid_id);
   if (!grid_info)
     return grid_info.takeError();
   m_logical_coords.context_id = grid_info->context;
-  m_logical_coords.grid_id = warp_info.gridId;
+  m_logical_coords.grid_id = grid_id;
   // The driver omits both cluster attributes for a warp outside a cluster,
   // whose grid has zero cluster dimensions.
   m_logical_coords.cluster = nvgpu::ClusterInfo{
       cluster_idx.value_or(nvgpu::Dim3u{0, 0, 0}),
       cluster_dim.value_or(nvgpu::ToDim3u(grid_info->clusterDim))};
-  m_logical_coords.block_idx = nvgpu::ToDim3u(warp_info.blockIdx);
+  m_logical_coords.block_idx = block_idx;
   m_logical_coords.thread_idx.reset();
 
-  uint64_t flat_thread_idx =
-      CalculateFlatThreadIdx(warp_info.baseThreadIdx, grid_info->blockDim);
+  nvgpu::Dim3u block_dim = nvgpu::ToDim3u(grid_info->blockDim);
+  uint64_t flat_thread_idx = CalculateFlatThreadIdx(base_thread_idx, block_dim);
 
   LLDB_LOGV(log, "{}Updated threads mask: {:x}", log_indent,
             thread_update_mask.GetStorage());
   if (thread_update_mask.AreAllBitsSet())
     LLDB_LOGV(log, "{}All threads will be updated", log_indent);
 
-  StaticBitset<uint32_t> valid_threads(warp_info.validLanes);
-  StaticBitset<uint32_t> active_threads(warp_info.activeLanes);
+  StaticBitset<uint32_t> valid_threads(valid_lanes);
+  StaticBitset<uint32_t> active_threads(active_lanes);
 
   for (uint32_t thread_id = 0; thread_id < m_threads.size(); ++thread_id) {
     bool is_valid = valid_threads[thread_id];
@@ -228,12 +292,10 @@ llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
     if (is_updated) {
       // This is fully valid thread with up-to-date information.
       if (is_valid) {
-        buffer_offset += m_threads[thread_id].DecodeThreadInfoBuffer(
-            buffer + buffer_offset, device_info, device_info_sizes,
-            thread_attributes_present,
+        offset += m_threads[thread_id].DecodeThreadInfoBuffer(
+            data, offset, device_info_sizes, thread_attributes_present,
             m_exception ? &m_exception.value() : nullptr,
-            CalculateThreadIdx(flat_thread_idx + thread_id,
-                               grid_info->blockDim),
+            CalculateThreadIdx(flat_thread_idx + thread_id, block_dim),
             at_breakpoint, is_active);
       }
       // An invalid thread in this case means that the thread has exited.
@@ -241,45 +303,56 @@ llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
     }
   }
 
-  return buffer_offset;
+  return offset - start;
 }
 
 llvm::Expected<size_t> SMState::DecodeSMInfoBuffer(
-    uint8_t *buffer, const CUDBGDeviceInfo &device_info,
+    const DataExtractor &data, lldb::offset_t offset,
     const CUDBGDeviceInfoSizes &device_info_sizes,
     std::function<llvm::Expected<const CUDBGGridInfo &>(uint64_t)>
         get_grid_info) {
   Log *log = GetLog(GDBRLog::Plugin);
   llvm::StringRef log_indent = "  ";
 
-  size_t buffer_offset = 0;
-  const CUDBGSMInfo &sm_info = *reinterpret_cast<const CUDBGSMInfo *>(buffer);
-  buffer_offset += device_info_sizes.smInfoSize;
+  const lldb::offset_t start = offset;
+  // CUDBGSMInfo's fields, in order. A header sync that changes the record's
+  // layout fails this assert rather than misdecoding the buffer.
+  static_assert(
+      RecordHasFields(sizeof(CUDBGSMInfo),
+                      {RECORD_FIELD(CUDBGSMInfo, warpValidMask, uint64_t),
+                       RECORD_FIELD(CUDBGSMInfo, warpBrokenMask, uint64_t),
+                       RECORD_FIELD(CUDBGSMInfo, smAttributeFlags, uint32_t)}),
+      "the reads below follow CUDBGSMInfo's layout");
+  lldb::offset_t field_offset = offset;
+  uint64_t warp_valid_mask = data.GetU64(&field_offset);
+  uint64_t warp_broken_mask = data.GetU64(&field_offset);
+  uint32_t sm_attribute_flags = data.GetU32(&field_offset);
+  offset += device_info_sizes.smInfoSize;
 
   StaticBitset<uint64_t> updated_warps_mask(
       std::numeric_limits<uint64_t>::max());
 
-  for (uint32_t flags = sm_info.smAttributeFlags; flags;
+  for (uint32_t flags = sm_attribute_flags; flags;
        flags = flags & (flags - 1)) {
     int flag = __builtin_ctz(flags);
     switch (flag) {
     case CUDBG_SM_ATTRIBUTE_WARP_UPDATE_MASK: {
-      updated_warps_mask.Update(
-          *reinterpret_cast<const uint64_t *>(buffer + buffer_offset));
+      lldb::offset_t attribute_offset = offset;
+      updated_warps_mask.Update(data.GetU64(&attribute_offset));
       break;
     }
     default:
       LLDB_LOGV(log, "{}Unknown SM attribute flag: {}", log_indent, flag);
     }
 
-    buffer_offset += device_info_sizes.smInfoAttributeSizes[flag];
+    offset += device_info_sizes.smInfoAttributeSizes[flag];
   }
 
   LLDB_LOGV(log, "{}Updated warps mask: {:x}", log_indent,
             updated_warps_mask.GetStorage());
 
-  StaticBitset<uint64_t> valid_warps(sm_info.warpValidMask);
-  StaticBitset<uint64_t> warps_at_breakpoint(sm_info.warpBrokenMask);
+  StaticBitset<uint64_t> valid_warps(warp_valid_mask);
+  StaticBitset<uint64_t> warps_at_breakpoint(warp_broken_mask);
 
   for (uint32_t warp_id = 0; warp_id < m_warps.size(); ++warp_id) {
     bool is_valid = valid_warps[warp_id];
@@ -293,34 +366,44 @@ llvm::Expected<size_t> SMState::DecodeSMInfoBuffer(
     if (!is_updated)
       continue;
     llvm::Expected<size_t> consumed = m_warps[warp_id].DecodeWarpInfoBuffer(
-        buffer + buffer_offset, device_info, device_info_sizes, get_grid_info,
+        data, offset, device_info_sizes, get_grid_info,
         warps_at_breakpoint[warp_id]);
     if (!consumed)
       return consumed.takeError();
-    buffer_offset += *consumed;
+    offset += *consumed;
   }
 
-  return buffer_offset;
+  return offset - start;
 }
 
 llvm::Error DeviceState::DecodeDeviceInfoBuffer(uint8_t *buffer, size_t size) {
   Log *log = GetLog(GDBRLog::Plugin);
 
-  size_t buffer_offset = 0;
-  const CUDBGDeviceInfo &device_info =
-      *reinterpret_cast<const CUDBGDeviceInfo *>(buffer);
-  buffer_offset += m_device_info_sizes.deviceInfoSize;
+  // The buffer packs its records and their attributes without padding, so a
+  // field can be at any address. Reading one through a typed pointer is
+  // undefined behavior when the address is misaligned, so every read goes
+  // through a DataExtractor.
+  DataExtractor data(buffer, size, endian::InlHostByteOrder(), sizeof(void *));
+
+  lldb::offset_t field_offset = offsetof(CUDBGDeviceInfo, deviceAttributeFlags);
+  uint32_t device_attribute_flags = data.GetU32(&field_offset);
+  lldb::offset_t offset = m_device_info_sizes.deviceInfoSize;
 
   std::optional<DynamicBitset> sm_update_mask;
 
-  for (uint32_t flags = device_info.deviceAttributeFlags; flags;
+  for (uint32_t flags = device_attribute_flags; flags;
        flags = flags & (flags - 1)) {
     int flag = __builtin_ctz(flags);
     size_t attribute_bytes_size =
         m_device_info_sizes.deviceInfoAttributeSizes[flag];
-    llvm::StringRef bytes(
-        reinterpret_cast<const char *>(buffer + buffer_offset),
-        attribute_bytes_size);
+    const uint8_t *attribute_bytes =
+        data.PeekData(offset, attribute_bytes_size);
+    if (!attribute_bytes)
+      return createStringErrorFmt(
+          "Device attribute {0} ends past the {1} bytes of device info", flag,
+          size);
+    llvm::StringRef bytes(reinterpret_cast<const char *>(attribute_bytes),
+                          attribute_bytes_size);
 
     switch (flag) {
     case CUDBG_DEVICE_ATTRIBUTE_SM_ACTIVE_MASK: {
@@ -342,7 +425,7 @@ llvm::Error DeviceState::DecodeDeviceInfoBuffer(uint8_t *buffer, size_t size) {
       LLDB_LOGV(log, "Unknown device attribute flag: {}", flag);
     }
 
-    buffer_offset += attribute_bytes_size;
+    offset += attribute_bytes_size;
   }
 
   for (uint32_t sm_index = 0; sm_index < m_num_sms; ++sm_index) {
@@ -360,19 +443,19 @@ llvm::Error DeviceState::DecodeDeviceInfoBuffer(uint8_t *buffer, size_t size) {
     if (!is_active)
       continue;
     llvm::Expected<size_t> consumed = m_sms[sm_index].DecodeSMInfoBuffer(
-        buffer + buffer_offset, device_info, m_device_info_sizes,
+        data, offset, m_device_info_sizes,
         [this](uint64_t grid_id) -> llvm::Expected<const CUDBGGridInfo &> {
           return this->GetGridInfo(grid_id);
         });
     if (!consumed)
       return consumed.takeError();
-    buffer_offset += *consumed;
+    offset += *consumed;
   }
 
-  if (buffer_offset != size)
+  if (offset != size)
     return createStringErrorFmt("The CUDA debugger API reported {0} bytes of "
                                 "device info, but decoding read {1}",
-                                size, buffer_offset);
+                                size, offset);
   return llvm::Error::success();
 }
 

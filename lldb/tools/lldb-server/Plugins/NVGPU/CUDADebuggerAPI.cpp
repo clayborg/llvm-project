@@ -108,9 +108,13 @@ void CUDBGAPIDeleter(CUDBGAPI api) {
 } // namespace lldb_private::lldb_server
 
 static Error VerifyDebuggerCapabilities(CUDADebuggerAPI &api) {
-  CUDBGCapabilityFlags supported_capabilities;
-  CUDBGResult res =
-      api->getSupportedDebuggerCapabilities(&supported_capabilities);
+  // A driver newer than the CUDA header reports capabilities that the header
+  // has no enumerator for. CUDBGCapabilityFlags cannot hold such a value,
+  // because its enumerators set its range. So the driver writes the flags
+  // into the enum's underlying integer type instead.
+  std::underlying_type_t<CUDBGCapabilityFlags> supported_capabilities = 0;
+  CUDBGResult res = api->getSupportedDebuggerCapabilities(
+      reinterpret_cast<CUDBGCapabilityFlags *>(&supported_capabilities));
   if (res != CUDBG_SUCCESS)
     return createStringErrorFmt(
         "Failed to get the GPU debugger supported capabilities. {0}",

@@ -14,6 +14,8 @@
 #include "cudadebugger.h"
 #include "lldb/Utility/NVGPU/ThreadCoords.h"
 #include "lldb/Utility/Stream.h"
+#include "lldb/lldb-forward.h"
+#include "lldb/lldb-types.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
@@ -52,10 +54,10 @@ public:
 
   /// Decode thread information from a buffer received from CUDA debugger API.
   ///
-  /// \param[in] buffer
-  ///     Buffer containing thread information data.
-  /// \param[in] device_info
-  ///     Device information structure.
+  /// \param[in] data
+  ///     The device information buffer.
+  /// \param[in] offset
+  ///     The offset of the thread's record in \a data.
   /// \param[in] device_info_sizes
   ///     Size information for device data structures.
   /// \param[in] thread_attributes_present
@@ -71,8 +73,8 @@ public:
   ///
   /// \return
   ///     The number of bytes consumed from the buffer.
-  size_t DecodeThreadInfoBuffer(uint8_t *buffer,
-                                const CUDBGDeviceInfo &device_info,
+  size_t DecodeThreadInfoBuffer(const DataExtractor &data,
+                                lldb::offset_t offset,
                                 const CUDBGDeviceInfoSizes &device_info_sizes,
                                 bool thread_attributes_present,
                                 const ExceptionInfo *warp_exception,
@@ -185,10 +187,10 @@ public:
 
   /// Decode warp information from a buffer received from CUDA debugger API.
   ///
-  /// \param[in] buffer
-  ///     Buffer containing warp information data.
-  /// \param[in] device_info
-  ///     Device information structure.
+  /// \param[in] data
+  ///     The device information buffer.
+  /// \param[in] offset
+  ///     The offset of the warp's record in \a data.
   /// \param[in] device_info_sizes
   ///     Size information for device data structures.
   /// \param[in] get_grid_info
@@ -201,7 +203,7 @@ public:
   ///     warp information is inconsistent or its grid information is not
   ///     available.
   llvm::Expected<size_t> DecodeWarpInfoBuffer(
-      uint8_t *buffer, const CUDBGDeviceInfo &device_info,
+      const DataExtractor &data, lldb::offset_t offset,
       const CUDBGDeviceInfoSizes &device_info_sizes,
       std::function<llvm::Expected<const CUDBGGridInfo &>(uint64_t)>
           get_grid_info,
@@ -360,10 +362,10 @@ public:
 
   /// Decode SM information from a buffer received from CUDA debugger API.
   ///
-  /// \param[in] buffer
-  ///     Buffer containing SM information data.
-  /// \param[in] device_info
-  ///     Device information structure.
+  /// \param[in] data
+  ///     The device information buffer.
+  /// \param[in] offset
+  ///     The offset of the SM's record in \a data.
   /// \param[in] device_info_sizes
   ///     Size information for device data structures.
   /// \param[in] get_grid_info
@@ -373,7 +375,7 @@ public:
   ///     The number of bytes consumed from the buffer, or an error if a warp
   ///     cannot be decoded.
   llvm::Expected<size_t> DecodeSMInfoBuffer(
-      uint8_t *buffer, const CUDBGDeviceInfo &device_info,
+      const DataExtractor &data, lldb::offset_t offset,
       const CUDBGDeviceInfoSizes &device_info_sizes,
       std::function<llvm::Expected<const CUDBGGridInfo &>(uint64_t)>
           get_grid_info);
