@@ -1203,7 +1203,32 @@ void GDBRemoteCommunicationServerLLGS::EnqueueStopReplyPackets(
   }
 }
 
-void GDBRemoteCommunicationServerLLGS::HandleInferiorState_Exited(
+void GDBRemoteCommunicationServerLLGS::FinishOnProcessExit(
+    NativeProcessProtocol &process, WaitStatus status) {
+  bool vkilled = bool(m_debugged_processes.at(process.GetID()).flags &
+                      DebuggedProcess::Flag::vkilled);
+  if (!m_non_stop && !vkilled && process.GetState() == eStateStopped) {
+    m_deferred_exit_pid = process.GetID();
+    process.SetExitStatus(status, /*bNotifyStateChange=*/false);
+    return;
+  }
+
+  process.SetExitStatus(status, /*bNotifyStateChange=*/true);
+  if (!m_non_stop || vkilled)
+    m_mainloop.RequestTermination();
+}
+
+GDBRemoteCommunication::PacketResult
+GDBRemoteCommunicationServerLLGS::SendDeferredExitReply(
+    NativeProcessProtocol &process) {
+  m_deferred_exit_pid = LLDB_INVALID_PROCESS_ID;
+  PacketResult result = HandleInferiorState_Exited(&process);
+  m_mainloop.RequestTermination();
+  return result;
+}
+
+GDBRemoteCommunication::PacketResult
+GDBRemoteCommunicationServerLLGS::HandleInferiorState_Exited(
     NativeProcessProtocol *process) {
   assert(process && "process cannot be NULL");
 
@@ -1250,6 +1275,7 @@ void GDBRemoteCommunicationServerLLGS::HandleInferiorState_Exited(
       loop.RequestTermination();
     }
   });
+  return result;
 }
 
 void GDBRemoteCommunicationServerLLGS::HandleInferiorState_Stopped(
@@ -1705,6 +1731,8 @@ GDBRemoteCommunicationServerLLGS::Handle_vKill(
 
   // OK response is sent when the process dies.
   it->second.flags |= DebuggedProcess::Flag::vkilled;
+  if (m_deferred_exit_pid == pid)
+    return SendDeferredExitReply(*it->second.process_up);
   return PacketResult::Success;
 }
 
@@ -1759,6 +1787,8 @@ GDBRemoteCommunicationServerLLGS::Handle_QListThreadsInStopReply(
 std::optional<GDBRemoteCommunication::PacketResult>
 GDBRemoteCommunicationServerLLGS::ResumeProcess(
     NativeProcessProtocol &process, const ResumeActionList &actions) {
+  if (m_deferred_exit_pid == process.GetID())
+    return SendDeferredExitReply(process);
   Log *log = GetLog(LLDBLog::Process | LLDBLog::Thread);
 
   // In non-stop protocol mode, the process could be running already.
@@ -1814,6 +1844,9 @@ GDBRemoteCommunicationServerLLGS::Handle_C(StringExtractorGDBRemote &packet) {
       return SendIllFormedResponse(
           packet, "unexpected content after $C{signal-number}");
   }
+
+  if (m_deferred_exit_pid == m_continue_process->GetID())
+    return SendDeferredExitReply(*m_continue_process);
 
   // In non-stop protocol mode, the process could be running already.
   // We do not support resuming threads independently, so just error out.
@@ -2185,6 +2218,8 @@ GDBRemoteCommunicationServerLLGS::Handle_stop_reason(
   // If no process, indicate error
   if (!m_current_process)
     return SendErrorResponse(02);
+  if (m_deferred_exit_pid == m_current_process->GetID())
+    return SendDeferredExitReply(*m_current_process);
 
   return SendStopReasonForState(*m_current_process,
                                 m_current_process->GetState(),
@@ -3849,6 +3884,10 @@ GDBRemoteCommunicationServerLLGS::Handle_D(StringExtractorGDBRemote &packet) {
           m_current_process = nullptr;
         if (it->second.process_up.get() == m_continue_process)
           m_continue_process = nullptr;
+        if (m_deferred_exit_pid == it->first) {
+          m_deferred_exit_pid = LLDB_INVALID_PROCESS_ID;
+          m_mainloop.RequestTermination();
+        }
         it = m_debugged_processes.erase(it);
         detached = true;
         continue;

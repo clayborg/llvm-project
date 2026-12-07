@@ -105,6 +105,11 @@ public:
     m_plugin_instance = plugin;
   }
 
+  /// Finish a single-process server's dedicated loop after reporting exit.
+  /// A stopped all-stop client gets the exit on its next resume or stop-status
+  /// request. A non-stop client acknowledges the exit with vStopped.
+  void FinishOnProcessExit(NativeProcessProtocol &process, WaitStatus status);
+
   struct DebuggedProcess {
     enum class Flag {
       vkilled = (1u << 0),
@@ -161,6 +166,7 @@ protected:
   bool m_list_threads_in_stop_reply = false;
   bool m_non_stop = false;
   bool m_disabling_non_stop = false;
+  lldb::pid_t m_deferred_exit_pid = LLDB_INVALID_PROCESS_ID;
   std::deque<std::string> m_stdio_notification_queue;
   std::deque<std::string> m_stop_notification_queue;
 
@@ -376,7 +382,8 @@ protected:
 private:
   llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>> BuildTargetXml();
 
-  void HandleInferiorState_Exited(NativeProcessProtocol *process);
+  PacketResult HandleInferiorState_Exited(NativeProcessProtocol *process);
+  PacketResult SendDeferredExitReply(NativeProcessProtocol &process);
 
   void HandleInferiorState_Stopped(NativeProcessProtocol *process);
 

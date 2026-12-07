@@ -9,6 +9,7 @@
 #include "Plugins/Process/gdb-remote/GDBRemoteCommunicationServerLLGS.h"
 #include "GDBRemoteTestUtils.h"
 #include "Plugins/Process/gdb-remote/LLDBServerPlugin.h"
+#include "TestingSupport/Host/NativeProcessTestUtils.h"
 #include "gtest/gtest.h"
 
 using namespace lldb;
@@ -16,9 +17,18 @@ using namespace lldb_private;
 using namespace lldb_private::process_gdb_remote;
 
 namespace {
-class CapabilityManager : public NativeProcessProtocol::Manager {
+class StoppedProcess : public MockProcess<NativeProcessProtocol> {
 public:
-  CapabilityManager(MainLoop &loop, NativeProcessProtocol::Extension extensions)
+  StoppedProcess(NativeDelegate &delegate, lldb::pid_t pid)
+      : MockProcess(delegate, ArchSpec(), pid) {
+    SetState(eStateStopped, /*notify_delegates=*/false);
+  }
+};
+
+class TestProcessManager : public NativeProcessProtocol::Manager {
+public:
+  TestProcessManager(MainLoop &loop,
+                     NativeProcessProtocol::Extension extensions)
       : Manager(loop), m_extensions(extensions) {}
 
   llvm::Expected<std::unique_ptr<NativeProcessProtocol>>
@@ -28,8 +38,9 @@ public:
   }
 
   llvm::Expected<std::unique_ptr<NativeProcessProtocol>>
-  Attach(lldb::pid_t, NativeProcessProtocol::NativeDelegate &) override {
-    return llvm::createStringError("unexpected attach");
+  Attach(lldb::pid_t pid,
+         NativeProcessProtocol::NativeDelegate &delegate) override {
+    return std::make_unique<StoppedProcess>(delegate, pid);
   }
 
   NativeProcessProtocol::Extension GetSupportedExtensions() const override {
@@ -40,13 +51,18 @@ private:
   NativeProcessProtocol::Extension m_extensions;
 };
 
-class CapabilityServer : public GDBRemoteCommunicationServerLLGS {
+class TestServer : public GDBRemoteCommunicationServerLLGS {
 public:
-  CapabilityServer(MainLoop &loop, CapabilityManager &manager)
-      : GDBRemoteCommunicationServerLLGS(loop, manager, "CapabilityServer") {
+  TestServer(MainLoop &loop, TestProcessManager &manager)
+      : GDBRemoteCommunicationServerLLGS(loop, manager, "TestServer") {
     m_send_acks = false;
   }
 
+  using GDBRemoteCommunicationServerLLGS::Handle_C;
+  using GDBRemoteCommunicationServerLLGS::Handle_c;
+  using GDBRemoteCommunicationServerLLGS::Handle_qEcho;
+  using GDBRemoteCommunicationServerLLGS::Handle_stop_reason;
+  using GDBRemoteCommunicationServerLLGS::Handle_vCont;
   using GDBRemoteCommunicationServerLLGS::Handle_vCont_actions;
 };
 } // namespace
@@ -57,9 +73,9 @@ TEST_F(GDBRemoteTest, AdvertisesVContActionsBeforeInferiorExists) {
        {std::pair(Extension{}, "$vCont;c;C;s;S;t#"),
         std::pair(Extension::resume_until_active, "$vCont;c;C;s;S;t;v#")}) {
     MainLoop loop;
-    CapabilityManager manager(loop, extensions);
+    TestProcessManager manager(loop, extensions);
     std::vector<std::string> replies;
-    CapabilityServer server(loop, manager);
+    TestServer server(loop, manager);
     server.SetConnection(std::make_unique<MockConnection>(replies));
     ASSERT_EQ(server.GetCurrentProcess(), nullptr);
 
@@ -67,6 +83,36 @@ TEST_F(GDBRemoteTest, AdvertisesVContActionsBeforeInferiorExists) {
     EXPECT_EQ(server.Handle_vCont_actions(query),
               GDBRemoteCommunication::PacketResult::Success);
     EXPECT_THAT(replies, testing::ElementsAre(testing::StartsWith(expected)));
+  }
+}
+
+TEST_F(GDBRemoteTest, DefersExitOfStoppedProcessUntilContinueOrStopStatus) {
+  using PacketResult = GDBRemoteCommunication::PacketResult;
+  for (const auto &[request, handler] :
+       {std::pair("c", &TestServer::Handle_c),
+        std::pair("C05", &TestServer::Handle_C),
+        std::pair("vCont;c", &TestServer::Handle_vCont),
+        std::pair("?", &TestServer::Handle_stop_reason)}) {
+    SCOPED_TRACE(request);
+    MainLoop loop;
+    TestProcessManager manager(loop, {});
+    std::vector<std::string> replies;
+    TestServer server(loop, manager);
+    server.SetConnection(std::make_unique<MockConnection>(replies));
+    ASSERT_TRUE(server.AttachToProcess(1).Success());
+
+    // The previous resume has already completed with a stop reply.
+    server.FinishOnProcessExit(*server.GetCurrentProcess(),
+                               WaitStatus(WaitStatus::Exit, 42));
+    ASSERT_THAT(replies, testing::IsEmpty());
+    StringExtractorGDBRemote echo("qEcho:12345");
+    ASSERT_EQ(server.Handle_qEcho(echo), PacketResult::Success);
+    ASSERT_THAT(replies, testing::ElementsAre("$qEcho:12345#29"));
+
+    StringExtractorGDBRemote packet(request);
+    EXPECT_EQ((server.*handler)(packet), PacketResult::Success);
+    EXPECT_THAT(replies, testing::ElementsAre("$qEcho:12345#29", "$W2a#ea"));
+    EXPECT_EQ(server.GetCurrentProcess(), nullptr);
   }
 }
 
