@@ -56,8 +56,6 @@ public:
 protected:
   bool UpdateValue() override;
 
-  std::optional<uint64_t> GetPointeeAddressSpace();
-
   LazyBool CanUpdateWithInvalidExecutionContext() override;
 
   CompilerType GetCompilerTypeImpl() override { return m_compiler_type; }

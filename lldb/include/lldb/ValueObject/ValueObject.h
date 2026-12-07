@@ -582,6 +582,17 @@ public:
 
   AddrAndType GetPointerValue();
 
+  /// The address space this value is stored in, or std::nullopt for the
+  /// default address space or a value that is not in target memory.
+  std::optional<uint64_t> GetAddressSpace();
+
+  /// The address space this value's children are read from. The children of a
+  /// pointer or reference live where it points: in the process's generic
+  /// address space if it has one (AMDGPU flat addresses can point into global,
+  /// local or private memory). Other children, such as members and elements,
+  /// live where this value is stored.
+  virtual std::optional<uint64_t> GetChildAddressSpace();
+
   lldb::ValueObjectSP GetSyntheticChild(ConstString key) const;
 
   lldb::ValueObjectSP GetSyntheticArrayMember(size_t index, bool can_create);

@@ -1625,6 +1625,25 @@ ValueObject::GetAddressOf(bool scalar_is_load_address) {
   llvm_unreachable("Unhandled value type!");
 }
 
+std::optional<uint64_t> ValueObject::GetAddressSpace() {
+  return m_value.GetAddressSpaceId();
+}
+
+std::optional<uint64_t> ValueObject::GetChildAddressSpace() {
+  if (!GetCompilerType().ShouldTreatScalarValueAsAddress())
+    return GetAddressSpace();
+  lldb::ProcessSP process_sp = GetProcessSP();
+  if (!process_sp || process_sp->GetAddressSpaces().empty())
+    return std::nullopt;
+  llvm::Expected<AddressSpaceInfo> info =
+      process_sp->GetAddressSpaceInfo("generic");
+  if (!info) {
+    llvm::consumeError(info.takeError());
+    return std::nullopt;
+  }
+  return info->value;
+}
+
 ValueObject::AddrAndType ValueObject::GetPointerValue() {
   if (!UpdateValueIfNeeded(false))
     return {};

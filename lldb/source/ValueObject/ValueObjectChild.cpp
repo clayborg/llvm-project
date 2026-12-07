@@ -99,22 +99,6 @@ LazyBool ValueObjectChild::CanUpdateWithInvalidExecutionContext() {
                this->ValueObject::CanUpdateWithInvalidExecutionContext());
 }
 
-/// The address space that pointer values point into: the process's generic
-/// address space if it has one (AMDGPU flat addresses, which can point to
-/// global, local or private memory), else the default address space.
-std::optional<uint64_t> ValueObjectChild::GetPointeeAddressSpace() {
-  lldb::ProcessSP process_sp = GetProcessSP();
-  if (!process_sp || process_sp->GetAddressSpaces().empty())
-    return std::nullopt;
-  llvm::Expected<AddressSpaceInfo> info =
-      process_sp->GetAddressSpaceInfo("generic");
-  if (!info) {
-    llvm::consumeError(info.takeError());
-    return std::nullopt;
-  }
-  return info->value;
-}
-
 bool ValueObjectChild::UpdateValue() {
   m_error.Clear();
   SetValueIsValid(false);
@@ -133,11 +117,7 @@ bool ValueObjectChild::UpdateValue() {
           ((m_is_base_class) &&
            (parent_type_flags.AnySet(lldb::eTypeInstanceIsPointer)));
 
-      // The children of a pointer or reference live where it points, not
-      // where the pointer itself is stored.
-      const bool parent_is_address =
-          parent->GetCompilerType().ShouldTreatScalarValueAsAddress();
-      if (parent_is_address) {
+      if (parent->GetCompilerType().ShouldTreatScalarValueAsAddress()) {
         m_value.GetScalar() = parent->GetPointerValue().address;
 
         switch (parent->GetAddressTypeOfChildren()) {
@@ -169,11 +149,7 @@ bool ValueObjectChild::UpdateValue() {
       case Value::ValueType::FileAddress:
       case Value::ValueType::HostAddress: {
         lldb::addr_t addr = m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS);
-        std::optional<uint64_t> address_space;
-        if (parent_is_address)
-          address_space = GetPointeeAddressSpace();
-        else
-          address_space = parent->GetValue().GetAddressSpaceId();
+        std::optional<uint64_t> address_space = parent->GetChildAddressSpace();
         if (addr == LLDB_INVALID_ADDRESS) {
           m_error = Status::FromErrorString("parent address is invalid.");
         } else if (addr == 0 && !address_space) {
