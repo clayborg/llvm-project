@@ -14,6 +14,7 @@
 #include "lldb/Symbol/FuncUnwinders.h"
 #include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Symbol/UnwindPlan.h"
+#include "lldb/Target/AddressSpec.h"
 #include "lldb/Target/RegisterContext.h"
 #include "lldb/Target/Unwind.h"
 #include "lldb/Utility/ConstString.h"
@@ -63,11 +64,11 @@ protected:
     };
     int type;
     union {
-      /// Where the register is saved, and the address space of addr (0 is the
-      /// default address space).
+      /// Where the register is saved, and the address space of addr. Use
+      /// GetAddress() to read it.
       struct {
         lldb::addr_t addr;
-        uint64_t address_space;
+        lldb::addr_space_t address_space;
       } target_memory;
       uint32_t
           register_number; // in eRegisterKindLLDB register numbering system
@@ -84,8 +85,14 @@ protected:
     /// Reset to a register that isn't saved anywhere.
     void Clear() {
       type = eRegisterNotSaved;
-      location.target_memory = {LLDB_INVALID_ADDRESS, 0};
+      location.target_memory = {LLDB_INVALID_ADDRESS,
+                                LLDB_DEFAULT_ADDRESS_SPACE_ID};
     }
+
+    /// The memory, in its address space, where the register is saved, or
+    /// LLDB_INVALID_ADDRESS if it isn't saved in memory. \p thread is the
+    /// thread whose address space it is.
+    AddressSpec GetAddress(Thread &thread) const;
   };
 
   void DoClear() override {

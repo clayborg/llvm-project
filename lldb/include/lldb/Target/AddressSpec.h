@@ -144,6 +144,19 @@ public:
   // Return an error if this is thread specific and the thread has expired, 
   // otherwise return a ThreadSP, even if it is empty.
   llvm::Expected<lldb::ThreadSP> GetThread() const;
+
+  /// True if both have the same value, address space, module and thread.
+  bool operator==(const AddressSpec &rhs) const {
+    return m_value == rhs.m_value &&
+           m_addr_space_name == rhs.m_addr_space_name &&
+           m_addr_space_id == rhs.m_addr_space_id &&
+           !m_module_wp.owner_before(rhs.m_module_wp) &&
+           !rhs.m_module_wp.owner_before(m_module_wp) &&
+           !m_thread_wp.owner_before(rhs.m_thread_wp) &&
+           !rhs.m_thread_wp.owner_before(m_thread_wp);
+  }
+
+  bool operator!=(const AddressSpec &rhs) const { return !(*this == rhs); }
 };
 
 } // namespace lldb_private

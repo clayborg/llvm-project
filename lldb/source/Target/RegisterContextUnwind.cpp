@@ -1099,21 +1099,6 @@ uint32_t RegisterContextUnwind::ConvertRegisterKindToRegisterNumber(
       kind, num);
 }
 
-AddressSpec RegisterContextUnwind::GetSavedRegisterAddress(
-    const UnwindLLDB::ConcreteRegisterLocation &regloc) {
-  const auto &memory = regloc.location.target_memory;
-  if (memory.address_space == 0)
-    return memory.addr;
-  return AddressSpec(memory.addr, memory.address_space,
-                     m_thread.shared_from_this());
-}
-
-/// Whether \p lhs and \p rhs are the same address in the same address space.
-static bool IsSameAddress(const AddressSpec &lhs, const AddressSpec &rhs) {
-  return lhs.GetValue() == rhs.GetValue() &&
-         lhs.GetSpaceId() == rhs.GetSpaceId();
-}
-
 bool RegisterContextUnwind::ReadRegisterValueFromRegisterLocation(
     lldb_private::UnwindLLDB::ConcreteRegisterLocation regloc,
     const RegisterInfo *reg_info, RegisterValue &value) {
@@ -1178,7 +1163,7 @@ bool RegisterContextUnwind::ReadRegisterValueFromRegisterLocation(
     llvm_unreachable("FIXME debugger inferior function call unwind");
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtMemoryLocation: {
     Status error(ReadRegisterValueFromMemory(
-        reg_info, GetSavedRegisterAddress(regloc), reg_info->byte_size, value));
+        reg_info, regloc.GetAddress(m_thread), reg_info->byte_size, value));
     success = error.Success();
   } break;
   default:
@@ -1220,7 +1205,7 @@ bool RegisterContextUnwind::WriteRegisterValueToRegisterLocation(
     llvm_unreachable("FIXME debugger inferior function call unwind");
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtMemoryLocation: {
     Status error(WriteRegisterValueToMemory(
-        reg_info, GetSavedRegisterAddress(regloc), reg_info->byte_size, value));
+        reg_info, regloc.GetAddress(m_thread), reg_info->byte_size, value));
     success = error.Success();
   } break;
   default:
@@ -1623,8 +1608,9 @@ RegisterContextUnwind::SavedLocationForRegister(
     int offset = abs_regloc->GetOffset();
     regloc.type =
         UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtMemoryLocation;
-    regloc.location.target_memory = {m_cfa.GetValue() + offset,
-                                     m_cfa.GetSpaceId().value_or(0)};
+    regloc.location.target_memory = {
+        m_cfa.GetValue() + offset,
+        m_cfa.GetSpaceId().value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID)};
     m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
     UnwindLogMsg("supplying caller's register %s (%d) from the stack, saved at "
                  "CFA plus offset %d [saved at 0x%" PRIx64 "]",
@@ -1655,8 +1641,9 @@ RegisterContextUnwind::SavedLocationForRegister(
     int offset = abs_regloc->GetOffset();
     regloc.type =
         UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtMemoryLocation;
-    regloc.location.target_memory = {m_afa.GetValue() + offset,
-                                     m_afa.GetSpaceId().value_or(0)};
+    regloc.location.target_memory = {
+        m_afa.GetValue() + offset,
+        m_afa.GetSpaceId().value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID)};
     m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
     UnwindLogMsg("supplying caller's register %s (%d) from the stack, saved at "
                  "AFA plus offset %d [saved at 0x%" PRIx64 "]",
@@ -1722,8 +1709,9 @@ RegisterContextUnwind::SavedLocationForRegister(
       } else {
         regloc.type = UnwindLLDB::ConcreteRegisterLocation::
             eRegisterSavedAtMemoryLocation;
-        regloc.location.target_memory = {
-            val, result->GetAddressSpaceId().value_or(0)};
+        regloc.location.target_memory = {val,
+                                         result->GetAddressSpaceId().value_or(
+                                             LLDB_DEFAULT_ADDRESS_SPACE_ID)};
         m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
         UnwindLogMsg("supplying caller's register %s (%d) via DWARF expression "
                      "(IsAtDWARFExpression)",
@@ -1925,7 +1913,8 @@ bool RegisterContextUnwind::TryFallbackUnwindPlan() {
     }
 
     if (old_caller_pc_value == new_caller_pc_value &&
-        IsSameAddress(m_cfa, old_cfa) && IsSameAddress(m_afa, old_afa)) {
+        m_cfa == old_cfa &&
+        m_afa == old_afa) {
       UnwindLogMsg("fallback unwind plan got the same values for this frame "
                    "CFA and caller frame pc, not using");
       m_fallback_unwind_plan_sp.reset();
@@ -2133,8 +2122,9 @@ bool RegisterContextUnwind::ReadFrameAddress(
       std::optional<uint64_t> address_space_id = result->GetAddressSpaceId();
       UnwindLogMsg("CFA value has address space ID %" PRIu64,
                    address_space_id.has_value() ? *address_space_id : 0);
-      // Address space 0 (DW_ASPACE_LLVM_none) is the default address space.
-      if (address_space_id && *address_space_id != 0)
+      // DW_ASPACE_LLVM_none (0) is the default address space.
+      if (address_space_id &&
+          *address_space_id != LLDB_DEFAULT_ADDRESS_SPACE_ID)
         address = AddressSpec(address.GetValue(), address_space_id,
                               m_thread.shared_from_this());
       return true;

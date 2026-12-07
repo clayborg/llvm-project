@@ -195,11 +195,6 @@ private:
 
   bool ReadGPRValue(const RegisterNumber &reg_num, lldb::addr_t &value);
 
-  /// The memory, in its address space, where \p regloc says a register is
-  /// saved.
-  AddressSpec
-  GetSavedRegisterAddress(const UnwindLLDB::ConcreteRegisterLocation &regloc);
-
   // Get the Frame Address register, and its address space, for a given frame.
   bool ReadFrameAddress(lldb::RegisterKind register_kind,
                         const UnwindPlan::Row::FAValue &fa,
