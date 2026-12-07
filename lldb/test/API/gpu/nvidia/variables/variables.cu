@@ -31,6 +31,12 @@ __global__ void scale_all(int *scaled) {
   scaled[index] = scaler.scale(index);
 }
 
+// File-scope device global (global address space). Visible to every thread.
+__device__ int g_scalar = 0x11110000;
+
+// File-scope constant memory (const address space).
+__constant__ int c_scalar = 0x22220000;
+
 __device__ __forceinline__ void keep_alive(int v) {
   asm volatile("" : : "r"(v) : "memory");
 }
@@ -39,14 +45,30 @@ __device__ __forceinline__ void keep_alive(double v) {
   asm volatile("" : : "d"(v) : "memory");
 }
 
-__global__ void variables_kernel(int *results) {
+// What a thread of variables_kernel stores after its breakpoint.
+struct Stored {
+  int reg, shared, local, global, constant, param;
+};
+
+__global__ void variables_kernel(Stored *results, int param_scalar) {
   int reg_scalar = threadIdx.x + 0x1000;
   // A 64-bit variable is in two registers.
   double reg_double = threadIdx.x + 0.5;
+
+  __shared__ int shared_scalar;
+  if (threadIdx.x == 0)
+    shared_scalar = 0x2000;
+
+  volatile int local_scalar = threadIdx.x + 0x3000;
+
+  __syncthreads();
+
+  keep_alive(shared_scalar + local_scalar + g_scalar + c_scalar + param_scalar);
   keep_alive(reg_scalar); // gpu breakpoint
   // Used after the breakpoint, so that they are readable there. The store
   // shows whether the kernel sees a value written at the breakpoint.
-  results[threadIdx.x] = reg_scalar;
+  results[threadIdx.x] = {reg_scalar, shared_scalar, local_scalar,
+                          g_scalar,   c_scalar,      param_scalar};
   keep_alive(reg_double);
 }
 
@@ -71,14 +93,21 @@ int main() {
       return 2;
   cudaFree(totals);
 
-  int *results;
-  cudaMalloc(&results, threads * sizeof(int));
-  variables_kernel<<<1, threads>>>(results); // before kernel launch
+  Stored *results;
+  cudaMalloc(&results, threads * sizeof(Stored));
+  variables_kernel<<<1, threads>>>(results, 0x5555); // before kernel launch
   cudaDeviceSynchronize();
 
   // Lane 0, which the test writes, and lane 1, which it leaves alone.
-  cudaMemcpy(host, results, 2 * sizeof(int), cudaMemcpyDeviceToHost);
-  printf("reg_scalar: %#x %#x\n", host[0], host[1]);
+  Stored lanes[2];
+  cudaMemcpy(lanes, results, sizeof(lanes), cudaMemcpyDeviceToHost);
+  printf("reg_scalar: %#x %#x\n", lanes[0].reg, lanes[1].reg);
+  printf("local_scalar: %#x %#x\n", lanes[0].local, lanes[1].local);
+  // The rest are the same in every lane.
+  printf("shared_scalar: %#x\n", lanes[0].shared);
+  printf("g_scalar: %#x\n", lanes[0].global);
+  printf("c_scalar: %#x\n", lanes[0].constant);
+  printf("param_scalar: %#x\n", lanes[0].param);
   cudaFree(results);
   return 0;
 }

@@ -25,9 +25,12 @@ class TestNVGPUThreadActivity(NVGPUTestCaseBase):
         self.assertEqual(activity, {x: x % 2 == 1 for x in range(32)})
 
     def test_module_load(self):
-        """Module-load stops report all threads active and reject stale
-        register reads."""
+        """Module-load stops report all threads active, and reject stale
+        register reads, and reads and writes of a thread's memory."""
         self.run_to_divergent_store()
+        # The kernel's parameter is in parameter memory.
+        thread = self.gpu_process.GetSelectedThread()
+        address = self.variable_address(thread.GetFrameAtIndex(0), "output")
         self.assertIn(
             False,
             [thread.IsActive() for thread in self.gpu_process.threads],
@@ -51,3 +54,18 @@ class TestNVGPUThreadActivity(NVGPUTestCaseBase):
         self.assertNotEqual(frame.GetPC(), lldb.LLDB_INVALID_ADDRESS)
         for name in ("R0", "threadIdx"):
             self.assertFalse(frame.FindRegister(name).GetError().Success(), name)
+        # A thread's coordinates are those of the last real stop, where
+        # another thread may be by now, so a read or a write of its memory
+        # fails, whatever the address.
+        self.gpu_process.SetSelectedThread(self.gpu_process.threads[0])
+        for space in ("param", "shared", "local", "generic"):
+            self.expect(
+                f"memory read -p {space} --format x --size 4 -c 1 {address:#x}",
+                error=True,
+                substrs=[f"memory read failed for {address:#x}"],
+            )
+            self.expect(
+                f"memory write -p {space} -s 4 {address:#x} 0",
+                error=True,
+                substrs=[f"address space '{space}' requires a current CUDA thread"],
+            )

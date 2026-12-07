@@ -1559,6 +1559,49 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         )
         return data
 
+    def variable_address(self, frame: lldb.SBFrame, path: str) -> int:
+        """Return the address of the variable, or member or element of one, at
+        `path` in `frame`, in the variable's own address space; fail if it has
+        none, as a variable that lives in a register has none."""
+        what = f"{path} in {self._describe_frame(frame)}"
+        value = frame.GetValueForVariablePath(path)
+        self.assertSuccess(value.GetError(), f"finding {what}")
+        address = value.GetLoadAddress()
+        self.assertNotEqual(
+            address, lldb.LLDB_INVALID_ADDRESS, f"{what} has no address"
+        )
+        return address
+
+    def memory_roundtrip(
+        self,
+        address: int,
+        space: str,
+        initial_value: int,
+        new_value: int,
+        thread: Optional[lldb.SBThread] = None,
+        size: int = 4,
+    ) -> None:
+        """The `size`-byte integer at `address` in the GPU address space named
+        `space` must be `initial_value`. Set it to `new_value` with `memory
+        write -p <space>`, and check that lldb reads `new_value` back. Pass
+        the `thread` where read_gpu_memory needs one. The command writes for
+        the selected thread, so the GPU target and `thread` become selected,
+        and stay selected. It is a command because the SB API cannot write to
+        an address space yet."""
+        little = self.gpu_process.GetByteOrder() == lldb.eByteOrderLittle
+        what = f"the {size} bytes of {space} memory at {address:#x}"
+
+        def read() -> int:
+            data = self.read_gpu_memory(address, space, size, thread)
+            return int.from_bytes(data, "little" if little else "big")
+
+        self.assertEqual(read(), initial_value, f"{what} before the write")
+        self.dbg.SetSelectedTarget(self.gpu_target)
+        if thread is not None:
+            self.gpu_process.SetSelectedThread(thread)
+        self.runCmd(f"memory write -p {space} -s {size} {address:#x} {new_value:#x}")
+        self.assertEqual(read(), new_value, f"{what} after the write")
+
     def select_gpu_thread(
         self,
         blockidx: Optional[Sequence[int]] = None,

@@ -281,6 +281,26 @@ public:
   Status WriteMemory(lldb::addr_t addr, const void *buf, size_t size,
                      size_t &bytes_written) override;
 
+  /// Write memory to an address space of the GPU.
+  ///
+  /// \param[in] process_addr
+  ///     Address to write to, with its address space and, for a thread
+  ///     specific address space, its thread.
+  ///
+  /// \param[in] buf
+  ///     Buffer containing data to write.
+  ///
+  /// \param[in] size
+  ///     Number of bytes to write.
+  ///
+  /// \param[out] bytes_written
+  ///     Number of bytes actually written.
+  ///
+  /// \return
+  ///     Status indicating success or failure of the write operation.
+  Status WriteMemory(const ProcessAddress &process_addr, const void *buf,
+                     size_t size, size_t &bytes_written) override;
+
   /// Get the address of shared library information structure.
   ///
   /// \return

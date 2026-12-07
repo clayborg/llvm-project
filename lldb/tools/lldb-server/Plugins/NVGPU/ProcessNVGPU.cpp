@@ -284,7 +284,7 @@ Status ProcessNVGPU::Kill() { return Status(); }
 
 Status ProcessNVGPU::WriteMemory(lldb::addr_t addr, const void *buf,
                                  size_t size, size_t &bytes_written) {
-  return Status::FromErrorString("unimplemented");
+  return WriteMemory(ProcessAddress(addr), buf, size, bytes_written);
 }
 
 lldb::addr_t ProcessNVGPU::GetSharedLibraryInfoAddress() {
@@ -799,14 +799,21 @@ std::vector<AddressSpaceInfo> ProcessNVGPU::GetAddressSpaces() {
   return {infos.begin(), infos.end()};
 }
 
-Status ProcessNVGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
-                                size_t size, size_t &bytes_read) {
-  bytes_read = 0;
-  llvm::Expected<const CUDBGAPI_st &> api = GetCudaAPI();
-  if (!api)
-    return Status::FromError(api.takeError());
+namespace {
+/// The address space of a memory access and, if the space is thread-specific,
+/// the coordinates of the thread whose memory it is.
+struct MemoryAccess {
+  const AddressSpaceInfo &info;
+  nvgpu::PhysicalCoords physical;
+};
+} // namespace
 
-  const lldb::addr_t addr = process_addr.GetValue();
+/// Checks that \p process_addr names an address space and, for a
+/// thread-specific one, a thread with the current coordinates that the space
+/// needs. \p action starts the error messages, as "Reading from" does.
+static llvm::Expected<MemoryAccess>
+ResolveMemoryAccess(ProcessNVGPU &process, const ProcessAddress &process_addr,
+                    llvm::StringRef action) {
   const lldb::addr_space_t addr_space =
       process_addr.IsInDefaultAddressSpace()
           ? static_cast<lldb::addr_space_t>(AddressSpace::GlobalStorage)
@@ -814,22 +821,63 @@ Status ProcessNVGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
 
   const AddressSpaceInfo *info = nvgpu::FindAddressSpaceInfo(addr_space);
   if (!info)
-    return Status::FromErrorStringWithFormatv("Invalid address space '{}'",
-                                              addr_space);
+    return createStringErrorFmt("Invalid address space '{0}'", addr_space);
 
   NativeThreadProtocol *thread = nullptr;
   if (std::optional<lldb::tid_t> tid = process_addr.GetThreadID()) {
-    thread = GetThreadByID(*tid);
+    thread = process.GetThreadByID(*tid);
     if (!thread)
-      return Status::FromErrorStringWithFormatv("Invalid thread ID 0x{0:x}",
-                                                *tid);
+      return createStringErrorFmt("Invalid thread ID {0:x}", *tid);
   }
 
+  if (!info->is_thread_specific)
+    return MemoryAccess{*info, {}};
+
+  // At a module-load stop the GPU keeps running, and another thread may have
+  // this one's coordinates by now.
+  auto *nv_thread = static_cast<ThreadNVGPU *>(thread);
+  std::optional<nvgpu::ThreadCoords> coords =
+      nv_thread ? nv_thread->GetCurrentThreadCoords() : std::nullopt;
+  if (!coords)
+    return createStringErrorFmt(
+        "{0} address space '{1}' requires a current CUDA thread", action,
+        info->name);
+
+  const nvgpu::PhysicalCoords &physical = coords->physical;
+  if (!physical.device || !physical.sm || !physical.warp)
+    return createStringErrorFmt("{0} address space '{1}' requires known CUDA "
+                                "device, SM, and warp coordinates",
+                                action, info->name);
+
+  if ((addr_space == AddressSpace::LocalStorage ||
+       addr_space == AddressSpace::GenericStorage) &&
+      !physical.lane)
+    return createStringErrorFmt(
+        "{0} address space '{1}' requires a known CUDA lane coordinate", action,
+        info->name);
+
+  return MemoryAccess{*info, physical};
+}
+
+Status ProcessNVGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
+                                size_t size, size_t &bytes_read) {
+  bytes_read = 0;
+  llvm::Expected<const CUDBGAPI_st &> api = GetCudaAPI();
+  if (!api)
+    return Status::FromError(api.takeError());
+
+  llvm::Expected<MemoryAccess> access =
+      ResolveMemoryAccess(*this, process_addr, "Reading from");
+  if (!access)
+    return Status::FromError(access.takeError());
+
+  const lldb::addr_t addr = process_addr.GetValue();
+  const lldb::addr_space_t addr_space = access->info.space_id;
   Log *log = GetLog(GDBRLog::Plugin);
   LLDB_LOGV(log, "NVGPU::ReadMemory(). addr: {}, address space: {}, size: {}",
             addr, addr_space, size);
 
-  if (!info->is_thread_specific) {
+  if (!access->info.is_thread_specific) {
     // Const storage can be read as global storage.
     CUDBGResult res = api->readGlobalMemory(addr, buf, size);
     if (res != CUDBG_SUCCESS)
@@ -839,30 +887,7 @@ Status ProcessNVGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
     return Status();
   }
 
-  auto *nv_thread = static_cast<ThreadNVGPU *>(thread);
-  if (!nv_thread || !nv_thread->GetThreadState()) {
-    return Status::FromErrorStringWithFormatv(
-        "Reading from address space '{}' requires a current CUDA thread",
-        addr_space);
-  }
-
-  const nvgpu::PhysicalCoords &physical =
-      nv_thread->GetThreadState()->GetPhysicalCoords();
-  if (!physical.device || !physical.sm || !physical.warp) {
-    return Status::FromErrorStringWithFormatv(
-        "Reading from address space '{}' requires known CUDA device, SM, and "
-        "warp coordinates",
-        addr_space);
-  }
-
-  if ((addr_space == AddressSpace::LocalStorage ||
-       addr_space == AddressSpace::GenericStorage) &&
-      !physical.lane) {
-    return Status::FromErrorStringWithFormatv(
-        "Reading from address space '{}' requires a known CUDA lane "
-        "coordinate",
-        addr_space);
-  }
+  const nvgpu::PhysicalCoords &physical = access->physical;
 
   CUDBGResult res;
   switch (addr_space) {
@@ -895,6 +920,73 @@ Status ProcessNVGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
     return Status::FromErrorString(cudbgGetErrorString(res));
 
   bytes_read = size;
+  return Status();
+}
+
+Status ProcessNVGPU::WriteMemory(const ProcessAddress &process_addr,
+                                 const void *buf, size_t size,
+                                 size_t &bytes_written) {
+  bytes_written = 0;
+  llvm::Expected<const CUDBGAPI_st &> api = GetCudaAPI();
+  if (!api)
+    return Status::FromError(api.takeError());
+
+  llvm::Expected<MemoryAccess> access =
+      ResolveMemoryAccess(*this, process_addr, "Writing to");
+  if (!access)
+    return Status::FromError(access.takeError());
+
+  const lldb::addr_t addr = process_addr.GetValue();
+  const lldb::addr_space_t addr_space = access->info.space_id;
+  Log *log = GetLog(GDBRLog::Plugin);
+  LLDB_LOGV(log,
+            "NVGPU::WriteMemory(). addr: {0:x}, address space: {1}, size: {2}",
+            addr, addr_space, size);
+
+  if (!access->info.is_thread_specific) {
+    // Const storage can be written as global storage.
+    CUDBGResult res = api->writeGlobalMemory(addr, buf, size);
+    if (res != CUDBG_SUCCESS)
+      return Status::FromErrorString(cudbgGetErrorString(res));
+
+    bytes_written = size;
+    return Status();
+  }
+
+  const nvgpu::PhysicalCoords &physical = access->physical;
+
+  CUDBGResult res;
+  switch (addr_space) {
+  case AddressSpace::LocalStorage: {
+    res = api->writeLocalMemory(*physical.device, *physical.sm, *physical.warp,
+                                *physical.lane, addr, buf, size);
+    break;
+  }
+  case AddressSpace::ParamStorage: {
+    res = api->writeParamMemory(*physical.device, *physical.sm, *physical.warp,
+                                addr, buf, size);
+    break;
+  }
+  case AddressSpace::SharedStorage: {
+    res = api->writeSharedMemory(*physical.device, *physical.sm, *physical.warp,
+                                 addr, buf, size);
+    break;
+  }
+  case AddressSpace::GenericStorage: {
+    res =
+        api->writeGenericMemory(*physical.device, *physical.sm, *physical.warp,
+                                *physical.lane, addr, buf, size);
+    break;
+  }
+  default:
+    return Status::FromErrorStringWithFormatv("Invalid address space '{}'",
+                                              addr_space);
+  }
+
+  if (res != CUDBG_SUCCESS)
+    return Status::FromErrorString(cudbgGetErrorString(res));
+
+  bytes_written = size;
   return Status();
 }
 

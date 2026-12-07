@@ -1,7 +1,10 @@
 """
 Test reading and writing the variables of a stopped GPU thread.
 
-Register-backed variables round-trip through `expr`.
+Register-backed and global variables round-trip through `expr`. Shared and
+param memory are written through `memory write`, and shared, local and param
+variables through their SBValue, because expressions do not carry device
+address spaces.
 """
 
 import lldb
@@ -12,6 +15,8 @@ SOURCE = "variables.cu"
 
 # Values the kernel stores, mirrored here for assertions.
 REG_SCALAR_BASE = 0x1000  # reg_scalar = tid + 0x1000
+G_SCALAR = 0x11110000
+C_SCALAR = 0x22220000
 
 
 class TestNVGPUVariables(NVGPUTestCaseBase):
@@ -74,6 +79,28 @@ class TestNVGPUVariables(NVGPUTestCaseBase):
             )
         self.continue_gpu_to_exit()
 
+    @expectedFailureAll(
+        "expressions cannot assign a variable in local, shared or param memory"
+    )
+    def test_expressions_assign_memory_variables(self):
+        """An expression assigns a variable in the thread's local, shared or
+        parameter memory, as `frame variable` shows afterwards."""
+        breakpoint = self.run_to_gpu_line(
+            SOURCE, "// gpu breakpoint", exe_name=self.build_shared("a.out")
+        )
+        frame = self.assert_gpu_stop_at_breakpoint(breakpoint)[0].GetFrameAtIndex(0)
+        # Try every variable, so that a failure names each one that an
+        # expression could not assign.
+        failed = {}
+        for name in ("shared_scalar", "local_scalar", "param_scalar"):
+            error = frame.EvaluateExpression(f"{name} = 0x1357").GetError()
+            if error.Fail():
+                failed[name] = error.GetCString()
+            elif self.read_int_variable(frame, name) != 0x1357:
+                failed[name] = "the variable kept its value"
+        self.assertEqual(failed, {})
+        self.continue_gpu_to_exit()
+
     @expectedFailureAll("frame variables keep their old values after a register write")
     def test_frame_variable_shows_assigned_value(self):
         """`frame variable` shows the value that an expression assigned to a
@@ -103,9 +130,11 @@ class TestNVGPUVariables(NVGPUTestCaseBase):
         self.continue_gpu_to_exit()
 
     def test_variables_at_gpu_breakpoint(self):
-        """Round-trip a variable that lives in a register through `expr` at
-        the GPU breakpoint, and check that the kernel then uses the value
-        written, in the lane it was written in only."""
+        """Exercise the variable round-trips from a single stop at the GPU
+        breakpoint, and check that the kernel then uses the values written: to
+        a register or to local memory in the lane they were written in only,
+        and to shared, global and constant memory. It does not use a value
+        written to its parameter."""
         self.run_to_cpu_line(
             SOURCE,
             "// before kernel launch",
@@ -117,11 +146,26 @@ class TestNVGPUVariables(NVGPUTestCaseBase):
         self.select_gpu()
 
         self._test_roundtrip_register_backed()
+        self._test_roundtrip_global()
+        self._test_roundtrip_memory()
+        self._test_sbvalue_writes()
+        self._test_read_const()
+        self._test_write_const()
 
         self.continue_gpu_to_exit()
-        # The program prints what lanes 0 and 1 stored after the breakpoint:
-        # the last value written in lane 0, and lane 1's own.
-        self.assert_stdout_contains(f"reg_scalar: 0x1234 {REG_SCALAR_BASE + 1:#x}")
+        # The program prints what the kernel stored after the breakpoint. For
+        # a register and for local memory, that is the last value written in
+        # lane 0, and lane 1's own.
+        self.assert_stdout_contains(
+            f"reg_scalar: 0x1234 {REG_SCALAR_BASE + 1:#x}",
+            "local_scalar: 0x2468 0x3001",
+            "shared_scalar: 0x2468",
+            "g_scalar: 0x12345678",
+            "c_scalar: 0x33330000",
+            # The kernel copied its parameter into a register when it started,
+            # so it does not see the value written to parameter memory.
+            "param_scalar: 0x5555",
+        )
 
     def _test_roundtrip_register_backed(self):
         """Round-trip a register-backed scalar through expr."""
@@ -133,6 +177,61 @@ class TestNVGPUVariables(NVGPUTestCaseBase):
         )
         self.expr_roundtrip(frame, "reg_scalar", 0x7ABC)
         self.expr_roundtrip(frame, "reg_scalar", 0x1234)
+
+    def _test_roundtrip_global(self):
+        """Round-trip a file-scope __device__ global through expr."""
+        frame = self.select_gpu_thread((0,), (0,)).GetFrameAtIndex(0)
+
+        self.assertEqual(
+            self.evaluate_expression(frame, "g_scalar").GetValueAsUnsigned(), G_SCALAR
+        )
+        self.expr_roundtrip(frame, "g_scalar", 0x12345678)
+
+    def _test_roundtrip_memory(self):
+        """A write with `memory write` to the memory of a shared or a param
+        variable shows in the variable, whose value lldb had read before."""
+        thread = self.select_gpu_thread((0,), (0,))
+        frame = thread.GetFrameAtIndex(0)
+        for name, space, initial_value, new_value in (
+            ("shared_scalar", "shared", 0x2000, 0x3456789A),
+            ("param_scalar", "param", 0x5555, 0x456789AB),
+        ):
+            self.assert_int_variable(frame, name, initial_value)
+            address = self.variable_address(frame, name)
+            self.memory_roundtrip(address, space, initial_value, new_value, thread)
+            self.assert_int_variable(frame, name, new_value)
+
+    def _test_sbvalue_writes(self):
+        """A variable's SBValue writes to the address space that the variable
+        is in, as an IDE's "set variable" does. SetValueFromCString and
+        SetData take separate paths."""
+        frame = self.select_gpu_thread((0,), (0,)).GetFrameAtIndex(0)
+        error = lldb.SBError()
+        for name in ("shared_scalar", "local_scalar", "param_scalar"):
+            value = frame.FindVariable(name)
+            value.SetValueFromCString("0x1357", error)
+            self.assertSuccess(error, f"SetValueFromCString on {name}")
+            self.assert_int_variable(frame, name, 0x1357)
+            data = lldb.SBData.CreateDataFromUInt32Array(
+                self.gpu_process.GetByteOrder(), 4, [0x2468]
+            )
+            value.SetData(data, error)
+            self.assertSuccess(error, f"SetData on {name}")
+            self.assert_int_variable(frame, name, 0x2468)
+
+    def _test_read_const(self):
+        """A __constant__ global reads back its known value through expr."""
+        frame = self.select_gpu_thread((0,), (0,)).GetFrameAtIndex(0)
+
+        self.assertEqual(
+            self.evaluate_expression(frame, "c_scalar").GetValueAsUnsigned(), C_SCALAR
+        )
+
+    def _test_write_const(self):
+        """A __constant__ global's memory is written with `memory write`."""
+        frame = self.select_gpu_thread((0,), (0,)).GetFrameAtIndex(0)
+        address = self.variable_address(frame, "c_scalar")
+        self.memory_roundtrip(address, "const", C_SCALAR, 0x33330000)
 
     def run_to_scale(self) -> lldb.SBThread:
         """Run to the breakpoint in Scaler::scale, which scale_all calls on an

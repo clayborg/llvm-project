@@ -276,7 +276,8 @@ retained from an earlier real GPU stop are labeled ``CUDA thread coordinates
 unavailable`` until the next real GPU stop. These simulated stops are visible
 to the user when ``target.process.stop-on-sharedlibrary-events`` is ``true``.
 Only ``RZ``, ``URZ``, and PC remain readable. PC retains its previous
-value, or zero if no previous value is available.
+value, or zero if no previous value is available. A thread's ``local``,
+``param``, ``shared`` and ``generic`` memory cannot be read either.
 
 ``thread select --blockidx`` and ``thread select --threadidx`` match the same
 coordinates. A supplied coordinate axis matches only when the candidate thread
@@ -309,6 +310,13 @@ register can be written.
 LLDB writes ``RA`` as ``R20`` and then ``R21``, so a write that fails part way
 leaves ``RA`` half changed.
 
+Only the innermost frame's ``PC`` is read-only. In an outer frame, ``pc`` is a
+return address. One that a callee saved in the thread's local memory can be
+written, like the other registers saved there. The return address of the
+innermost function may still be in ``RA``. A write to its caller's ``pc`` then
+changes only the low 32 bits of the address; write ``RA`` in the innermost
+frame instead.
+
 An expression can assign a variable that lives in one register, such as an
 ``int``, with two limits:
 
@@ -316,6 +324,31 @@ An expression can assign a variable that lives in one register, such as an
   next stops. ``expr <variable>`` shows the new one.
 - A variable that lives in two registers, such as a pointer, a ``long``, or a
   ``double``, keeps its value, although the assignment reports no error.
+
+Writing memory
+^^^^^^^^^^^^^^
+
+``memory write`` changes the memory of a stopped GPU. With no address space it
+writes global memory. ``--space`` names another one, as it does for
+``memory read``: ``const``, ``global``, ``local``, ``param``, ``shared`` or
+``generic``. What the ``local``, ``param``, ``shared`` and ``generic`` spaces
+hold depends on the thread, so a write to one of them goes to the memory of the
+selected GPU thread. At a simulated module-load stop (see
+`GPU thread coordinates`_), the thread's coordinates are not current, and such
+a write fails. Constant memory is written like global memory.
+
+A kernel copies its parameters into registers when it starts, so a write to
+parameter memory changes what LLDB shows for a parameter but not what the
+kernel computes.
+
+A variable that lives in memory can be assigned in two ways:
+
+- With an expression, for a variable in global memory.
+- Through its ``SBValue``, as an IDE's "set variable" does, for a variable in
+  local, parameter or shared memory too. An expression that assigns one of
+  those fails with ``Interpreter couldn't write to memory`` and changes
+  nothing. On the command line, ``memory write --space`` with the variable's
+  address does the same as the ``SBValue``.
 
 GPU modules
 ^^^^^^^^^^^

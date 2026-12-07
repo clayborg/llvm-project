@@ -4,6 +4,7 @@ Test NVGPU stack unwinding in various scenarios.
 
 import lldb
 from lldbsuite.test import lldbutil
+from lldbsuite.test.decorators import expectedFailureAll
 from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
@@ -74,8 +75,7 @@ class TestNVGPUUnwind(NVGPUTestCaseBase):
     def stop_at_first_instruction(self, function_name):
         """Run until GPU thread 0 stops at the first instruction of
         `function_name`, before its prologue has run, and return the thread."""
-        self.build()
-        exe = self.getBuildArtifact("a.out")
+        exe = self.build_shared("a.out")
         self.runCmd(f"file {exe}")
         self.runCmd(f"b {line_number('unwind.cu', '// cpu breakpoint')}")
         self.runCmd("r")
@@ -106,8 +106,7 @@ class TestNVGPUUnwind(NVGPUTestCaseBase):
         """Test NVGPU stack unwinding in various scenarios."""
         self.killCPUOnTeardown()
 
-        self.build()
-        exe = self.getBuildArtifact("a.out")
+        exe = self.build_shared("a.out")
         self.runCmd(f"file {exe}")
         source = "unwind.cu"
         cpu_bp_line = line_number(source, "// cpu breakpoint")
@@ -217,6 +216,55 @@ class TestNVGPUUnwind(NVGPUTestCaseBase):
         # fmt: on
         self.check_backtrace("test_unwind_at_function_entry", expected_frames)
 
+    def test_write_return_address_saved_by_a_callee(self):
+        """The pc of a frame two levels up is its return address, which a
+        callee saved in the thread's local memory. A write to it goes where a
+        read of it comes from."""
+        breakpoint = self.run_to_gpu_line(
+            "unwind.cu", "// gpu breakpoint", exe_name=self.build_shared("a.out")
+        )
+        thread = self.assert_gpu_stop_at_breakpoint(breakpoint)[0]
+
+        pc = thread.GetFrameAtIndex(2).FindRegister("pc")
+        original = pc.GetValueAsUnsigned()
+        # Change a bit in each half of the address, then restore it.
+        for value in ((original ^ (1 << 32)) + 8, original):
+            self.assertTrue(
+                pc.SetValueFromCString(f"{value:#x}"),
+                f"writing {value:#x} to the pc of frame 2",
+            )
+            self.assertEqual(
+                thread.GetFrameAtIndex(2).FindRegister("pc").GetValueAsUnsigned(),
+                value,
+                "pc of frame 2",
+            )
+
+    @expectedFailureAll(
+        "a write to an outer frame's pc that is in RA changes only its low half"
+    )
+    def test_write_return_address_in_ra(self):
+        """The pc of the frame one level up is the return address of the
+        innermost function, which is still in RA. A write to it changes both
+        registers of RA, R20 and R21."""
+        breakpoint = self.run_to_gpu_line(
+            "unwind.cu", "// gpu breakpoint", exe_name=self.build_shared("a.out")
+        )
+        thread = self.assert_gpu_stop_at_breakpoint(breakpoint)[0]
+
+        pc = thread.GetFrameAtIndex(1).FindRegister("pc")
+        # Change a bit in each half of the address.
+        value = (pc.GetValueAsUnsigned() ^ (1 << 32)) + 8
+        self.assertTrue(
+            pc.SetValueFromCString(f"{value:#x}"),
+            f"writing {value:#x} to the pc of frame 1",
+        )
+        self.assertEqual(
+            thread.GetFrameAtIndex(1).FindRegister("pc").GetValueAsUnsigned(),
+            value,
+            "pc of frame 1",
+        )
+        self.assertEqual(self.read_register(thread.GetFrameAtIndex(0), "RA"), value)
+
     def test_unwind_at_kernel_entry(self):
         """Test that a kernel stopped at its first instruction has no caller.
 
@@ -232,8 +280,9 @@ class TestNVGPUUnwind(NVGPUTestCaseBase):
     def test_thread_return_is_refused(self):
         """Test that popping a frame fails and changes no register, because a
         lane's PC cannot be written."""
-        self.build()
-        breakpoint = self.run_to_gpu_line("unwind.cu", "// gpu breakpoint")
+        breakpoint = self.run_to_gpu_line(
+            "unwind.cu", "// gpu breakpoint", exe_name=self.build_shared("a.out")
+        )
         thread = self.assert_gpu_stop_at_breakpoint(breakpoint)[0]
 
         def registers():

@@ -418,12 +418,18 @@ Status RegisterContext::WriteRegisterValueToMemory(
     if (bytes_copied == 0) {
       return Status::FromErrorString("byte copy failed.");
     } else {
-      // The process can only write memory in the default address space.
-      if (!dst_addr.IsInDefaultAddressSpace())
-        return Status::FromErrorString(
-            "address is not in the default address space");
+      // Write to the address space that the ABI names for the stack, where
+      // ReadRegisterValueFromMemory reads a saved register from.
+      ProcessAddress dst_process_addr(dst_addr);
+      if (ABI *abi = process_sp->GetABI().get()) {
+        lldb::addr_space_t stack_addr_space =
+            abi->GetDefaultStackAddressSpace();
+        if (!abi->IsDefaultAddressSpace(stack_addr_space))
+          dst_process_addr =
+              ProcessAddress(dst_addr, stack_addr_space, m_thread.GetID());
+      }
       const uint32_t bytes_written = process_sp->WriteMemory(
-          dst_addr.GetValue(), dst.data(), bytes_copied, error);
+          dst_process_addr, dst.data(), bytes_copied, error);
       if (bytes_written != bytes_copied) {
         if (error.Success()) {
           // This might happen if we read _some_ bytes but not all
