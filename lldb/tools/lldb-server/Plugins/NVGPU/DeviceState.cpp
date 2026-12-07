@@ -22,7 +22,9 @@ using namespace lldb_private::sass;
 ThreadState::ThreadState(ProcessNVGPU &gpu, nvgpu::PhysicalCoords physical,
                          WarpState &warp_state)
     : m_physical_coords(physical), m_thread_nvgpu(gpu, this),
-      m_warp_state(&warp_state) {}
+      m_warp_state(&warp_state) {
+  m_thread_nvgpu.SetSIMD(warp_state.GetID());
+}
 
 ThreadState::ThreadState(ThreadState &&other)
     : m_physical_coords(other.GetPhysicalCoords()),
@@ -65,7 +67,8 @@ void ThreadState::Dump(Stream &s) {
 WarpState::WarpState(ProcessNVGPU &gpu, uint32_t num_threads,
                      uint32_t device_id, uint32_t sm_id, uint32_t warp_id,
                      SMState &sm_state)
-    : m_physical_coords{device_id, sm_id, warp_id, std::nullopt},
+    : m_id(gpu.AllocateWarpID()),
+      m_physical_coords{device_id, sm_id, warp_id, std::nullopt},
       m_sm_state(&sm_state) {
   m_threads.reserve(num_threads);
   for (uint32_t lane = 0; lane < num_threads; ++lane)

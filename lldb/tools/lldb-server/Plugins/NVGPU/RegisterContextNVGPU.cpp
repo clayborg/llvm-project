@@ -327,13 +327,17 @@ RegisterContextNVGPU::WriteRegisterValue(const RegisterInfo &reg_info,
     return createStringErrorFmt(
         "{0} register is unavailable while the GPU is running", reg_info.name);
 
-  const bool is_predicate = IsPredicateLLDB(reg_num);
+  // UR and UP belong to the warp, and every other register to a lane.
+  const bool is_uniform =
+      IsUniformLLDB(reg_num) || IsUniformPredicateLLDB(reg_num);
+  const bool is_predicate =
+      IsPredicateLLDB(reg_num) || IsUniformPredicateLLDB(reg_num);
 
   const nvgpu::PhysicalCoords &physical = thread_state->GetPhysicalCoords();
   if (!physical.device || !physical.sm || !physical.warp)
     return createStringErrorFmt("cannot write register: CUDA device, SM, or "
                                 "warp coordinate is unknown");
-  if (!physical.lane)
+  if (!is_uniform && !physical.lane)
     return createStringErrorFmt(
         "cannot write register: CUDA lane coordinate is unknown");
 
@@ -351,9 +355,16 @@ RegisterContextNVGPU::WriteRegisterValue(const RegisterInfo &reg_info,
     return error.ToError();
 
   // Find the register's slot among the cached registers of its class.
+  const WarpState &warp_state = thread_state->GetWarpState();
   llvm::ArrayRef<uint32_t> registers;
   uint32_t index;
-  if (IsPredicateLLDB(reg_num)) {
+  if (IsUniformLLDB(reg_num)) {
+    registers = warp_state.GetUniformRegisters();
+    index = reg_num - LLDB_UR_BASE;
+  } else if (IsUniformPredicateLLDB(reg_num)) {
+    registers = warp_state.GetUniformPredicateRegisters();
+    index = reg_num - LLDB_UP_BASE;
+  } else if (IsPredicateLLDB(reg_num)) {
     registers = GetPredicateRegisters(*thread_state);
     index = reg_num - LLDB_P_BASE;
   } else {
@@ -368,8 +379,6 @@ RegisterContextNVGPU::WriteRegisterValue(const RegisterInfo &reg_info,
       index = SASS_RA_LO;
       break;
     default:
-      // TODO: Write the UR and UP registers. The lanes of a warp share them,
-      // so lldb has to drop what it cached for the other lanes.
       if (!IsRegularLLDB(reg_num))
         return createStringErrorFmt("register {0} is not writable",
                                     reg_info.name);
@@ -378,6 +387,9 @@ RegisterContextNVGPU::WriteRegisterValue(const RegisterInfo &reg_info,
     }
     registers = GetRegularRegisters(*thread_state);
   }
+  // P7 and UP7 are the predicate that is always true.
+  if (reg_num == LLDB_P_LAST || reg_num == LLDB_UP_LAST)
+    return createStringErrorFmt("register {0} is not writable", reg_info.name);
   if (index + words.size() > registers.size())
     return InvalidRegister(reg_info);
 
@@ -388,19 +400,33 @@ RegisterContextNVGPU::WriteRegisterValue(const RegisterInfo &reg_info,
     for (uint32_t predicate : registers)
       predicates.push_back(predicate & 0x1);
     predicates[index] = words[0] ? 1 : 0;
-    res = api->writePredicates(*physical.device, *physical.sm, *physical.warp,
-                               *physical.lane, predicates.size(),
-                               predicates.data());
+    if (is_uniform)
+      res = api->writeUniformPredicates(*physical.device, *physical.sm,
+                                        *physical.warp, predicates.size(),
+                                        predicates.data());
+    else
+      res = api->writePredicates(*physical.device, *physical.sm, *physical.warp,
+                                 *physical.lane, predicates.size(),
+                                 predicates.data());
   } else {
     // More than one word only when RA arrives in one P packet. lldb does not
     // send that: it writes R20 and then R21. The write is not atomic: if the
     // driver refuses the second word, the first stays written.
-    for (size_t i = words.size(); i > 0 && res == CUDBG_SUCCESS; --i)
-      res = api->writeRegister(*physical.device, *physical.sm, *physical.warp,
-                               *physical.lane, index + i - 1, words[i - 1]);
+    for (size_t i = words.size(); i > 0 && res == CUDBG_SUCCESS; --i) {
+      if (is_uniform)
+        res = api->writeUniformRegister(*physical.device, *physical.sm,
+                                        *physical.warp, index + i - 1,
+                                        words[i - 1]);
+      else
+        res = api->writeRegister(*physical.device, *physical.sm, *physical.warp,
+                                 *physical.lane, index + i - 1, words[i - 1]);
+    }
   }
 
-  InvalidateAllRegisters();
+  if (is_uniform)
+    warp_state.InvalidateRegisters();
+  else
+    InvalidateAllRegisters();
 
   if (res != CUDBG_SUCCESS)
     return createStringErrorFmt("Failed to write the {0} register. {1}",

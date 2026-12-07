@@ -483,6 +483,9 @@ public:
   /// current real GPU stop.
   bool IsDeviceStateCurrent() const;
 
+  /// Return a new process-unique warp ID.
+  lldb::tid_t AllocateWarpID() { return m_next_warp_id++; }
+
   std::vector<AddressSpaceInfo> GetAddressSpaces() override;
 
   /// Handle the native process exit event.
@@ -624,6 +627,8 @@ private:
 
   /// The stop that waits for HandleDeferredStop, if any.
   std::optional<DeferredStop> m_deferred_stop;
+
+  lldb::tid_t m_next_warp_id = 1;
 
   /// Cached device information, updated at every real GPU stop.
   DeviceStateRegistry m_devices;

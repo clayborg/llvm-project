@@ -62,6 +62,9 @@ public:
     return Status::FromErrorString("unimplemented");
   }
 
+  /// Set the process-unique ID of this thread's warp.
+  void SetSIMD(lldb::tid_t simd_id) { m_simd_id = simd_id; }
+
   /// \return the process that this thread belongs to.
   ProcessNVGPU &GetGPU();
 

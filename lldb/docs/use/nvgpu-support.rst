@@ -289,14 +289,20 @@ entire block index when it is available. When only ``--blockidx`` is supplied,
 it similarly uses the selected thread's entire thread index. If the selected
 thread does not have the inherited group, that group stays unconstrained.
 
+``SBThread.GetSIMD()`` returns an ID that the threads of a warp share. The ID
+belongs to the warp's place on the device (its device, SM and warp index), so
+it is the same at every stop of a session, whatever kernel or block runs there.
+
 Writing registers
 ^^^^^^^^^^^^^^^^^
 
-``register write`` changes a register of one lane of a stopped GPU thread: the
-``R`` registers, with their aliases ``SP``, ``FP`` and ``RA``, and the ``P``
-registers. All other registers are read-only: ``PC``, ``errorPC``, ``RZ``,
-``URZ``, the CUDA built-ins such as ``threadIdx``, and, for now, the ``UR`` and
-``UP`` registers. Because ``PC`` cannot be written, ``thread return`` fails on a
+``register write`` changes a register of a stopped GPU thread: the ``R``
+registers, with their aliases ``SP``, ``FP`` and ``RA``, and the ``P``
+registers, which belong to one lane, and the ``UR`` and ``UP`` registers, which
+the lanes of a warp share. ``P7`` and ``UP7`` are the exception: they are the
+predicate that is always true, and cannot be written. All other registers are
+read-only too: ``PC``, ``errorPC``, ``RZ``, ``URZ``, and the CUDA built-ins such
+as ``threadIdx``. Because ``PC`` cannot be written, ``thread return`` fails on a
 GPU thread. At a simulated module-load stop (see `GPU thread coordinates`_), no
 register can be written.
 

@@ -233,6 +233,24 @@ bool ABISASS::RegisterIsVolatile(const RegisterInfo *reg_info) {
   return true;
 }
 
+bool ABISASS::RegisterIsSIMDScoped(const RegisterInfo *reg_info) {
+  if (!reg_info)
+    return false;
+
+  const uint32_t dwarf_regnum = reg_info->kinds[eRegisterKindDWARF];
+  if (dwarf_regnum == LLDB_INVALID_REGNUM)
+    return false;
+
+  switch (sass::regnum::GetDWARFRegisterClass(dwarf_regnum)) {
+  case sass::regnum::REG_CLASS_UREG_PRED:
+  case sass::regnum::REG_CLASS_UREG_HALF:
+  case sass::regnum::REG_CLASS_UREG_FULL:
+    return true;
+  default:
+    return false;
+  }
+}
+
 bool ABISASS::GetFallbackRegisterLocation(
     const RegisterInfo *reg_info,
     UnwindPlan::Row::AbstractRegisterLocation &unwind_regloc) {

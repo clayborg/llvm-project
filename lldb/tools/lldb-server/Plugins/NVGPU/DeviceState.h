@@ -214,6 +214,9 @@ public:
   /// Set the validity status of this warp state.
   void SetIsValid(bool is_valid) { m_is_valid = is_valid; }
 
+  /// Return the process-unique warp ID.
+  lldb::tid_t GetID() const { return m_id; }
+
   /// Output warp state information to a stream for debugging.
   void Dump(Stream &s);
 
@@ -263,6 +266,13 @@ public:
   ///     Cached UP0-based values; empty on failure.
   llvm::ArrayRef<uint32_t> GetUniformPredicateRegisters() const;
 
+  /// Invalidate the warp-shared registers. Future accesses will cause reads
+  /// from the device.
+  void InvalidateRegisters() const {
+    m_uniform_registers.reset();
+    m_uniform_predicate_registers.reset();
+  }
+
   const std::optional<BlockIdx> &GetBlockIdx() const {
     return m_logical_coords.block_idx;
   }
@@ -293,6 +303,9 @@ public:
   }
 
 private:
+  /// The process-unique warp ID, which its threads report as their SIMD ID.
+  lldb::tid_t m_id;
+
   /// Whether this warp is valid in the GPU.
   bool m_is_valid = false;
 

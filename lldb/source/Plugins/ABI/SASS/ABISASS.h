@@ -43,6 +43,9 @@ public:
 
   bool RegisterIsVolatile(const lldb_private::RegisterInfo *reg_info) override;
 
+  bool
+  RegisterIsSIMDScoped(const lldb_private::RegisterInfo *reg_info) override;
+
   bool GetFallbackRegisterLocation(
       const lldb_private::RegisterInfo *reg_info,
       lldb_private::UnwindPlan::Row::AbstractRegisterLocation &unwind_regloc)

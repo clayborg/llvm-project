@@ -29,6 +29,10 @@ class TestNVGPURegisterWrite(NVGPUTestCaseBase):
         # Write the value that P0 does not hold already.
         p0 = self.read_register(thread.GetFrameAtIndex(0), "P0")
         self.write_register(thread, "P0", p0 ^ 1)
+        self.write_register(thread, "UR4", 0xCAFE)
+        self.write_register(thread, "UP0", 1)
+        self.write_register(thread, "UP1", 1)
+        self.assertEqual(self.read_register(thread.GetFrameAtIndex(0), "UP0"), 1)
 
         # Reject writes to architectural and synthesized read-only registers.
         for name, value in (
@@ -36,6 +40,8 @@ class TestNVGPURegisterWrite(NVGPUTestCaseBase):
             ("errorpc", 0),
             ("RZ", 5),
             ("URZ", 5),
+            ("P7", 0),
+            ("UP7", 0),
             ("warpSize", 8),
         ):
             self.expect(
@@ -55,4 +61,42 @@ class TestNVGPURegisterWrite(NVGPUTestCaseBase):
             f"register write {unused} 1",
             error=True,
             substrs=["Failed to write register"],
+        )
+
+        # Warp-scoped writes must invalidate sibling-lane register caches.
+        lane0 = self.select_gpu_thread((0,), (0,))
+        lane1 = self.select_gpu_thread((0,), (1,))
+
+        initial_ur4 = self.read_register(lane0.GetFrameAtIndex(0), "UR4")
+        self.assertEqual(
+            self.read_register(lane1.GetFrameAtIndex(0), "UR4"), initial_ur4
+        )
+        updated_ur4 = initial_ur4 ^ 0xFFFFFFFF
+
+        self.write_register(lane0, "UR4", updated_ur4)
+        self.assertEqual(
+            self.read_register(lane1.GetFrameAtIndex(0), "UR4"), updated_ur4
+        )
+
+        initial_up0 = self.read_register(lane0.GetFrameAtIndex(0), "UP0")
+        initial_up1 = self.read_register(lane0.GetFrameAtIndex(0), "UP1")
+        self.assertEqual(
+            self.read_register(lane1.GetFrameAtIndex(0), "UP0"), initial_up0
+        )
+        self.assertEqual(
+            self.read_register(lane1.GetFrameAtIndex(0), "UP1"), initial_up1
+        )
+        updated_up0 = initial_up0 ^ 1
+        updated_up1 = initial_up1 ^ 1
+
+        self.write_register(lane0, "UP0", updated_up0)
+        self.assertEqual(
+            self.read_register(lane1.GetFrameAtIndex(0), "UP0"), updated_up0
+        )
+        self.write_register(lane0, "UP1", updated_up1)
+        self.assertEqual(
+            self.read_register(lane1.GetFrameAtIndex(0), "UP1"), updated_up1
+        )
+        self.assertEqual(
+            self.read_register(lane1.GetFrameAtIndex(0), "UP0"), updated_up0
         )
