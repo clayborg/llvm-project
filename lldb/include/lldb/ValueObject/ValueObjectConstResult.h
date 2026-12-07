@@ -110,15 +110,6 @@ public:
 
   lldb::ValueObjectSP DoCast(const CompilerType &compiler_type) override;
 
-  /// Read this pointer's pointee in \p address_space instead of the generic
-  /// address space: AddressOf's result points into the address space of the
-  /// value whose address it took.
-  void SetPointeeAddressSpace(uint64_t address_space) {
-    m_pointee_address_space = address_space;
-  }
-
-  std::optional<uint64_t> GetChildAddressSpace() override;
-
 protected:
   bool UpdateValue() override;
 
@@ -128,9 +119,6 @@ protected:
   std::optional<uint64_t> m_byte_size;
 
   ValueObjectConstResultImpl m_impl;
-
-  /// See SetPointeeAddressSpace.
-  std::optional<uint64_t> m_pointee_address_space;
 
 private:
   friend class ValueObjectConstResultImpl;

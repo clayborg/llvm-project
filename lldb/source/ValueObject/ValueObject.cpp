@@ -1625,21 +1625,25 @@ ValueObject::GetAddressOf(bool scalar_is_load_address) {
   llvm_unreachable("Unhandled value type!");
 }
 
-std::optional<uint64_t> ValueObject::GetAddressSpace() {
-  return m_value.GetAddressSpaceId();
+lldb::addr_space_t ValueObject::GetAddressSpace() {
+  return m_value.GetAddressSpaceId().value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID);
 }
 
-std::optional<uint64_t> ValueObject::GetChildAddressSpace() {
+lldb::addr_space_t ValueObject::GetChildAddressSpace() {
+  if (m_child_address_space != LLDB_INVALID_ADDRESS_SPACE_ID)
+    return m_child_address_space;
+  // A pointer's type doesn't say where it points: HIP DWARF records no
+  // address space on pointer types, and the value is a generic address.
   if (!GetCompilerType().ShouldTreatScalarValueAsAddress())
     return GetAddressSpace();
   lldb::ProcessSP process_sp = GetProcessSP();
   if (!process_sp || process_sp->GetAddressSpaces().empty())
-    return std::nullopt;
+    return LLDB_DEFAULT_ADDRESS_SPACE_ID;
   llvm::Expected<AddressSpaceInfo> info =
       process_sp->GetAddressSpaceInfo("generic");
   if (!info) {
     llvm::consumeError(info.takeError());
-    return std::nullopt;
+    return LLDB_DEFAULT_ADDRESS_SPACE_ID;
   }
   return info->value;
 }
@@ -2902,9 +2906,7 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
             endian::InlHostByteOrder(), exe_ctx.GetAddressByteSize());
         // The address is in this value's address space, such as private or
         // local memory on AMDGPU, so read the pointee there.
-        if (std::optional<uint64_t> address_space = GetAddressSpace())
-          static_cast<ValueObjectConstResult &>(*m_addr_of_valobj_sp)
-              .SetPointeeAddressSpace(*address_space);
+        m_addr_of_valobj_sp->SetChildAddressSpace(GetAddressSpace());
       }
     } break;
     default:
