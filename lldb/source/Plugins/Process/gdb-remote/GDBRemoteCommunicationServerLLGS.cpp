@@ -1219,21 +1219,17 @@ void GDBRemoteCommunicationServerLLGS::FinishOnProcessExit(
 }
 
 GDBRemoteCommunication::PacketResult
-GDBRemoteCommunicationServerLLGS::SendDeferredExitReply(
-    NativeProcessProtocol &process) {
-  m_deferred_exit_pid = LLDB_INVALID_PROCESS_ID;
-  PacketResult result = HandleInferiorState_Exited(&process);
-  m_mainloop.RequestTermination();
-  return result;
-}
-
-GDBRemoteCommunication::PacketResult
 GDBRemoteCommunicationServerLLGS::HandleInferiorState_Exited(
     NativeProcessProtocol *process) {
   assert(process && "process cannot be NULL");
 
   Log *log = GetLog(LLDBLog::Process);
   LLDB_LOGF(log, "GDBRemoteCommunicationServerLLGS::%s called", __FUNCTION__);
+
+  lldb::pid_t pid = process->GetID();
+  const bool deferred_exit = pid == m_deferred_exit_pid;
+  if (deferred_exit)
+    m_deferred_exit_pid = LLDB_INVALID_PROCESS_ID;
 
   // Notify GPU plugins that the native process has exited
   std::optional<WaitStatus> exit_status = process->GetExitStatus();
@@ -1255,12 +1251,17 @@ GDBRemoteCommunicationServerLLGS::HandleInferiorState_Exited(
   if (m_continue_process == process)
     m_continue_process = nullptr;
 
-  lldb::pid_t pid = process->GetID();
-  m_mainloop.AddPendingCallback([this, pid](MainLoopBase &loop) {
+  m_mainloop.AddPendingCallback([this, pid, deferred_exit](MainLoopBase &loop) {
     auto find_it = m_debugged_processes.find(pid);
     assert(find_it != m_debugged_processes.end());
     bool vkilled = bool(find_it->second.flags & DebuggedProcess::Flag::vkilled);
     m_debugged_processes.erase(find_it);
+    if (deferred_exit) {
+      // In non-stop mode vStopped can arrive before or after process cleanup.
+      if (m_stop_notification_queue.empty())
+        loop.RequestTermination();
+      return;
+    }
     // Terminate the main loop only if vKill has not been used.
     // When running in non-stop mode, wait for the vStopped to clear
     // the notification queue.
@@ -1732,7 +1733,7 @@ GDBRemoteCommunicationServerLLGS::Handle_vKill(
   // OK response is sent when the process dies.
   it->second.flags |= DebuggedProcess::Flag::vkilled;
   if (m_deferred_exit_pid == pid)
-    return SendDeferredExitReply(*it->second.process_up);
+    return HandleInferiorState_Exited(it->second.process_up.get());
   return PacketResult::Success;
 }
 
@@ -1788,7 +1789,7 @@ std::optional<GDBRemoteCommunication::PacketResult>
 GDBRemoteCommunicationServerLLGS::ResumeProcess(
     NativeProcessProtocol &process, const ResumeActionList &actions) {
   if (m_deferred_exit_pid == process.GetID())
-    return SendDeferredExitReply(process);
+    return HandleInferiorState_Exited(&process);
   Log *log = GetLog(LLDBLog::Process | LLDBLog::Thread);
 
   // In non-stop protocol mode, the process could be running already.
@@ -1846,7 +1847,7 @@ GDBRemoteCommunicationServerLLGS::Handle_C(StringExtractorGDBRemote &packet) {
   }
 
   if (m_deferred_exit_pid == m_continue_process->GetID())
-    return SendDeferredExitReply(*m_continue_process);
+    return HandleInferiorState_Exited(m_continue_process);
 
   // In non-stop protocol mode, the process could be running already.
   // We do not support resuming threads independently, so just error out.
@@ -2108,6 +2109,9 @@ GDBRemoteCommunicationServerLLGS::Handle_vCont(
       auto process_it = m_debugged_processes.find(pid);
       if (process_it == m_debugged_processes.end())
         return SendErrorResponse(GDBRemoteServerError::eErrorNoProcess);
+      // ResumeProcess reports the saved exit even if the threads are gone.
+      if (pid == m_deferred_exit_pid)
+        continue;
       NativeProcessProtocol &process = *process_it->second.process_up;
       if (!ResumeActionListStopsAllThreads(actions) && !process.CanResume())
         return SendErrorResponse(0x37);
@@ -2219,7 +2223,7 @@ GDBRemoteCommunicationServerLLGS::Handle_stop_reason(
   if (!m_current_process)
     return SendErrorResponse(02);
   if (m_deferred_exit_pid == m_current_process->GetID())
-    return SendDeferredExitReply(*m_current_process);
+    return HandleInferiorState_Exited(m_current_process);
 
   return SendStopReasonForState(*m_current_process,
                                 m_current_process->GetState(),
@@ -4587,7 +4591,13 @@ GDBRemoteCommunicationServerLLGS::Handle_QNonStop(
   } else
     return SendErrorResponse(
         Status::FromErrorString("Invalid QNonStop packet"));
-  return SendOKResponse();
+
+  PacketResult result = SendOKResponse();
+  if (result == PacketResult::Success && m_non_stop &&
+      m_deferred_exit_pid != LLDB_INVALID_PROCESS_ID)
+    return HandleInferiorState_Exited(
+        m_debugged_processes.at(m_deferred_exit_pid).process_up.get());
+  return result;
 }
 
 GDBRemoteCommunication::PacketResult

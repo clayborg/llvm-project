@@ -383,7 +383,6 @@ private:
   llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>> BuildTargetXml();
 
   PacketResult HandleInferiorState_Exited(NativeProcessProtocol *process);
-  PacketResult SendDeferredExitReply(NativeProcessProtocol &process);
 
   void HandleInferiorState_Stopped(NativeProcessProtocol *process);
 

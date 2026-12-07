@@ -61,9 +61,11 @@ public:
   using GDBRemoteCommunicationServerLLGS::Handle_C;
   using GDBRemoteCommunicationServerLLGS::Handle_c;
   using GDBRemoteCommunicationServerLLGS::Handle_qEcho;
+  using GDBRemoteCommunicationServerLLGS::Handle_QNonStop;
   using GDBRemoteCommunicationServerLLGS::Handle_stop_reason;
   using GDBRemoteCommunicationServerLLGS::Handle_vCont;
   using GDBRemoteCommunicationServerLLGS::Handle_vCont_actions;
+  using GDBRemoteCommunicationServerLLGS::Handle_vStopped;
 };
 } // namespace
 
@@ -92,10 +94,12 @@ TEST_F(GDBRemoteTest, DefersExitOfStoppedProcessUntilContinueOrStopStatus) {
        {std::pair("c", &TestServer::Handle_c),
         std::pair("C05", &TestServer::Handle_C),
         std::pair("vCont;c", &TestServer::Handle_vCont),
+        std::pair("vCont;v:p1.1", &TestServer::Handle_vCont),
         std::pair("?", &TestServer::Handle_stop_reason)}) {
     SCOPED_TRACE(request);
     MainLoop loop;
-    TestProcessManager manager(loop, {});
+    TestProcessManager manager(
+        loop, NativeProcessProtocol::Extension::resume_until_active);
     std::vector<std::string> replies;
     TestServer server(loop, manager);
     server.SetConnection(std::make_unique<MockConnection>(replies));
@@ -113,6 +117,46 @@ TEST_F(GDBRemoteTest, DefersExitOfStoppedProcessUntilContinueOrStopStatus) {
     EXPECT_EQ((server.*handler)(packet), PacketResult::Success);
     EXPECT_THAT(replies, testing::ElementsAre("$qEcho:12345#29", "$W2a#ea"));
     EXPECT_EQ(server.GetCurrentProcess(), nullptr);
+  }
+}
+
+TEST_F(GDBRemoteTest, ReportsDeferredExitWhenEnablingNonStop) {
+  class TestLoop : public MainLoop {
+  public:
+    using MainLoop::ProcessCallbacks;
+    bool TerminationRequested() const { return m_terminate_request; }
+  };
+  using PacketResult = GDBRemoteCommunication::PacketResult;
+  // The client can acknowledge the exit before or after LLGS has removed
+  // the process from its list on the next pass through the main loop.
+  for (bool ack_before_cleanup : {false, true}) {
+    SCOPED_TRACE(ack_before_cleanup);
+    TestLoop loop;
+    TestProcessManager manager(loop, {});
+    std::vector<std::string> replies;
+    TestServer server(loop, manager);
+    server.SetConnection(std::make_unique<MockConnection>(replies));
+    ASSERT_TRUE(server.AttachToProcess(1).Success());
+    server.FinishOnProcessExit(*server.GetCurrentProcess(),
+                               WaitStatus(WaitStatus::Exit, 42));
+    ASSERT_THAT(replies, testing::IsEmpty());
+
+    StringExtractorGDBRemote enable("QNonStop:1");
+    ASSERT_EQ(server.Handle_QNonStop(enable), PacketResult::Success);
+    ASSERT_THAT(replies, testing::ElementsAre(
+                             "$OK#9a", testing::StartsWith("%Stop:W2a#")));
+    if (!ack_before_cleanup)
+      loop.ProcessCallbacks();
+    EXPECT_FALSE(loop.TerminationRequested());
+
+    StringExtractorGDBRemote status("?");
+    ASSERT_EQ(server.Handle_stop_reason(status), PacketResult::Success);
+    EXPECT_EQ(replies.back(), "$W2a#ea");
+    StringExtractorGDBRemote ack("vStopped");
+    ASSERT_EQ(server.Handle_vStopped(ack), PacketResult::Success);
+    EXPECT_EQ(replies.back(), "$OK#9a");
+    loop.ProcessCallbacks();
+    EXPECT_TRUE(loop.TerminationRequested());
   }
 }
 
