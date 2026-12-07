@@ -439,8 +439,9 @@ bool ProcessNVGPUCore::DoUpdateThreadList(ThreadList &old_thread_list,
     // so stand in for it with a thread carrying the SM's error PC as its only
     // frame. This happens when no lane survived to the dump (a kernel that
     // faulted but ran to completion before the coredump was written), and
-    // when no surviving lane meets ThreadNVGPUCore's rule for taking its SM's
-    // exception: an active lane on a warp with a valid error PC.
+    // when no surviving lane may claim an exception: ThreadNVGPUCore gives one
+    // only to an active lane, the exception in its own row or, on a warp with
+    // a valid error PC, its SM's.
     llvm::Expected<nvgpu_core::SMEntry> sm_or =
         nvgpu_core::ReadAndDecode<nvgpu_core::SMEntry>(sm, core);
     if (!sm_or) {

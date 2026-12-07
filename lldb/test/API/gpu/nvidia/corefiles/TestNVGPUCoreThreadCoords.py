@@ -407,10 +407,14 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
         )
 
         warp_illegal = cudbg_exception("WARP_ILLEGAL_INSTRUCTION")
+        # The driver writes a faulting warp's exception into the row of every
+        # valid lane, so an inactive lane's row can carry it too (34). Only an
+        # active lane takes an exception, its row's or its SM's.
         cases = [
             ((31, 1, 0), True, warp_illegal, "Warp Illegal Instruction"),
             ((32, 1, 0), False, 0, None),
             ((33, 1, 0), True, 0, "Device Illegal Address"),
+            ((34, 1, 0), False, warp_illegal, None),
         ]
         for warp_id, (thread_idx, active, lane_exception, _) in enumerate(cases):
             warp = builder.add_warp(

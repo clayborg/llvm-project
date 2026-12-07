@@ -271,6 +271,11 @@ unavailable``; a single thread keeps its display name when available.
 For threads stopped by a CUDA exception, ``thread list`` shows the faulting
 instruction when available. Other threads are shown at their own PCs.
 
+A CUDA exception stops only the threads that were active in their warp when it
+faulted, in a live session and in a core file alike. The warp's other threads
+did not run the faulting instruction, so they have no stop reason, although
+their ``errorPC`` register holds the warp's error PC.
+
 Simulated module-load stops have no current GPU coordinate snapshot. Threads
 retained from an earlier real GPU stop are labeled ``CUDA thread coordinates
 unavailable`` until the next real GPU stop. These simulated stops are visible

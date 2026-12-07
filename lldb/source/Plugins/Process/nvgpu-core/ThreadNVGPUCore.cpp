@@ -169,7 +169,13 @@ ThreadNVGPUCore::ThreadNVGPUCore(Process &process, tid_t tid,
   // Determine stop attribution.
   if (!lane_entry)
     return;
-  if (lane_entry->exception != 0) {
+  // A lane's row records its warp's exception whether or not the lane ran the
+  // faulting instruction: the driver writes the warp's exception into the row
+  // of every valid lane. So a lane takes it only if its warp marks it active,
+  // the same lanes that a live session stops with the exception. Without a
+  // recorded active mask, the row's exception is all there is to go on.
+  if (lane_entry->exception != 0 &&
+      m_cuda_thread_coords.is_active.value_or(true)) {
     m_stop_attribution = StopAttribution{lane_entry->exception, false, ""};
     return;
   }
