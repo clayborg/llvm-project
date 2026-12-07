@@ -16,6 +16,7 @@
 #include "lldb/Core/Architecture.h"
 #include "lldb/Target/ExecutionContext.h"
 #include "lldb/Target/Target.h"
+#include "lldb/Target/ThreadGroup.h"
 #include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/DataExtractor.h"
 #include "lldb/Utility/RegisterValue.h"
@@ -299,6 +300,15 @@ bool GDBRemoteRegisterContext::WriteRegister(const RegisterInfo *reg_info,
                                              const RegisterValue &value) {
   DataExtractor data;
   if (value.GetData(data)) {
+    auto write_register = [this](const RegisterInfo *info,
+                                 DataExtractor &bytes) {
+      if (!WriteRegisterBytes(info, bytes, 0))
+        return false;
+      if (ThreadGroupSP group_sp = m_thread.GetSIMDThreadGroup())
+        group_sp->ThreadRegisterWasModified(info);
+      return true;
+    };
+
     if (reg_info->value_regs &&
         reg_info->value_regs[0] != LLDB_INVALID_REGNUM &&
         reg_info->value_regs[1] != LLDB_INVALID_REGNUM) {
@@ -321,14 +331,14 @@ bool GDBRemoteRegisterContext::WriteRegister(const RegisterInfo *reg_info,
         assert(parent_reg);
 
         DataExtractor parent_data{data, offset, parent_reg->byte_size};
-        if (!WriteRegisterBytes(parent_reg, parent_data, 0))
+        if (!write_register(parent_reg, parent_data))
           return false;
         offset += parent_reg->byte_size;
       }
       assert(offset == combined_size);
       return true;
     } else
-      return WriteRegisterBytes(reg_info, data, 0);
+      return write_register(reg_info, data);
   }
   return false;
 }

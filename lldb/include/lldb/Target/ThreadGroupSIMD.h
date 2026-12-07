@@ -33,7 +33,7 @@ public:
   /// When a register was modified, we might need to invalidate this same
   /// register in other threads in the SIMD group if the register is SIMD
   /// scoped.
-  void ThreadRegisterWasModified(RegisterInfo *info) override;
+  void ThreadRegisterWasModified(const RegisterInfo *info) override;
 };
 
 } // namespace lldb_private

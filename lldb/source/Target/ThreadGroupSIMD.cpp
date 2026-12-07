@@ -14,7 +14,7 @@
 using namespace lldb;
 using namespace lldb_private;
 
-void ThreadGroupSIMD::ThreadRegisterWasModified(RegisterInfo *info) {
+void ThreadGroupSIMD::ThreadRegisterWasModified(const RegisterInfo *info) {
   ABISP abi_sp = GetABI();
   // See if the register is SIMD scoped. If so, then every thread in SIMD group
   // needs to invalidate this register.
