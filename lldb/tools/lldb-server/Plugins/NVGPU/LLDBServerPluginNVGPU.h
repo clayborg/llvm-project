@@ -175,18 +175,21 @@ private:
   /// error if it is waiting for a stop reply, and the native process stops too
   /// unless NVGPU_DISABLE_CPU_STOP_ON_GPU_STOP=1.
   ///
-  /// If native exit has already been observed, log the fault and return
-  /// without reporting a stop.
+  /// If native exit has already been observed, log the fault and stop using
+  /// the debugger API without reporting a stop.
   ///
   /// \param[in] description
   ///     What went wrong, which the stop shows.
   void ReportDebuggerAPIFault(std::string description);
 
   /// Drain the event queue while the GPU is running. One notification can
-  /// cover several events. Acknowledge the events before publishing a
-  /// suspension stop. A module-load stop is acknowledged on resume, as
-  /// described in the ProcessNVGPU class comment. If a resume or interrupt
-  /// deferred a stop, report that stop before draining any events.
+  /// cover several events. For a suspension, read the state of the devices,
+  /// then acknowledge the events, then publish the stop: acknowledging lets
+  /// the host threads that the earlier events hold go on, and the stop must
+  /// not go out if the acknowledgement fails. A module-load stop is
+  /// acknowledged on resume, as described in the ProcessNVGPU class comment.
+  /// If a resume or interrupt deferred a stop, report that stop before
+  /// draining any events.
   ///
   /// \return
   ///     A failure for the caller to report as a debugger API fault, or

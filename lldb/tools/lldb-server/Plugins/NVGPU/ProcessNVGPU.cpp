@@ -759,9 +759,13 @@ void ProcessNVGPU::ReportFallbackStop(llvm::StringRef description) {
 }
 
 void ProcessNVGPU::OnDebuggerAPIFault(std::string description) {
+  MarkDebuggerAPIFaulted(std::move(description));
+  ReportFallbackStop(*m_api_fault);
+}
+
+void ProcessNVGPU::MarkDebuggerAPIFaulted(std::string description) {
   ClearDebuggerAPI();
   m_api_fault = std::move(description);
-  ReportFallbackStop(*m_api_fault);
 }
 
 ProcessNVGPU::Extension ProcessNVGPU::Manager::GetSupportedExtensions() const {

@@ -74,3 +74,29 @@ TEST_F(ProcessNVGPUTest, ClearDebuggerAPIDropsTheDeferredStop) {
   EXPECT_FALSE(m_process->HandleDeferredStop());
   EXPECT_EQ(m_process->GetState(), eStateRunning);
 }
+
+TEST_F(ProcessNVGPUTest, MarkDebuggerAPIFaultedReportsNoStop) {
+  // A resume without the API queues a stop. A fault that comes after the
+  // application exited drops it along with the API, and reports none.
+  Resume();
+  m_process->MarkDebuggerAPIFaulted("fault after the application exited");
+  EXPECT_TRUE(m_process->HasDebuggerAPIFaulted());
+  EXPECT_EQ(m_process->GetDebuggerAPI(), nullptr);
+  // The strict delegate fails the test on a stop.
+  EXPECT_FALSE(m_process->HandleDeferredStop());
+  EXPECT_EQ(m_process->GetState(), eStateRunning);
+
+  // A later request that needs the API fails with the fault.
+  m_process->SetState(eStateStopped, /*notify_delegates=*/false);
+  Resume();
+  EXPECT_CALL(m_delegate, ProcessStateChanged(m_process.get(), eStateStopped));
+  EXPECT_TRUE(m_process->HandleDeferredStop());
+  Mock::VerifyAndClearExpectations(&m_delegate);
+  ThreadStopInfo stop_info;
+  std::string description;
+  NativeThreadProtocol *thread = m_process->GetThreadAtIndex(0);
+  ASSERT_NE(thread, nullptr);
+  ASSERT_TRUE(thread->GetStopReason(stop_info, description));
+  EXPECT_EQ(stop_info.reason, eStopReasonException);
+  EXPECT_THAT(description, HasSubstr("fault after the application exited"));
+}

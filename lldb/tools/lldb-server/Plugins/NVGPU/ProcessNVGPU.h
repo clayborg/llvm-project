@@ -434,8 +434,10 @@ public:
   /// suspended every device. The event drain handles it only while the GPU
   /// process is running, that is, while the client waits for a stop.
   ///
-  /// Reads the state of the devices and prepares a stop. If the event drain
-  /// has not observed native exit, it calls Halt() for Interrupted or Stopped.
+  /// Reads the state of the devices and prepares a stop. The event drain
+  /// calls this before acknowledging the events, and calls Halt() for
+  /// Interrupted or Stopped once the acknowledgement succeeds, unless it has
+  /// observed native exit by then.
   /// While the client waits for the stop that answers its interrupt, or
   /// StopAfterAttach waits for the stop that ends a late attach, the selected
   /// thread stops with SIGSTOP, unless a thread hit a breakpoint or raised an
@@ -464,6 +466,15 @@ public:
   /// \param[in] description
   ///     What went wrong, which the stop shows.
   void OnDebuggerAPIFault(std::string description);
+
+  /// Mark the debugger API faulted and stop using it, as OnDebuggerAPIFault
+  /// does, but report no stop, for a fault that comes after the application
+  /// has exited: the stop would race the exit that ends this process. Until
+  /// then, requests that need the API fail with \a description.
+  ///
+  /// \param[in] description
+  ///     What went wrong.
+  void MarkDebuggerAPIFaulted(std::string description);
 
   /// \return
   ///     True once the debugger API has faulted. Calling into it after that can
@@ -587,7 +598,7 @@ private:
   ProcessInstanceInfo m_process_info;
   CUDBGAPI m_api;
   /// What went wrong when the debugger API faulted, after which this process
-  /// stopped using it. See OnDebuggerAPIFault.
+  /// stopped using it. See OnDebuggerAPIFault and MarkDebuggerAPIFaulted.
   std::optional<std::string> m_api_fault;
   /// API version in use with the live driver, for runtime gating of
   /// version-specific API calls.

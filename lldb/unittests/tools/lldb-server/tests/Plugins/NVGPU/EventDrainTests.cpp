@@ -137,12 +137,20 @@ private:
   const Pipe &m_attach_pipe;
 };
 
-class TestRemoteClient
+struct TestRemoteClient
     : public process_gdb_remote::GDBRemoteCommunicationClient {
-public:
   using GDBRemoteCommunicationClient::ReadPacket;
   using GDBRemoteCommunicationClient::SendPacketNoLock;
   using GDBRemoteCommunicationClient::SendRawPacketNoLock;
+};
+
+// Give the test the GPU process, which only the GPU loop thread may use.
+struct TestPluginNVGPU : public LLDBServerPluginNVGPU {
+  using LLDBServerPluginNVGPU::LLDBServerPluginNVGPU;
+
+  ProcessNVGPU *GetGPUProcessForTest() {
+    return static_cast<ProcessNVGPU *>(m_gdb_server->GetCurrentProcess());
+  }
 };
 
 class NVGPUEventDrainTest : public testing::Test {
@@ -150,10 +158,12 @@ protected:
   enum class Scenario {
     FailedAck,
     SuccessfulAck,
+    FailedDeviceSnapshot,
     InternalError,
     ExitDuringEventFetch,
     ExitDuringCubinFetch,
     ExitDuringDeviceSnapshot,
+    ExitDuringAcknowledgement,
     StaleSuspension
   };
 
@@ -183,14 +193,17 @@ protected:
     const std::string stop = ReadPacket();
     ASSERT_THAT(stop, StartsWith("T"));
     EXPECT_THAT(stop, HasSubstr("reason:exception;"));
-    const auto description =
+    const llvm::StringRef description =
         llvm::StringRef(stop).split("description:").second.split(';').first;
     EXPECT_THAT(llvm::fromHex(description), HasSubstr(message));
 
-    // Join the GPU loop so an acknowledgement after the stop is counted too.
-    m_plugin.reset();
+    JoinGPULoop();
     EXPECT_EQ(m_acknowledgements.load(), expected_acks);
   }
+
+  // Join the GPU loop, so that an acknowledgement after the stop is counted
+  // too.
+  void JoinGPULoop() { m_plugin.reset(); }
 
   void TearDown() override {
     m_plugin.reset();
@@ -200,7 +213,13 @@ protected:
 
   Predicate<bool> m_initial_drain_complete{false};
   std::atomic<unsigned> m_acknowledgements{0};
-  std::atomic<unsigned> m_acknowledgements_at_snapshot{0};
+  // How many acknowledgements came before the device state was read, or -1
+  // until it is read.
+  std::atomic<int> m_acknowledgements_at_snapshot{-1};
+  // What the GPU process looked like between a debugger API fault after
+  // native exit and the report of the exit.
+  std::atomic<bool> m_seen_before_exit{false};
+  std::atomic<bool> m_api_faulted_before_exit{false};
 
 private:
   static CUDBGAPI_st MakeDebuggerAPI();
@@ -217,8 +236,8 @@ private:
   TestNativeManager m_native_manager{m_native_loop, m_attach_pipe};
   GDBRemoteCommunicationServerLLGS m_native_server{
       m_native_loop, m_native_manager, "nvgpu-test-native"};
-  std::unique_ptr<LLDBServerPluginNVGPU> m_plugin;
-  LLDBServerPluginNVGPU *m_plugin_to_exit = nullptr;
+  std::unique_ptr<TestPluginNVGPU> m_plugin;
+  TestPluginNVGPU *m_plugin_to_exit = nullptr;
   Scenario m_scenario = Scenario::FailedAck;
   TestRemoteClient m_client;
 };
@@ -237,7 +256,9 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
     const Scenario scenario = s_active_test->m_scenario;
     const bool has_device = scenario == Scenario::FailedAck ||
                             scenario == Scenario::SuccessfulAck ||
-                            scenario == Scenario::ExitDuringDeviceSnapshot;
+                            scenario == Scenario::FailedDeviceSnapshot ||
+                            scenario == Scenario::ExitDuringDeviceSnapshot ||
+                            scenario == Scenario::ExitDuringAcknowledgement;
     *count = has_device ? 1 : 0;
     return CUDBG_SUCCESS;
   };
@@ -257,8 +278,8 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
   api.getDeviceInfo = [](uint32_t, CUDBGDeviceInfoQueryType_t query,
                          void *buffer, uint32_t size, uint32_t *length) {
     NVGPUEventDrainTest &test = *s_active_test;
-    EXPECT_NE(test.m_scenario, Scenario::FailedAck)
-        << "A failed acknowledgement must skip the device snapshot";
+    if (test.m_scenario == Scenario::FailedDeviceSnapshot)
+      return CUDBG_ERROR_COMMUNICATION_FAILURE;
     DataEncoder encoded;
     encoded.AppendU32(query);
     encoded.AppendU32(1u << CUDBG_DEVICE_ATTRIBUTE_SM_ACTIVE_MASK);
@@ -268,7 +289,8 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
     *length = data.CopyData(0, size, buffer);
     if (*length != encoded.GetByteSize())
       return CUDBG_ERROR_INVALID_ARGS;
-    test.m_acknowledgements_at_snapshot = test.m_acknowledgements.load();
+    test.m_acknowledgements_at_snapshot =
+        static_cast<int>(test.m_acknowledgements.load());
     if (test.m_scenario == Scenario::ExitDuringDeviceSnapshot)
       test.m_plugin_to_exit->NativeProcessDidExit(
           WaitStatus(WaitStatus::Exit, 0));
@@ -309,6 +331,20 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
       return CUDBG_ERROR_NO_EVENT_AVAILABLE;
     }
     if (test.m_scenario == Scenario::ExitDuringEventFetch) {
+      // Look at the GPU process once the drain has reported the fault, before
+      // the exit that NativeProcessDidExit queues as a pending callback. The
+      // loop runs its callbacks in time order once the drain returns, and
+      // pending callbacks are due at the epoch, so this one goes first.
+      test.m_gpu_loop.AddCallback(
+          [&test](MainLoopBase &) {
+            ProcessNVGPU *gpu = test.m_plugin_to_exit->GetGPUProcessForTest();
+            if (!gpu || gpu->GetState() == eStateExited)
+              return;
+            test.m_seen_before_exit = true;
+            test.m_api_faulted_before_exit =
+                gpu->HasDebuggerAPIFaulted() && !gpu->GetDebuggerAPI();
+          },
+          MainLoopBase::TimePoint() - std::chrono::nanoseconds(1));
       test.m_plugin_to_exit->NativeProcessDidExit(
           WaitStatus(WaitStatus::Exit, 0));
       return CUDBG_ERROR_INTERNAL;
@@ -320,7 +356,7 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
   };
   api.getElfImageByHandle = [](uint32_t, uint64_t, CUDBGElfImageType,
                                void *buffer, uint64_t size) {
-    const auto header = MakeTestELFHeader();
+    const llvm::object::ELF64LE::Ehdr header = MakeTestELFHeader();
     DataExtractor image(&header, sizeof(header), eByteOrderLittle, 8);
     if (image.CopyData(0, size, buffer) != size)
       return CUDBG_ERROR_INVALID_ARGS;
@@ -332,6 +368,13 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
   api.acknowledgeSyncEvents = [] {
     NVGPUEventDrainTest &test = *s_active_test;
     unsigned acknowledgements = ++test.m_acknowledgements;
+    if (test.m_scenario == Scenario::ExitDuringAcknowledgement) {
+      // A host thread that the acknowledgement lets go on ends the
+      // application.
+      test.m_plugin_to_exit->NativeProcessDidExit(
+          WaitStatus(WaitStatus::Exit, 0));
+      return CUDBG_SUCCESS;
+    }
     if (test.m_scenario == Scenario::SuccessfulAck ||
         test.m_scenario == Scenario::ExitDuringDeviceSnapshot)
       return CUDBG_SUCCESS;
@@ -359,16 +402,16 @@ void NVGPUEventDrainTest::ConnectAndContinue(Scenario scenario) {
                     llvm::Succeeded());
 
   std::string load_error;
-  auto library = llvm::sys::DynamicLibrary::getPermanentLibrary(
-      TEST_DEBUGGER_API_LIBRARY, &load_error);
+  llvm::sys::DynamicLibrary library =
+      llvm::sys::DynamicLibrary::getPermanentLibrary(TEST_DEBUGGER_API_LIBRARY,
+                                                     &load_error);
   ASSERT_TRUE(library.isValid()) << load_error;
   auto set_test_table = reinterpret_cast<decltype(&SetDebuggerAPITestTable)>(
       library.getAddressOfSymbol("SetDebuggerAPITestTable"));
   ASSERT_NE(set_test_table, nullptr);
   set_test_table(&m_api);
 
-  m_plugin =
-      std::make_unique<LLDBServerPluginNVGPU>(m_native_server, m_gpu_loop);
+  m_plugin = std::make_unique<TestPluginNVGPU>(m_native_server, m_gpu_loop);
   // All callback state is initialized before the plug-in starts the GPU loop.
   m_scenario = scenario;
   m_plugin_to_exit = m_plugin.get();
@@ -376,7 +419,7 @@ void NVGPUEventDrainTest::ConnectAndContinue(Scenario scenario) {
   GPUPluginBreakpointHitArgs args("nvgpu");
   args.breakpoint.name_info = GPUBreakpointByName{
       TEST_DEBUGGER_API_LIBRARY, "cudbgReportAttachProcedureFinished"};
-  for (auto name : CUDADebuggerAPI::GetLateAttachSymbolNames()) {
+  for (llvm::StringLiteral name : CUDADebuggerAPI::GetLateAttachSymbolNames()) {
     const addr_t address = name == "cudbgInitiateDebuggerAttachProcedureFd"
                                ? s_attach_fd_address
                                : 1;
@@ -385,7 +428,8 @@ void NVGPUEventDrainTest::ConnectAndContinue(Scenario scenario) {
   m_plugin->SetRequestedSymbols(args.symbol_values);
   args.symbol_values.push_back({"cudbgResumeForAttachDetach", 1});
   args.symbol_values.push_back({"cudbgIpcFlag", 1});
-  auto response = m_plugin->BreakpointWasHit(args);
+  llvm::Expected<GPUPluginBreakpointHitResponse> response =
+      m_plugin->BreakpointWasHit(args);
   ASSERT_THAT_EXPECTED(response, llvm::Succeeded());
   ASSERT_TRUE(response->actions.connect_info);
 
@@ -405,6 +449,15 @@ TEST_F(NVGPUEventDrainTest, ReportsAcknowledgementFailureBeforeSuspension) {
   ASSERT_NO_FATAL_FAILURE(ConnectAndContinue());
   ExpectDebuggerAPIFault("Failed to acknowledge CUDA Debugger API events",
                          /*expected_acks=*/1);
+  // The fault replaces the stop that the device state was read for.
+  EXPECT_EQ(m_acknowledgements_at_snapshot.load(), 0);
+}
+
+TEST_F(NVGPUEventDrainTest, ReportsDeviceSnapshotFailureWithoutAcknowledging) {
+  ASSERT_NO_FATAL_FAILURE(ConnectAndContinue(Scenario::FailedDeviceSnapshot));
+  ExpectDebuggerAPIFault("Failed to read the state of CUDA device 0. "
+                         "CUDBG_ERROR_COMMUNICATION_FAILURE",
+                         /*expected_acks=*/0);
 }
 
 TEST_F(NVGPUEventDrainTest, ReportsInternalErrorWithoutAcknowledging) {
@@ -414,21 +467,34 @@ TEST_F(NVGPUEventDrainTest, ReportsInternalErrorWithoutAcknowledging) {
       /*expected_acks=*/0);
 }
 
-TEST_F(NVGPUEventDrainTest, AcknowledgesSuspensionBeforeReportingStop) {
+TEST_F(NVGPUEventDrainTest, ReadsDevicesBeforeAcknowledgingSuspension) {
   ASSERT_NO_FATAL_FAILURE(ConnectAndContinue(Scenario::SuccessfulAck));
   const std::string stop = ReadPacket();
   ASSERT_THAT(stop, StartsWith("T"));
   // The snapshot has no active SMs, so the stop reports the fallback thread.
-  const auto description =
+  const llvm::StringRef description =
       llvm::StringRef(stop).split("description:").second.split(';').first;
   EXPECT_EQ(llvm::fromHex(description), "No threads found");
-  EXPECT_EQ(m_acknowledgements_at_snapshot.load(), 1u);
+  // Acknowledging lets the host threads that earlier events hold go on, and
+  // one that ends the application would make the device state unreadable.
+  EXPECT_EQ(m_acknowledgements_at_snapshot.load(), 0);
+  JoinGPULoop();
+  EXPECT_EQ(m_acknowledgements.load(), 1u);
 }
 
 TEST_F(NVGPUEventDrainTest, NativeExitTakesPrecedenceOverEventFetchError) {
   ASSERT_NO_FATAL_FAILURE(ConnectAndContinue(Scenario::ExitDuringEventFetch));
   EXPECT_THAT(ReadPacket(), StartsWith("W00"));
   EXPECT_EQ(m_acknowledgements.load(), 0u);
+}
+
+TEST_F(NVGPUEventDrainTest, StopsUsingFaultedAPIAfterNativeExit) {
+  ASSERT_NO_FATAL_FAILURE(ConnectAndContinue(Scenario::ExitDuringEventFetch));
+  EXPECT_THAT(ReadPacket(), StartsWith("W00"));
+  // The exit takes the place of the stop for the fault, but until the exit is
+  // reported, requests that the GPU server handles must not reach the API.
+  ASSERT_TRUE(m_seen_before_exit.load());
+  EXPECT_TRUE(m_api_faulted_before_exit.load());
 }
 
 TEST_F(NVGPUEventDrainTest, NativeExitTakesPrecedenceOverModuleLoad) {
@@ -441,7 +507,15 @@ TEST_F(NVGPUEventDrainTest, NativeExitTakesPrecedenceOverSuspensionStop) {
   ASSERT_NO_FATAL_FAILURE(
       ConnectAndContinue(Scenario::ExitDuringDeviceSnapshot));
   EXPECT_THAT(ReadPacket(), StartsWith("W00"));
-  EXPECT_EQ(m_acknowledgements_at_snapshot.load(), 1u);
+  EXPECT_EQ(m_acknowledgements_at_snapshot.load(), 0);
+  EXPECT_EQ(m_acknowledgements.load(), 0u);
+}
+
+TEST_F(NVGPUEventDrainTest, NativeExitTakesPrecedenceOverAcknowledgedStop) {
+  ASSERT_NO_FATAL_FAILURE(
+      ConnectAndContinue(Scenario::ExitDuringAcknowledgement));
+  EXPECT_THAT(ReadPacket(), StartsWith("W00"));
+  EXPECT_EQ(m_acknowledgements_at_snapshot.load(), 0);
   EXPECT_EQ(m_acknowledgements.load(), 1u);
 }
 
