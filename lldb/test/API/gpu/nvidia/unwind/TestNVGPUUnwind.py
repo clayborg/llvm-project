@@ -4,7 +4,6 @@ Test NVGPU stack unwinding in various scenarios.
 
 import lldb
 from lldbsuite.test import lldbutil
-from lldbsuite.test.decorators import expectedFailureAll
 from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
@@ -239,9 +238,6 @@ class TestNVGPUUnwind(NVGPUTestCaseBase):
                 "pc of frame 2",
             )
 
-    @expectedFailureAll(
-        "a write to an outer frame's pc that is in RA changes only its low half"
-    )
     def test_write_return_address_in_ra(self):
         """The pc of the frame one level up is the return address of the
         innermost function, which is still in RA. A write to it changes both

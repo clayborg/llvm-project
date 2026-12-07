@@ -316,11 +316,10 @@ LLDB writes ``RA`` as ``R20`` and then ``R21``, so a write that fails part way
 leaves ``RA`` half changed.
 
 Only the innermost frame's ``PC`` is read-only. In an outer frame, ``pc`` is a
-return address. One that a callee saved in the thread's local memory can be
-written, like the other registers saved there. The return address of the
-innermost function may still be in ``RA``. A write to its caller's ``pc`` then
-changes only the low 32 bits of the address; write ``RA`` in the innermost
-frame instead.
+return address, and can be written. LLDB writes it where it is: in the thread's
+local memory if a callee saved it there, like the other registers saved there,
+or in ``RA`` if it is the return address of the innermost function, which has
+not saved it yet.
 
 An expression can assign a variable that lives in one register, such as an
 ``int``, with two limits:
