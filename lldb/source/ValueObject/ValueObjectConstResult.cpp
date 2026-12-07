@@ -265,6 +265,12 @@ ConstString ValueObjectConstResult::GetDisplayTypeName() {
   return GetCompilerType().GetDisplayTypeName();
 }
 
+std::optional<uint64_t> ValueObjectConstResult::GetChildAddressSpace() {
+  if (m_pointee_address_space)
+    return m_pointee_address_space;
+  return ValueObject::GetChildAddressSpace();
+}
+
 bool ValueObjectConstResult::UpdateValue() {
   // Const value is always valid
   SetValueIsValid(true);

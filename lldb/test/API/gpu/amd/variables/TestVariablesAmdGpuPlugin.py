@@ -158,3 +158,11 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
 
         # shared_ptr points to shared_array[5] in shared memory.
         self.check_variable(lane_1, "*shared_ptr", "*(shared_ptr) = 5")
+
+        # Taking a variable's address points into its address space.
+        self.check_variable(lane_1, "*&thread_array[2]", "*(&[2]) = 3")
+        self.check_variable(lane_1, "*&shared_array[5]", "*(&[5]) = 5")
+        self.check_variable(lane_1, "(&thread_struct)->y", "&thread_struct->y = 20")
+
+        # output is stored in private memory and points to global memory.
+        self.check_variable(lane_1, "**&output", "*(*(&output)) = 5000")

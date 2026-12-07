@@ -2900,6 +2900,11 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
             exe_ctx.GetBestExecutionContextScope(),
             compiler_type.GetPointerType(), ConstString(name.c_str()), buffer,
             endian::InlHostByteOrder(), exe_ctx.GetAddressByteSize());
+        // The address is in this value's address space, such as private or
+        // local memory on AMDGPU, so read the pointee there.
+        if (std::optional<uint64_t> address_space = GetAddressSpace())
+          static_cast<ValueObjectConstResult &>(*m_addr_of_valobj_sp)
+              .SetPointeeAddressSpace(*address_space);
       }
     } break;
     default:
