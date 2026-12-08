@@ -8,6 +8,7 @@ unloads a module and loads another at the same address.
 """
 
 import json
+import os
 import re
 
 import lldb
@@ -302,12 +303,18 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         self.gpu_responder.queue_dyld_stop(list(entries))
         self.assertSuccess(self.gpu_process.Continue())
 
-    def assertModuleAt(self, load_address, filename):
+    def module_at(self, load_address):
+        """The module with a section loaded at `load_address`."""
         resolved = self.gpu_target.ResolveLoadAddress(load_address)
         self.assertTrue(
             resolved.GetSection().IsValid(), f"nothing at {load_address:#x}"
         )
-        self.assertEqual(resolved.GetModule().GetFileSpec().GetFilename(), filename)
+        return resolved.GetModule()
+
+    def assertModuleAt(self, load_address, filename):
+        self.assertEqual(
+            self.module_at(load_address).GetFileSpec().GetFilename(), filename
+        )
 
     def assertNothingAt(self, load_address):
         resolved = self.gpu_target.ResolveLoadAddress(load_address)
@@ -466,6 +473,26 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
             self.breakpoint_packets(),
             [("Z0", "40000"), ("z0", "40000"), ("Z0", "50000")],
         )
+
+    def test_load_reads_a_changed_file_again(self):
+        """The file of a library can change between its unload and its next
+        load. The load must read the file again instead of taking back the
+        module of the old file."""
+        obj_path, _ = self.build_elf("changing.elf")
+        self.connect_cpu_and_gpu()
+        self.dyld_stop(self.load_entry(obj_path, 0x40000))
+        self.dyld_stop(self.unload_entry(obj_path, 0x40000))
+
+        # Replace the file rather than write over it, because lldb can map the
+        # old one. lldb compares modification times, so make them differ.
+        new_path, _ = self.build_elf(
+            "changed.elf", ELF_YAML.replace("second_fn", "reloaded_fn")
+        )
+        os.replace(new_path, obj_path)
+        mtime = os.stat(obj_path).st_mtime_ns + 10**9
+        os.utime(obj_path, ns=(mtime, mtime))
+        self.dyld_stop(self.load_entry(obj_path, 0x40000))
+        self.assertTrue(self.module_at(0x40000).FindSymbol("reloaded_fn").IsValid())
 
     def test_section_loaded_by_later_reply(self):
         """A later reply can load one more section of a module that is already
@@ -691,9 +718,9 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         """Each GPU can load its own copy of one file, at its own addresses.
         lldb must make a module for each copy, so that a breakpoint gets a
         location and a breakpoint site in each. An unload with a load address
-        must remove only the copy loaded there. A copy loaded again next to the
-        other one gets a new module, and the breakpoint must not keep a location
-        in the module that the new one replaces."""
+        must remove only the copy loaded there. The next load, even at other
+        addresses, must take back the unloaded module with its breakpoint
+        location. A load of one more copy must make another module."""
         obj_path, _ = self.build_elf("shared.elf")
         self.connect_cpu_and_gpu()
         bp = self.gpu_target.BreakpointCreateByName("kernel_fn")
@@ -703,24 +730,71 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         # A load at the addresses of a copy reuses its module.
         self.dyld_stop(self.load_entry(obj_path, 0x50000))
         self.assertEqual(self.gpu_target.GetNumModules(), 2)
-        self.assertModuleAt(0x40000, "shared.elf")
-        self.assertModuleAt(0x50000, "shared.elf")
+        first = self.module_at(0x40000)
+        second = self.module_at(0x50000)
+        self.assertNotEqual(first, second)
         self.assertLocations(bp, total=2, resolved=2)
 
-        self.dyld_stop(self.unload_entry(obj_path, 0x40000))
+        # The unload must look past the copy that the target lists first.
+        self.dyld_stop(self.unload_entry(obj_path, 0x50000))
         self.assertEqual(self.gpu_target.GetNumModules(), 1)
-        self.assertNothingAt(0x40000)
-        self.assertModuleAt(0x50000, "shared.elf")
-        self.assertLocations(bp, total=1, resolved=1)
+        self.assertNothingAt(0x50000)
+        self.assertEqual(self.module_at(0x40000), first)
+        self.assertLocations(bp, total=2, resolved=1)
 
-        self.dyld_stop(self.load_entry(obj_path, 0x40000))
-        self.assertEqual(self.gpu_target.GetNumModules(), 2)
-        self.assertModuleAt(0x40000, "shared.elf")
+        self.dyld_stop(self.load_entry(obj_path, 0x60000))
+        self.assertEqual(self.module_at(0x60000), second)
         self.assertLocations(bp, total=2, resolved=2)
+
+        self.dyld_stop(self.load_entry(obj_path, 0x50000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 3)
+        self.assertEqual(self.module_at(0x60000), second)
+        self.assertNotIn(self.module_at(0x50000), (first, second))
+        self.assertLocations(bp, total=3, resolved=3)
         self.assertEqual(
             self.breakpoint_packets(),
-            [("Z0", "40000"), ("Z0", "50000"), ("z0", "40000"), ("Z0", "40000")],
+            [
+                ("Z0", "40000"),
+                ("Z0", "50000"),
+                ("z0", "50000"),
+                ("Z0", "60000"),
+                ("Z0", "50000"),
+            ],
         )
+
+    def test_file_copies_unloaded_in_one_reply_come_back(self):
+        """A plug-in can unload every copy of a file in one reply, in the order
+        that it loaded them, and load them again in another order. Each load
+        must take back the module unloaded from its addresses, even after lldb
+        frees the modules that only the shared module cache holds. The
+        breakpoint locations must keep their IDs and conditions."""
+        obj_path, _ = self.build_elf("shared.elf")
+        self.connect_cpu_and_gpu()
+        bp = self.gpu_target.BreakpointCreateByName("kernel_fn")
+        addresses = [0x40000, 0x50000]
+
+        self.dyld_stop(*[self.load_entry(obj_path, address) for address in addresses])
+        self.assertLocations(bp, total=2, resolved=2)
+        # Name the copy of each location in its condition.
+        for location in bp:
+            location.SetCondition(f"copy == {location.GetLoadAddress():#x}")
+        location_ids = [location.GetID() for location in bp]
+
+        self.dyld_stop(*[self.unload_entry(obj_path, address) for address in addresses])
+        self.assertEqual(self.gpu_target.GetNumModules(), 0)
+        self.assertLocations(bp, total=2, resolved=0)
+
+        lldb.SBDebugger.MemoryPressureDetected()
+        self.dyld_stop(
+            *[self.load_entry(obj_path, address) for address in reversed(addresses)]
+        )
+        self.assertEqual(self.gpu_target.GetNumModules(), 2)
+        self.assertLocations(bp, total=2, resolved=2)
+        self.assertEqual([location.GetID() for location in bp], location_ids)
+        for location in bp:
+            self.assertEqual(
+                location.GetCondition(), f"copy == {location.GetLoadAddress():#x}"
+            )
 
     def test_memory_image_loaded_by_two_gpus_in_one_reply(self):
         """One reply can load a copy of an in-memory image for each GPU, under
@@ -780,4 +854,4 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         self.assertEqual(self.gpu_target.GetNumModules(), 1)
         self.assertNothingAt(0x40000)
         self.assertModuleAt(0x50000, "host.elf")
-        self.assertLocations(bp, total=1, resolved=1)
+        self.assertLocations(bp, total=2, resolved=1)

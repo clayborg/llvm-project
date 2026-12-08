@@ -15,7 +15,9 @@
 #include "lldb/Utility/GPUGDBRemotePackets.h"
 #include "lldb/Utility/UUID.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 
+#include <optional>
 #include <vector>
 
 /// A dynamic loader class for lldb-server GPU plug-ins.
@@ -92,10 +94,42 @@ private:
   llvm::Expected<lldb::DataBufferSP>
   ReadMemoryImage(const lldb_private::GPUDynamicLoaderLibraryInfo &info) const;
 
-  /// Modules that this loader removed from the target. Values, types and
+  /// Take back a module read from a file that this loader removed from the
+  /// target. The module keeps its breakpoint locations.
+  ///
+  /// \param[in] module_spec
+  ///     The library to load.
+  ///
+  /// \param[in] load_address
+  ///     The load address of the entry, if it has one. A module unloaded from
+  ///     this address comes first.
+  ///
+  /// \return
+  ///     The module, or an empty pointer if this loader removed no module
+  ///     that matches \a module_spec. A module whose file has changed does
+  ///     not match.
+  lldb::ModuleSP TakeUnloadedModule(const lldb_private::ModuleSpec &module_spec,
+                                    std::optional<lldb::addr_t> load_address);
+
+  /// Modules that this loader made from memory images. Values, types and
   /// expression results can point into a module without owning it, so the
-  /// loader keeps these allocated until the process goes away.
-  std::vector<lldb::ModuleSP> m_unloaded_modules;
+  /// loader keeps these allocated until the process goes away. A load never
+  /// takes one back, because a new image can have the name of an old one.
+  llvm::DenseMap<const lldb_private::Module *, lldb::ModuleSP> m_memory_modules;
+
+  /// A module read from a file that this loader removed from the target.
+  struct UnloadedModule {
+    lldb::ModuleSP module_sp;
+    /// The offset that the module's sections were loaded at.
+    std::optional<lldb::addr_t> load_offset;
+  };
+
+  /// Modules read from files that this loader removed from the target. A
+  /// later load of the library takes one back, so a file has no more modules
+  /// than the most copies of it that were loaded at once. This also keeps
+  /// them allocated when lldb frees the modules that only the shared module
+  /// cache holds.
+  std::vector<UnloadedModule> m_unloaded_file_modules;
 };
 
 #endif // LLDB_SOURCE_PLUGINS_DYNAMICLOADER_STATIC_DYNAMICLOADERGDBREMOTEGPU_H

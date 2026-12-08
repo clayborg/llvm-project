@@ -216,11 +216,16 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
                    info.pathname);
           continue;
         }
+        m_memory_modules.try_emplace(module_sp.get(), module_sp);
+        target.GetImages().Append(module_sp, /*notify=*/false);
+      } else if (ModuleSP unloaded_sp =
+                     TakeUnloadedModule(module_spec, info.load_address)) {
+        module_sp = std::move(unloaded_sp);
         target.GetImages().Append(module_sp, /*notify=*/false);
       } else if (other_copy_sp) {
-        // The shared module cache keeps one module per file, and the copy that
-        // is already loaded has it. So this copy gets a module outside the
-        // cache.
+        // Target::GetOrCreateModule can return the module of a loaded copy,
+        // from the target or from the shared module cache, which keeps one
+        // module per file. So this copy gets a module outside the cache.
         ModuleSpec copy_spec(module_spec);
         copy_spec.GetFileSpec() = other_copy_sp->GetFileSpec();
         copy_spec.GetPlatformFileSpec() = other_copy_sp->GetPlatformFileSpec();
@@ -345,42 +350,57 @@ void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
     LLDB_LOG(log, "Unloading module \"{0}\"", info.pathname);
     ModuleList matching_module_list;
     target.GetImages().FindModules(module_spec, matching_module_list);
-    std::vector<ModuleSP> removed_modules;
-    bool other_copy_loaded = false;
+    bool removed = false;
     for (const ModuleSP &module_sp : matching_module_list.Modules()) {
       // Leave the other copies of the library loaded.
-      if (!IsCopyNamedBy(target, *module_sp, info)) {
-        other_copy_loaded = true;
+      if (!IsCopyNamedBy(target, *module_sp, info))
         continue;
-      }
+      std::optional<addr_t> load_offset = GetLoadOffset(target, *module_sp);
       // Remove before notifying so eBroadcastBitModulesUnloaded listeners see
       // the updated image list.
-      if (target.GetImages().Remove(module_sp, /*notify=*/false))
-        removed_modules.push_back(module_sp);
-    }
-    if (removed_modules.empty())
-      LLDB_LOG(log, "No module to unload for \"{0}\"", info.pathname);
-
-    for (const ModuleSP &module_sp : removed_modules) {
-      // Keep the module allocated (see m_unloaded_modules). A module read from
-      // a file comes back as the same Module at a reload, so it can be
-      // unloaded more than once.
-      if (!llvm::is_contained(m_unloaded_modules, module_sp))
-        m_unloaded_modules.push_back(module_sp);
-      // A cached module comes back as the same Module when it is loaded again,
-      // so keep its unresolved breakpoint locations and their options. An
-      // in-memory module never comes back, so delete its locations. Delete
-      // them too when another copy of the library stays loaded, because the
-      // next load of this copy makes a new module. The breakpoints resolve
-      // again in the module of the next load.
-      if (!other_copy_loaded && ModuleList::ModuleIsInCache(module_sp.get()))
-        reloadable_module_list.Append(module_sp);
-      else
+      if (!target.GetImages().Remove(module_sp, /*notify=*/false))
+        continue;
+      removed = true;
+      // A module made from memory never comes back, so delete its breakpoint
+      // locations. The breakpoints resolve again in the module of the next
+      // load.
+      if (m_memory_modules.contains(module_sp.get())) {
         discarded_module_list.Append(module_sp);
+        continue;
+      }
+      // A later load of the library takes this module back, so keep its
+      // unresolved breakpoint locations and their options.
+      m_unloaded_file_modules.push_back({module_sp, load_offset});
+      reloadable_module_list.Append(module_sp);
     }
+    if (!removed)
+      LLDB_LOG(log, "No module to unload for \"{0}\"", info.pathname);
   }
   target.ModulesDidUnload(reloadable_module_list, /*delete_locations=*/false);
   target.ModulesDidUnload(discarded_module_list, /*delete_locations=*/true);
+}
+
+ModuleSP DynamicLoaderGDBRemoteGPU::TakeUnloadedModule(
+    const ModuleSpec &module_spec, std::optional<addr_t> load_address) {
+  // Skip a module whose file has changed, as the shared module cache does.
+  // The loader keeps it allocated all the same.
+  auto matches = [&](const UnloadedModule &unloaded) {
+    return unloaded.module_sp->MatchesModuleSpec(module_spec) &&
+           !unloaded.module_sp->FileHasChanged();
+  };
+  auto it = m_unloaded_file_modules.end();
+  if (load_address)
+    it = llvm::find_if(
+        m_unloaded_file_modules, [&](const UnloadedModule &unloaded) {
+          return unloaded.load_offset == load_address && matches(unloaded);
+        });
+  if (it == m_unloaded_file_modules.end())
+    it = llvm::find_if(m_unloaded_file_modules, matches);
+  if (it == m_unloaded_file_modules.end())
+    return nullptr;
+  ModuleSP module_sp = std::move(it->module_sp);
+  m_unloaded_file_modules.erase(it);
+  return module_sp;
 }
 
 ThreadPlanSP
