@@ -1087,14 +1087,17 @@ static llvm::Error Evaluate_DW_OP_LLVM_user(DWARFExpression::Stack &stack,
     }
 
     // Offset into a register: keep the register's bytes from the offset on.
+    // Check the offset in bytes, so that converting it to bits can't wrap.
     Scalar &reg_value = location.GetScalar();
-    const uint64_t bit_offset = byte_offset.ULongLong() * 8;
-    const uint64_t bit_size = reg_value.GetByteSize() * 8;
-    if (bit_offset >= bit_size)
+    const uint64_t offset = byte_offset.ULongLong();
+    const uint64_t size = reg_value.GetByteSize();
+    if (offset >= size)
       return llvm::createStringError("DW_OP_LLVM_offset of %" PRIu64
                                      " bytes is past the end of a %" PRIu64
                                      " byte register",
-                                     bit_offset / 8, bit_size / 8);
+                                     offset, size);
+    const uint64_t bit_offset = offset * 8;
+    const uint64_t bit_size = size * 8;
     reg_value.MakeUnsigned();
     if (!reg_value.ExtractBitfield(bit_size - bit_offset, bit_offset))
       return llvm::createStringError(

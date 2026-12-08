@@ -1590,4 +1590,14 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_offset_uconst) {
   EXPECT_THAT_EXPECTED(
       Eval({DW_OP_reg0, DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 8}),
       llvm::Failed());
+  // So is one whose size in bits doesn't fit in 64 bits: 2^61 bytes is 2^64
+  // bits, which would wrap to 0.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_reg0, DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 0x80, 0x80,
+            0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20}),
+      llvm::Failed());
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_reg0, DW_OP_constu, 0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+            0x80, 0x20, DW_OP_LLVM_user, DW_OP_LLVM_offset}),
+      llvm::Failed());
 }
