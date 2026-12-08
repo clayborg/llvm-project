@@ -5,6 +5,7 @@ PTX that the driver compiles.
 
 import lldb
 from lldbsuite.test import lldbutil
+from lldbsuite.test.decorators import expectedFailureAll
 from lldbsuite.test.tools.gpu.nvgpu_decorators import (
     BREAKPOINT_HANDLES,
     skipUnlessNVGPU,
@@ -42,6 +43,65 @@ class TestNVGPULoadedModules(NVGPUTestCaseBase):
             "ptx_kernel.cu",
             "// breakpoint in ptx_kernel",
         )
+
+    @expectedFailureAll(
+        "the devices run at a module-load stop, and the debugger API refuses "
+        "a breakpoint on an instruction that the GPU cannot single-step, such "
+        "as EXIT, unless they are suspended, which lldb-server does not do"
+    )
+    def test_breakpoint_set_at_module_load_on_exit(self):
+        """A breakpoint set at a module-load stop on the kernel's EXIT, an
+        instruction that the GPU cannot single-step, stops the kernel there."""
+        self.build()
+        # The program loads these from its working directory.
+        for name in ["fatbin_kernel.fatbin", "ptx_kernel.ptx"]:
+            lldbutil.install_to_target(self, self.getBuildArtifact(name))
+        self.run_to_cpu_line("main.cu", "// breakpoint before loading")
+
+        # The CPU loads no library between here and the module load.
+        self.runCmd("settings set target.process.stop-on-sharedlibrary-events 1")
+        self.addTearDownHook(
+            lambda: self.runCmd(
+                "settings set target.process.stop-on-sharedlibrary-events 0"
+            )
+        )
+        self.continue_cpu_and_wait_for_gpu_to_stop()
+        self.assert_gpu_stop_reason(lldb.eStopReasonDynamicLoader)
+        self.runCmd("settings set target.process.stop-on-sharedlibrary-events 0")
+
+        kernels = self.gpu_target.FindFunctions("fatbin_kernel")
+        self.assertEqual(kernels.GetSize(), 1, "functions named fatbin_kernel")
+        kernel = kernels[0].function
+        # An expected failure keeps this method's locals alive through
+        # tearDown, which requires every module to be gone. The list holds the
+        # cubin's module, and an SBFunction holds none.
+        del kernels
+        exit_address = next(
+            (
+                instruction.GetAddress()
+                for instruction in kernel.GetInstructions(self.gpu_target)
+                if instruction.GetMnemonic(self.gpu_target) == "EXIT"
+            ),
+            None,
+        )
+        self.assertIsNotNone(exit_address, "fatbin_kernel has no EXIT instruction")
+        breakpoint = self.gpu_target.BreakpointCreateBySBAddress(exit_address)
+        self.assertEqual(
+            breakpoint.GetNumResolvedLocations(),
+            1,
+            f"resolved locations of {breakpoint}",
+        )
+
+        self.continue_gpu_until_breakpoint(breakpoint)
+
+        def check_pc(thread):
+            self.assertEqual(
+                thread.frame[0].GetPCAddress(), exit_address, f"PC of {thread}"
+            )
+
+        # thread_count in main.cu.
+        self.for_each_thread_at_breakpoint(breakpoint, 4, check_pc)
+        self.continue_gpu_to_exit()
 
     def check_trap_after_reload(self, mode):
         self.build()

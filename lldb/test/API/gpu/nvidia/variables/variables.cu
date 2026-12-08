@@ -37,6 +37,11 @@ __device__ int g_scalar = 0x11110000;
 // File-scope constant memory (const address space).
 __constant__ int c_scalar = 0x22220000;
 
+// A device global in a namespace, which a user names with its namespace.
+namespace physics {
+__device__ int gravity = 9;
+}
+
 __device__ __forceinline__ void keep_alive(int v) {
   asm volatile("" : : "r"(v) : "memory");
 }

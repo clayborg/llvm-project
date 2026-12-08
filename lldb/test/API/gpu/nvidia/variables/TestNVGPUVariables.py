@@ -287,3 +287,18 @@ class TestNVGPUVariables(NVGPUTestCaseBase):
                 expression,
             )
         self.continue_gpu_to_exit()
+
+    @expectedFailureAll(
+        "lldb lists a device global in a namespace under its qualified name, "
+        "but a lookup by that name does not find it"
+    )
+    def test_global_variable_in_a_namespace(self):
+        """A device global in a namespace reads by its qualified name, as
+        `target variable physics::gravity` names it."""
+        self.run_to_gpu_line(
+            SOURCE, "// gpu breakpoint", exe_name=self.build_shared("a.out")
+        )
+        value = self.gpu_target.FindFirstGlobalVariable("physics::gravity")
+        self.assertSuccess(value.GetError(), "physics::gravity")
+        self.assertEqual(value.GetValueAsSigned(), 9, "physics::gravity")
+        self.continue_gpu_to_exit()

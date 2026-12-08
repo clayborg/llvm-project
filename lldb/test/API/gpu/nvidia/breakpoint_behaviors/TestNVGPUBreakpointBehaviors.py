@@ -185,6 +185,30 @@ class TestNVGPUBreakpointBehaviors(BreakpointBehaviorsTestCase):
         self.gpu_target.DeleteAllBreakpoints()
         self.finish()
 
+    @expectedFailureAll(
+        "lldb-server sets a breakpoint inside a SASS instruction at that "
+        "address instead of the instruction's start, which the debugger API "
+        "reports, so the kernel hits an illegal instruction"
+    )
+    def test_breakpoint_inside_an_instruction_is_refused_or_moved(self):
+        """A breakpoint at an address inside a 16-byte SASS instruction, which
+        `breakpoint set -a` takes for any address, is refused or moved to the
+        start of the instruction. The debugger API asks for the start."""
+        breakpoint, thread = self.run_to_loop()
+        start = thread.frame[0].GetPC()
+        self.gpu_target.BreakpointDelete(breakpoint.GetID())
+        inside = self.gpu_target.BreakpointCreateByAddress(start + 4)
+        for index in range(inside.GetNumLocations()):
+            location = inside.GetLocationAtIndex(index)
+            if location.IsResolved():
+                self.assertEqual(
+                    location.GetLoadAddress(),
+                    start,
+                    f"address of a breakpoint set at {start + 4:#x}",
+                )
+        self.gpu_target.BreakpointDelete(inside.GetID())
+        self.finish()
+
     def test_function_breakpoint_spellings(self):
         """The ways a user names a kernel in `breakpoint set` resolve to one
         address, its first statement: the plain name, the name with its

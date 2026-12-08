@@ -4,6 +4,7 @@ Test NVGPU core file debugging functionality.
 
 import lldb
 
+from lldbsuite.test.decorators import expectedFailureAll
 from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_core_testcase import NVGPUCoreTestCaseBase
 
@@ -109,6 +110,22 @@ class TestNVGPUCoreFiles(NVGPUCoreTestCaseBase):
         self.assertSuccess(r21.GetError())
         return_address = r20.GetValueAsUnsigned() | (r21.GetValueAsUnsigned() << 32)
         self.assertEqual(thread.GetFrameAtIndex(1).GetPC(), return_address)
+
+    @expectedFailureAll(
+        "lldb reads a caller frame's register variables at the frame's return "
+        "address, and treats the end of a register range as outside it, so a "
+        "parameter live up to the call reads as `register location not found`"
+    )
+    def test_caller_frames_read_register_parameters(self):
+        """The parameter exception_type, which each function passes on to the
+        next, reads as the program's argument in the callers of the trap."""
+        self.generate_and_load_core(args=["1"])
+        thread = self.get_stopped_thread()
+        functions = [frame.GetFunctionName() for frame in thread.frames]
+        for function in ("crash_kernel_1", "crash_kernel_0"):
+            self.assertIn(function, functions, "functions in the backtrace")
+            frame = thread.frames[functions.index(function)]
+            self.assert_int_variable(frame, "exception_type", 1)
 
     def _test_thread_list(self):
         """Thread list shows block/thread coordinates from the kernel launch."""
