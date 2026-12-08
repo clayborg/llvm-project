@@ -322,12 +322,8 @@ or in ``RA`` if it is the return address of the innermost function, which has
 not saved it yet.
 
 An expression can assign a variable that lives in one register, such as an
-``int``, with two limits:
-
-- ``frame variable`` and ``print`` show the variable's old value until the GPU
-  next stops. ``expr <variable>`` shows the new one.
-- A variable that lives in two registers, such as a pointer, a ``long``, or a
-  ``double``, keeps its value, although the assignment reports no error.
+``int``. A variable that lives in two registers, such as a pointer, a ``long``,
+or a ``double``, keeps its value, although the assignment reports no error.
 
 Writing memory
 ^^^^^^^^^^^^^^

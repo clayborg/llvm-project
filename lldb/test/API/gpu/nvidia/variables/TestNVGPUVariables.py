@@ -101,7 +101,6 @@ class TestNVGPUVariables(NVGPUTestCaseBase):
         self.assertEqual(failed, {})
         self.continue_gpu_to_exit()
 
-    @expectedFailureAll("frame variables keep their old values after a register write")
     def test_frame_variable_shows_assigned_value(self):
         """`frame variable` shows the value that an expression assigned to a
         variable that lives in a register."""

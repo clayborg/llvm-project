@@ -3,6 +3,8 @@ Test that an SBValue of a register that is kept across a write to the
 register reads the value written.
 """
 
+import lldb
+from lldbsuite.test import lldbutil
 from lldbsuite.test.decorators import skipIfXmlSupportMissing
 from lldbsuite.test.gdbclientutils import MockGDBServerResponder
 from lldbsuite.test.lldbgdbclient import GDBRemoteTestBase
@@ -46,6 +48,9 @@ class TestRegisterWriteUpdatesValues(GDBRemoteTestBase):
         self.server.responder = RegisterResponder()
         target = self.createTarget("a.yaml")
         process = self.connect(target)
+        lldbutil.expect_state_changes(
+            self, self.dbg.GetListener(), process, [lldb.eStateStopped]
+        )
         frame = process.GetThreadAtIndex(0).GetFrameAtIndex(0)
 
         kept = frame.FindRegister("rax")
