@@ -207,8 +207,7 @@ bool SectionLoadList::SetSectionUnloaded(const lldb::SectionSP &section_sp,
   }
 
   // Leave the entry at this address alone if it maps to another section.
-  addr_to_sect_collection::iterator ats_pos =
-      m_addr_to_sect.find(load_addr.GetSpaceAndValue());
+  addr_to_sect_collection::iterator ats_pos = m_addr_to_sect.find(load_addr);
   if (ats_pos != m_addr_to_sect.end() && ats_pos->second == section_sp) {
     erased = true;
     m_addr_to_sect.erase(ats_pos);
