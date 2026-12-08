@@ -59,6 +59,38 @@ class TestNVGPUVariables(NVGPUTestCaseBase):
 
         self.continue_gpu_to_exit()
 
+    def test_register_variables_below_an_inlined_frame(self):
+        """With a thread stopped in a function that nvcc inlined, variables
+        in PTX registers read correctly in every frame. The inlined function
+        and the function it is inlined into are two frames that read the
+        registers of one, so a frame below them has a different index among
+        the frames than among the register contexts that the unwinder
+        makes."""
+        target = self.make_shared_target("a.out")
+        breakpoint = self.run_to_gpu_breakpoint(
+            target, target.BreakpointCreateByName("twice")
+        )
+        thread = self.assert_gpu_stop_at_breakpoint(breakpoint)[0]
+        self.assertEqual(
+            [frame.GetFunctionName() for frame in thread.frames],
+            ["twice(int)", "triple(int)", "accumulate(int*)"],
+            f"frames of {thread.GetName()}",
+        )
+        inlined, caller, kernel = thread.frames
+        # Only the kernel's frame has a frame index that differs from its
+        # concrete frame index, and only if triple is a frame of its own
+        # between it and the inlined frame.
+        self.assertTrue(inlined.IsInlined(), f"{inlined} is inlined")
+        self.assertFalse(caller.IsInlined(), f"{caller} is inlined")
+        self.assert_frame_at(kernel, "accumulate(int*)", SOURCE, "// call of triple")
+
+        index = self.global_index(thread)
+        self.assert_int_variable(inlined, "value", index)
+        self.assert_int_variable(caller, "value", index)
+        self.assert_int_variable(kernel, "index", index)
+
+        self.continue_gpu_to_exit()
+
     @expectedFailureAll("expressions cannot read a variable that is in local memory")
     def test_expressions_read_local_memory_variables(self):
         """Expressions, which `p` and `expr` evaluate, read a variable that is

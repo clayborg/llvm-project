@@ -1,7 +1,11 @@
 #include <cstdio>
 
+// Inlined into triple, which is not inlined into the kernel. A thread stopped
+// here has triple's frame between this function's frame and the kernel's.
+__device__ __forceinline__ int twice(int value) { return value * 2; }
+
 __device__ __noinline__ int triple(int value) {
-  int tripled = value * 3;
+  int tripled = twice(value) + value;
   return tripled; // breakpoint in triple
 }
 
@@ -15,7 +19,7 @@ struct Scaler {
 
 __global__ void accumulate(int *totals) {
   int index = blockIdx.x * blockDim.x + threadIdx.x;
-  int total = triple(index);
+  int total = triple(index); // call of triple
   // An array is in local memory, not in registers.
   int steps[4] = {1, 2, 3, 4};
   for (int i = 0; i < 4; ++i)

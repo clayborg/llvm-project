@@ -258,6 +258,8 @@ PlatformNVGPU::ReadVirtualRegister(RegisterContext *reg_ctx,
   LLDB_LOG(log, "ReadVirtualRegister: reg_kind={0}, reg_num={1}", reg_kind,
            reg_num);
   lldb::StackFrameSP frame_sp = reg_ctx->CalculateStackFrame();
+  if (!frame_sp)
+    return llvm::createStringError("failed to calculate stack frame");
   const Address &pc = frame_sp->GetFrameCodeAddress();
   uint64_t locations =
       FindRegisterLocations(pc.GetModule(), pc.GetFileAddress(), reg_num);

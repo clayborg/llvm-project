@@ -70,10 +70,19 @@ class TestNVGPUSampleSimpleCooperativeGroups(NVGPUTestCaseBase):
         """Run the program to a breakpoint on the line marked `marker`, with
         `condition` if one is given, and return the GPU target's breakpoint.
         The program makes no CUDA call before its kernel launch, so the
-        breakpoint is set before the run (see run_to_gpu_line)."""
-        return self.run_to_gpu_line(
+        breakpoint is set before the run (see run_to_gpu_line).
+
+        The breakpoint stops a thread once each time it runs the line, in
+        sumReduction's own code, so frame 0 is sumReduction and frame 1 the
+        kernel. On some GPUs and toolkits a line of sumReduction has more
+        locations than that one, such as one inside a cooperative groups
+        function that the line calls and nvcc inlines, so all but one are
+        disabled (see keep_one_location)."""
+        breakpoint = self.run_to_gpu_line(
             SOURCE, marker, target=self.make_shared_target(EXE), condition=condition
         )
+        self.keep_one_location(breakpoint)
+        return breakpoint
 
     def check_output(self, stdout: str) -> None:
         """The program printed the sum of the ranks of the block, and of each
@@ -214,6 +223,32 @@ class TestNVGPUSampleSimpleCooperativeGroups(NVGPUTestCaseBase):
         self.check_every_thread(breakpoint, "// reduce the block", check_block)
         self.continue_gpu_until_breakpoint(breakpoint)
         self.check_every_thread(breakpoint, "// reduce each tile", check_tile)
+        self.finish()
+
+    def test_kernel_variables_from_inlined_function(self):
+        """With a thread stopped in thread_rank(), which nvcc inlines into
+        sumReduction, the locals of the kernel that called sumReduction, read
+        in the kernel's frame, have the values the code computed."""
+        target = self.make_shared_target(EXE)
+        breakpoint = self.run_to_gpu_breakpoint(
+            target, target.BreakpointCreateByName("thread_group::thread_rank")
+        )
+        # sumReduction's first call to thread_rank(), in the call for the
+        # whole block.
+        thread = self.assert_gpu_stop_at_breakpoint(breakpoint)[0]
+        self.assertTrue(thread.frame[0].IsInlined(), f"{thread.frame[0]} is inlined")
+        # The kernel's frame is the last one, whatever is inlined into the
+        # functions it calls. sumReduction must be a frame of its own above
+        # it. If nvcc inlined sumReduction into the kernel too, every frame
+        # would have concrete frame index 0, and no frame's index would differ
+        # from its concrete frame index.
+        caller, kernel = thread.frames[-2:]
+        self.assertRegex(caller.GetFunctionName(), r"^sumReduction\(")
+        self.assertFalse(caller.IsInlined(), f"{caller} is inlined")
+        self.assert_frame_at(kernel, "cgkernel()", SOURCE, "// reduce the block")
+        self.assert_int_variable(kernel, "threadBlockGroupSize", BLOCK_SIZE)
+        self.assert_int_variable(kernel, "input", self.thread_coords(thread)[1][0])
+        self.assert_int_variable(kernel, "expectedOutput", sum(range(BLOCK_SIZE)))
         self.finish()
 
     def test_conditional_breakpoint_stops_one_thread(self):

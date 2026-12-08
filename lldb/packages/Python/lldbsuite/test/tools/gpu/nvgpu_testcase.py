@@ -1120,6 +1120,53 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         ]
         return dict(zip(data[0::2], data[1::2]))
 
+    def keep_one_location(self, breakpoint: lldb.SBBreakpoint) -> None:
+        """Disable every location of `breakpoint`, a breakpoint on a line,
+        but one, so that a thread stops once each time it runs the line, in
+        the code of the function that holds the line.
+
+        lldb gives a line a location in each block that has code for it,
+        whether that is the function, a scope nested in it, or a function
+        inlined into it. So a line that calls an inlined function can have a
+        location inside that function, where frame 0 is the inlined function,
+        and a line can have several locations in its function's own code.
+        Which lines do depends on the GPU and the toolkit. A thread stops at
+        each location it runs through.
+
+        The location kept is the one at the lowest address that is not
+        inside an inlined function. The function that holds the line must not
+        itself be inlined, or it has no such location.
+
+        Call this once the breakpoint has its locations. A breakpoint set
+        before the kernel's module loads gets them as the module loads, so the
+        GPU can first stop at a location that this disables. If the GPU is
+        stopped at the breakpoint and no thread is at the location kept, this
+        resumes the GPU until threads stop there.
+        """
+        own = [
+            location
+            for location in breakpoint.locations
+            if not location.GetAddress()
+            .GetBlock()
+            .GetContainingInlinedBlock()
+            .IsValid()
+        ]
+        self.assertTrue(own, f"{breakpoint} has no location outside inlined functions")
+        kept = min(own, key=lambda location: location.GetLoadAddress())
+        for location in breakpoint.locations:
+            if location.GetID() != kept.GetID():
+                location.SetEnabled(False)
+        stopped = lldbutil.get_threads_stopped_at_breakpoint_id(
+            self.gpu_process, breakpoint.GetID()
+        )
+        at_kept = [
+            thread
+            for thread in stopped
+            if self.reported_breakpoints(thread)[breakpoint.GetID()] == kept.GetID()
+        ]
+        if stopped and not at_kept:
+            self.continue_gpu_until_breakpoint(breakpoint)
+
     def for_each_thread_at_breakpoint(
         self,
         breakpoint: lldb.SBBreakpoint,

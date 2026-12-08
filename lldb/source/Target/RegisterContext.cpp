@@ -477,7 +477,11 @@ ThreadSP RegisterContext::CalculateThread() {
 }
 
 StackFrameSP RegisterContext::CalculateStackFrame() {
-  return m_thread.GetStackFrameAtIndex(m_concrete_frame_idx);
+  // A function and the functions inlined into it are separate frames that
+  // read their registers from one context. Return the first of them. Its
+  // code address is the PC that the registers belong to, while an enclosing
+  // frame's code address is the start of the block inlined into it.
+  return m_thread.GetFrameWithConcreteFrameIndex(m_concrete_frame_idx);
 }
 
 void RegisterContext::CalculateExecutionContext(ExecutionContext &exe_ctx) {
