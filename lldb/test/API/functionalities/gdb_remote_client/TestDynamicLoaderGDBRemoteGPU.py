@@ -901,19 +901,49 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
 
     def test_load_reuses_copy_with_cleared_load_address(self):
         """A client can clear the load addresses of a copy, which leaves its
-        module in the target. The next load of the library at other addresses
-        must reuse that module rather than make one more."""
+        module in the target. A load at the address of another copy must find
+        that copy, even when the target lists the cleared copy first. A load at
+        other addresses must reuse the cleared module rather than make one
+        more."""
         obj_path, _ = self.build_elf("shared.elf")
         self.connect_cpu_and_gpu()
+        # The target lists the copy at 0x50000 first.
         self.dyld_stop(
-            self.load_entry(obj_path, 0x40000), self.load_entry(obj_path, 0x50000)
+            self.load_entry(obj_path, 0x50000), self.load_entry(obj_path, 0x40000)
         )
-        second = self.module_at(0x50000)
-        self.assertSuccess(self.gpu_target.ClearModuleLoadAddress(second))
+        cleared = self.module_at(0x50000)
+        loaded = self.module_at(0x40000)
+        self.assertSuccess(self.gpu_target.ClearModuleLoadAddress(cleared))
+
+        self.dyld_stop(self.load_entry(obj_path, 0x40000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 2)
+        self.assertEqual(self.module_at(0x40000), loaded)
 
         self.dyld_stop(self.load_entry(obj_path, 0x60000))
         self.assertEqual(self.gpu_target.GetNumModules(), 2)
-        self.assertEqual(self.module_at(0x60000), second)
+        self.assertEqual(self.module_at(0x60000), cleared)
+
+    def test_unload_leaves_copy_with_cleared_load_address(self):
+        """A client can clear the load addresses of a copy, which leaves its
+        module in the target. An unload at the address of another copy must
+        remove only that copy, even when the target lists the cleared copy
+        first. An unload at an address where no copy is loaded removes the
+        cleared copy."""
+        obj_path, _ = self.build_elf("shared.elf")
+        self.connect_cpu_and_gpu()
+        # The target lists the copy at 0x50000 first.
+        self.dyld_stop(
+            self.load_entry(obj_path, 0x50000), self.load_entry(obj_path, 0x40000)
+        )
+        cleared = self.module_at(0x50000)
+        self.assertSuccess(self.gpu_target.ClearModuleLoadAddress(cleared))
+
+        self.dyld_stop(self.unload_entry(obj_path, 0x40000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 1)
+        self.assertEqual(self.gpu_target.GetModuleAtIndex(0), cleared)
+
+        self.dyld_stop(self.unload_entry(obj_path, 0x50000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 0)
 
     def test_copies_of_a_file_found_through_search_paths(self):
         """A plug-in can name a library by its file name alone, which lldb

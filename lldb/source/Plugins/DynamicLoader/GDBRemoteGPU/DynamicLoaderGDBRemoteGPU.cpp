@@ -95,15 +95,20 @@ static std::optional<addr_t> GetLoadOffset(Target &target, Module &module) {
 }
 
 // A section has one load address in a target. So each copy of a library, such
-// as the copy that each GPU loads, is a module of its own. An entry with a load
-// address names the copy loaded there. A module that is not loaded can become
-// any copy.
-static bool IsCopyNamedBy(Target &target, Module &module,
-                          const GPUDynamicLoaderLibraryInfo &info) {
-  if (!info.load_address)
-    return true;
-  std::optional<addr_t> load_offset = GetLoadOffset(target, module);
-  return !load_offset || *load_offset == *info.load_address;
+// as the copy that each GPU loads, is a module of its own. A load address names
+// the copy loaded there. If no copy is loaded there, it names a copy that is
+// not loaded at all, such as one whose load addresses a client cleared.
+static ModuleSP FindCopyAt(Target &target, const ModuleList &copies,
+                           addr_t load_address) {
+  ModuleSP not_loaded_sp;
+  for (const ModuleSP &copy_sp : copies.Modules()) {
+    std::optional<addr_t> load_offset = GetLoadOffset(target, *copy_sp);
+    if (load_offset == load_address)
+      return copy_sp;
+    if (!load_offset && !not_loaded_sp)
+      not_loaded_sp = copy_sp;
+  }
+  return not_loaded_sp;
 }
 
 bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
@@ -181,15 +186,10 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
     // more of its sections.
     ModuleList matching_module_list;
     target.GetImages().FindModules(module_spec, matching_module_list);
-    ModuleSP module_sp;
-    ModuleSP other_copy_sp;
-    for (const ModuleSP &match_sp : matching_module_list.Modules()) {
-      if (IsCopyNamedBy(target, *match_sp, info)) {
-        module_sp = match_sp;
-        break;
-      }
-      other_copy_sp = match_sp;
-    }
+    ModuleSP module_sp =
+        info.load_address
+            ? FindCopyAt(target, matching_module_list, *info.load_address)
+            : matching_module_list.GetModuleAtIndex(0);
 
     // Add with notify=false so ModulesDidLoad runs once below after section
     // load addresses are set.
@@ -222,7 +222,8 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
                      TakeUnloadedModule(module_spec, info.load_address)) {
         module_sp = std::move(unloaded_sp);
         target.GetImages().Append(module_sp, /*notify=*/false);
-      } else if (other_copy_sp) {
+      } else if (ModuleSP other_copy_sp =
+                     matching_module_list.GetModuleAtIndex(0)) {
         // Target::GetOrCreateModule can return the module of a loaded copy,
         // from the target or from the shared module cache, which keeps one
         // module per file. So this copy gets a module outside the cache.
@@ -350,11 +351,17 @@ void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
     LLDB_LOG(log, "Unloading module \"{0}\"", info.pathname);
     ModuleList matching_module_list;
     target.GetImages().FindModules(module_spec, matching_module_list);
+    // An entry with a load address unloads one copy and leaves the other
+    // copies of the library loaded.
+    if (info.load_address) {
+      ModuleSP copy_sp =
+          FindCopyAt(target, matching_module_list, *info.load_address);
+      matching_module_list.Clear();
+      if (copy_sp)
+        matching_module_list.Append(copy_sp);
+    }
     bool removed = false;
     for (const ModuleSP &module_sp : matching_module_list.Modules()) {
-      // Leave the other copies of the library loaded.
-      if (!IsCopyNamedBy(target, *module_sp, info))
-        continue;
       std::optional<addr_t> load_offset = GetLoadOffset(target, *module_sp);
       // Remove before notifying so eBroadcastBitModulesUnloaded listeners see
       // the updated image list.

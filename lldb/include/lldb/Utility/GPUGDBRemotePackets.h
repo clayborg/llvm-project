@@ -326,7 +326,7 @@ struct GPUDynamicLoaderLibraryInfo {
   /// \a pathname and, when they are set, by \a file_offset and \a file_size.
   /// It removes every module in the target that matches, so an entry with only
   /// a \a pathname removes every slice and every copy of that file. An entry
-  /// with a \a load_address removes only the copy loaded there. A \a pathname
+  /// with a \a load_address removes only the copy that it names. A \a pathname
   /// with no directory matches that file name in any directory. Give each
   /// library its own UUID, \a pathname, or slice of a file. A module made
   /// from memory records its whole image as its slice, so give in-memory
@@ -348,11 +348,13 @@ struct GPUDynamicLoaderLibraryInfo {
   ///
   /// A library can be loaded more than once, such as when each GPU loads its
   /// own copy of a code object. Copies share the name and UUID of the library,
-  /// and only \a load_address tells them apart. A load whose \a load_address
-  /// differs from that of every module that matches loads another copy, as a
-  /// module of its own. A module that matches but has no section loaded can
-  /// become any copy. A breakpoint gets a location in each copy. To unload one
-  /// copy, give its \a load_address.
+  /// and only \a load_address tells them apart. An entry with a \a load_address
+  /// names the copy loaded there. If no copy is loaded there, it names a module
+  /// that matches but has no section loaded, such as a copy whose load
+  /// addresses a client cleared. A load that names no module loads another
+  /// copy, as a module of its own. An unload that names no module removes
+  /// nothing. A breakpoint gets a location in each copy. To unload one copy,
+  /// give its \a load_address.
   ///
   /// The client keeps the module of an unloaded library that it read from a
   /// file, and a later load of the library takes it back, with its breakpoint
@@ -365,7 +367,7 @@ struct GPUDynamicLoaderLibraryInfo {
   /// a library and then load another one at the same addresses.
   bool load = true;
   /// The address where the object file is loaded. An unload with this value
-  /// unloads only the copy of the library loaded there. If this member has a
+  /// unloads only the copy of the library that it names. If this member has a
   /// value, the client slides every section by it. A section's load address
   /// is its file address plus this value. If this member doesn't have a
   /// value, then section load addresses can be specified in \a loaded_sections.
