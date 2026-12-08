@@ -115,6 +115,30 @@ Sections:
     Content:      "{bundle}"
 """
 
+# A library whose code starts at file address 0x1000, so the slide of a copy
+# differs from the address of its first section.
+ELF_ABOVE_ZERO_YAML = """--- !ELF
+FileHeader:
+  Class:   ELFCLASS64
+  Data:    ELFDATA2LSB
+  Type:    ET_DYN
+  Machine: EM_X86_64
+Sections:
+  - Name:         .text
+    Type:         SHT_PROGBITS
+    Flags:        [ SHF_ALLOC, SHF_EXECINSTR ]
+    Address:      0x1000
+    AddressAlign: 0x4
+    Content:      "c3c3c3c3"
+ProgramHeaders:
+  - Type:     PT_LOAD
+    Flags:    [ PF_X, PF_R ]
+    VAddr:    0x1000
+    Align:    0x10
+    FirstSec: .text
+    LastSec:  .text
+"""
+
 
 def loaded_section(names, load_address):
     """A loaded_sections item. `names` is the section's path from a top-level
@@ -855,3 +879,60 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         self.assertNothingAt(0x40000)
         self.assertModuleAt(0x50000, "host.elf")
         self.assertLocations(bp, total=2, resolved=1)
+
+    def test_copies_are_named_by_slide(self):
+        """The load address of a copy is the slide of its sections, not the
+        address of its first section. lldb must name copies by the slide when
+        the sections of the file start above address 0."""
+        obj_path, _ = self.build_elf("above_zero.elf", ELF_ABOVE_ZERO_YAML)
+        self.connect_cpu_and_gpu()
+
+        self.dyld_stop(
+            self.load_entry(obj_path, 0x40000), self.load_entry(obj_path, 0x50000)
+        )
+        # A load at the slide of a copy reuses its module.
+        self.dyld_stop(self.load_entry(obj_path, 0x50000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 2)
+
+        self.dyld_stop(self.unload_entry(obj_path, 0x50000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 1)
+        self.assertModuleAt(0x41000, "above_zero.elf")
+        self.assertNothingAt(0x51000)
+
+    def test_load_reuses_copy_with_cleared_load_address(self):
+        """A client can clear the load addresses of a copy, which leaves its
+        module in the target. The next load of the library at other addresses
+        must reuse that module rather than make one more."""
+        obj_path, _ = self.build_elf("shared.elf")
+        self.connect_cpu_and_gpu()
+        self.dyld_stop(
+            self.load_entry(obj_path, 0x40000), self.load_entry(obj_path, 0x50000)
+        )
+        second = self.module_at(0x50000)
+        self.assertSuccess(self.gpu_target.ClearModuleLoadAddress(second))
+
+        self.dyld_stop(self.load_entry(obj_path, 0x60000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 2)
+        self.assertEqual(self.module_at(0x60000), second)
+
+    def test_copies_of_a_file_found_through_search_paths(self):
+        """A plug-in can name a library by its file name alone, which lldb
+        finds through target.exec-search-paths. Each copy must be made from the
+        file that lldb found."""
+        obj_path, _ = self.build_elf("shared.elf")
+        # Targets copy this setting when they are created.
+        self.runCmd(
+            f'settings set target.exec-search-paths "{os.path.dirname(obj_path)}"'
+        )
+        self.addTearDownHook(
+            lambda: self.runCmd("settings clear target.exec-search-paths")
+        )
+        self.connect_cpu_and_gpu()
+
+        self.dyld_stop(
+            self.load_entry("shared.elf", 0x40000),
+            self.load_entry("shared.elf", 0x50000),
+        )
+        self.assertEqual(self.gpu_target.GetNumModules(), 2)
+        self.assertModuleAt(0x40000, "shared.elf")
+        self.assertModuleAt(0x50000, "shared.elf")
