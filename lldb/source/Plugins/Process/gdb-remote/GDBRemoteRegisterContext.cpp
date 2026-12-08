@@ -407,6 +407,8 @@ bool GDBRemoteRegisterContext::WriteRegisterBytes(const RegisterInfo *reg_info,
                 {m_reg_data.GetDataStart(), size_t(m_reg_data.GetByteSize())}))
 
         {
+          process->BumpRegisterID();
+
           if (should_reconfigure_registers)
             ReconfigureRegisterInfo();
 
@@ -457,6 +459,9 @@ bool GDBRemoteRegisterContext::WriteRegisterBytes(const RegisterInfo *reg_info,
         if (success && should_reconfigure_registers &&
             ReconfigureRegisterInfo())
           InvalidateAllRegisters();
+
+        if (success)
+          process->BumpRegisterID();
 
         return success;
       }
@@ -518,7 +523,11 @@ bool GDBRemoteRegisterContext::WriteAllRegisterValues(
     GDBRemoteCommunicationClient &gdb_comm(
         ((ProcessGDBRemote *)process)->GetGDBRemote());
 
-    return gdb_comm.RestoreRegisterState(m_thread.GetProtocolID(), save_id);
+    if (!gdb_comm.RestoreRegisterState(m_thread.GetProtocolID(), save_id))
+      return false;
+
+    process->BumpRegisterID();
+    return true;
   } else {
     return WriteAllRegisterValues(reg_checkpoint.GetData());
   }
@@ -614,8 +623,10 @@ bool GDBRemoteRegisterContext::WriteAllRegisterValues(
     if (use_g_packet) {
       if (gdb_comm.WriteAllRegisters(
               m_thread.GetProtocolID(),
-              {data_sp->GetBytes(), size_t(data_sp->GetByteSize())}))
+              {data_sp->GetBytes(), size_t(data_sp->GetByteSize())})) {
+        process->BumpRegisterID();
         return true;
+      }
 
       uint32_t num_restored = 0;
       // We need to manually go through all of the registers and restore them
@@ -703,6 +714,8 @@ bool GDBRemoteRegisterContext::WriteAllRegisterValues(
             ++num_restored;
         }
       }
+      if (num_restored > 0)
+        process->BumpRegisterID();
       return num_restored > 0;
     } else {
       // For the use_g_packet == false case, we're going to write each register
@@ -742,6 +755,8 @@ bool GDBRemoteRegisterContext::WriteAllRegisterValues(
                                     reg_info->byte_size}))
           ++num_restored;
       }
+      if (num_restored > 0)
+        process->BumpRegisterID();
       return num_restored > 0;
     }
   } else {
