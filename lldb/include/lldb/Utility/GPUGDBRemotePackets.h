@@ -325,7 +325,8 @@ struct GPUDynamicLoaderLibraryInfo {
   /// the client matches modules by UUID alone. Otherwise it matches them by
   /// \a pathname and, when they are set, by \a file_offset and \a file_size.
   /// It removes every module in the target that matches, so an entry with only
-  /// a \a pathname removes every slice of that file. A \a pathname with no
+  /// a \a pathname removes every slice of that file. An entry with a
+  /// \a load_address removes only the copy loaded there. A \a pathname with no
   /// directory matches that file name in any directory. Give each loaded
   /// library its own UUID, \a pathname, or slice of a file. A module made
   /// from memory records its whole image as its slice, so give in-memory
@@ -343,13 +344,18 @@ struct GPUDynamicLoaderLibraryInfo {
   /// sections it does not name as they are. An entry changes nothing if it
   /// gives the addresses the module already has. If a section moves, the
   /// breakpoints already set in it stay at its old address. To load a new
-  /// image of a library or load it at other addresses, unload it first.
+  /// image of a library or move it, unload it first.
+  ///
+  /// A library can be loaded more than once, such as when each GPU loads its
+  /// own copy of a code object. A load whose \a load_address differs from
+  /// that of every module that matches loads another copy, as a module of its
+  /// own. A breakpoint gets a location in each copy.
   ///
   /// The client applies the entries of one reply in order. A reply can unload
   /// a library and then load another one at the same addresses.
   bool load = true;
-  /// The address where the object file is loaded. This value only be checked
-  /// if \a load is true and will be ignored if \a load is false. If this member
+  /// The address where the object file is loaded. An unload with this value
+  /// unloads only the copy of the library loaded there. If this member
   /// has a value the object file is loaded at an address and all sections
   /// should be slid to match this base address. If this member doesn't have a
   /// value, then section load addresses can be specified in \a loaded_sections.

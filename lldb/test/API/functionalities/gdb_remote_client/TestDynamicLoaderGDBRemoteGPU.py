@@ -97,6 +97,23 @@ DWARF:
         - AbbrCode: 0x0
 """
 
+# A host executable whose ".hip_fatbin" section, at offset 0x1000 of the file,
+# holds a clang offload bundle. A plug-in names a code object in the bundle by
+# its offset and size in this file.
+HOST_ELF_YAML = """--- !ELF
+FileHeader:
+  Class:   ELFCLASS64
+  Data:    ELFDATA2LSB
+  Type:    ET_DYN
+  Machine: EM_X86_64
+Sections:
+  - Name:         .hip_fatbin
+    Type:         SHT_PROGBITS
+    Offset:       0x1000
+    AddressAlign: 0x10
+    Content:      "{bundle}"
+"""
+
 
 def loaded_section(names, load_address):
     """A loaded_sections item. `names` is the section's path from a top-level
@@ -262,8 +279,13 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
             entry["native_memory_size"] = size
         return entry
 
-    def unload_entry(self, pathname):
-        return {"pathname": pathname, "load": False, "loaded_sections": []}
+    def unload_entry(self, pathname, load_address=None):
+        """A library-info entry that unloads `pathname`, or with
+        `load_address`, only the copy of it loaded there."""
+        entry = {"pathname": pathname, "load": False, "loaded_sections": []}
+        if load_address is not None:
+            entry["load_address"] = load_address
+        return entry
 
     def connect_cpu_and_gpu(self):
         self.cpu_target = self.createTarget("a.yaml")
@@ -664,3 +686,98 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         self.dyld_stop(entry)
         self.assertEqual(self.gpu_target.GetNumModules(), 0)
         self.assertNothingAt(0x10000)
+
+    def test_file_loaded_by_two_gpus(self):
+        """Each GPU can load its own copy of one file, at its own addresses.
+        lldb must make a module for each copy, so that a breakpoint gets a
+        location and a breakpoint site in each. An unload with a load address
+        must remove only the copy loaded there. A copy loaded again next to the
+        other one gets a new module, and the breakpoint must not keep a location
+        in the module that the new one replaces."""
+        obj_path, _ = self.build_elf("shared.elf")
+        self.connect_cpu_and_gpu()
+        bp = self.gpu_target.BreakpointCreateByName("kernel_fn")
+
+        self.dyld_stop(self.load_entry(obj_path, 0x40000))
+        self.dyld_stop(self.load_entry(obj_path, 0x50000))
+        # A load at the addresses of a copy reuses its module.
+        self.dyld_stop(self.load_entry(obj_path, 0x50000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 2)
+        self.assertModuleAt(0x40000, "shared.elf")
+        self.assertModuleAt(0x50000, "shared.elf")
+        self.assertLocations(bp, total=2, resolved=2)
+
+        self.dyld_stop(self.unload_entry(obj_path, 0x40000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 1)
+        self.assertNothingAt(0x40000)
+        self.assertModuleAt(0x50000, "shared.elf")
+        self.assertLocations(bp, total=1, resolved=1)
+
+        self.dyld_stop(self.load_entry(obj_path, 0x40000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 2)
+        self.assertModuleAt(0x40000, "shared.elf")
+        self.assertLocations(bp, total=2, resolved=2)
+        self.assertEqual(
+            self.breakpoint_packets(),
+            [("Z0", "40000"), ("Z0", "50000"), ("z0", "40000"), ("Z0", "40000")],
+        )
+
+    def test_memory_image_loaded_by_two_gpus_in_one_reply(self):
+        """One reply can load a copy of an in-memory image for each GPU, under
+        one name. lldb must make a module for each copy. An unload without a
+        load address must remove every copy."""
+        self.add_memory_image("kernels.elf", 0x500000)
+        self.connect_cpu_and_gpu()
+        bp = self.gpu_target.BreakpointCreateByName("kernel_fn")
+
+        self.dyld_stop(
+            self.load_entry("kernels.elf", 0x10000, image="kernels.elf"),
+            self.load_entry("kernels.elf", 0x20000, image="kernels.elf"),
+        )
+        self.assertEqual(self.gpu_target.GetNumModules(), 2)
+        self.assertModuleAt(0x10000, "kernels.elf")
+        self.assertModuleAt(0x20000, "kernels.elf")
+        self.assertLocations(bp, total=2, resolved=2)
+
+        self.dyld_stop(self.unload_entry("kernels.elf"))
+        self.assertEqual(self.gpu_target.GetNumModules(), 0)
+        self.assertNothingAt(0x10000)
+        self.assertNothingAt(0x20000)
+        self.assertLocations(bp, total=0, resolved=0)
+
+    def test_file_slice_loaded_by_two_gpus(self):
+        """A plug-in can name a code object by its slice of a file, such as an
+        entry of the offload bundle in a host executable. Each GPU's copy of the
+        slice must get a module of its own, as a whole file does, and an unload
+        with a load address must remove only that copy."""
+        _, image = self.build_elf("kernel.elf")
+        # A clang offload bundle with one entry. Its header holds the magic, the
+        # number of entries, and the entry's offset in the bundle, size, ID size
+        # and ID. The image follows at offset 0x100 of the bundle.
+        entry_id = b"hipv4-x86_64-unknown-linux-gnu"
+        fields = (1, 0x100, len(image), len(entry_id))
+        header = b"__CLANG_OFFLOAD_BUNDLE__"
+        header += b"".join(field.to_bytes(8, "little") for field in fields)
+        bundle = (header + entry_id).ljust(0x100, b"\0") + image
+        host_path, _ = self.build_elf(
+            "host.elf", HOST_ELF_YAML.format(bundle=bundle.hex())
+        )
+        # The bundle starts at offset 0x1000 of the host file.
+        file_slice = {"file_offset": 0x1100, "file_size": len(image)}
+        self.connect_cpu_and_gpu()
+        bp = self.gpu_target.BreakpointCreateByName("kernel_fn")
+
+        self.dyld_stop(
+            dict(self.load_entry(host_path, 0x40000), **file_slice),
+            dict(self.load_entry(host_path, 0x50000), **file_slice),
+        )
+        self.assertEqual(self.gpu_target.GetNumModules(), 2)
+        self.assertModuleAt(0x40000, "host.elf")
+        self.assertModuleAt(0x50000, "host.elf")
+        self.assertLocations(bp, total=2, resolved=2)
+
+        self.dyld_stop(dict(self.unload_entry(host_path, 0x40000), **file_slice))
+        self.assertEqual(self.gpu_target.GetNumModules(), 1)
+        self.assertNothingAt(0x40000)
+        self.assertModuleAt(0x50000, "host.elf")
+        self.assertLocations(bp, total=1, resolved=1)

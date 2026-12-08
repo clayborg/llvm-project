@@ -80,6 +80,32 @@ static bool HasPathOrUUID(const ModuleSpec &module_spec) {
   return module_spec.GetFileSpec() || module_spec.GetUUID().IsValid();
 }
 
+// The offset that the sections of \a module are loaded at, from its first
+// top-level section that is loaded, or std::nullopt if none is loaded.
+static std::optional<addr_t> GetLoadOffset(Target &target, Module &module) {
+  SectionList *sections = module.GetSectionList();
+  if (!sections)
+    return std::nullopt;
+  for (const SectionSP &section_sp : *sections) {
+    const addr_t load_address = section_sp->GetLoadBaseAddress(&target);
+    if (load_address != LLDB_INVALID_ADDRESS)
+      return load_address - section_sp->GetFileAddress();
+  }
+  return std::nullopt;
+}
+
+// A section has one load address in a target. So each copy of a library, such
+// as the copy that each GPU loads, is a module of its own. An entry with a load
+// address names the copy loaded there. A module that is not loaded can become
+// any copy.
+static bool IsCopyNamedBy(Target &target, Module &module,
+                          const GPUDynamicLoaderLibraryInfo &info) {
+  if (!info.load_address)
+    return true;
+  std::optional<addr_t> load_offset = GetLoadOffset(target, module);
+  return !load_offset || *load_offset == *info.load_address;
+}
+
 bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
   Log *log = GetLog(LLDBLog::DynamicLoader);
 
@@ -150,9 +176,20 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
       LLDB_LOG(log, "Ignoring a library to load with no path and no UUID");
       continue;
     }
-    // Reuse an existing module if the plug-in is loading additional sections
-    // for it, avoiding an unnecessary memory read below.
-    ModuleSP module_sp = target.GetImages().FindFirstModule(module_spec);
+    // If the target has a module for this copy of the library, reuse it
+    // without reading the image again. This happens when the plug-in loads
+    // more of its sections.
+    ModuleList matching_module_list;
+    target.GetImages().FindModules(module_spec, matching_module_list);
+    ModuleSP module_sp;
+    ModuleSP other_copy_sp;
+    for (const ModuleSP &match_sp : matching_module_list.Modules()) {
+      if (IsCopyNamedBy(target, *match_sp, info)) {
+        module_sp = match_sp;
+        break;
+      }
+      other_copy_sp = match_sp;
+    }
 
     // Add with notify=false so ModulesDidLoad runs once below after section
     // load addresses are set.
@@ -176,6 +213,22 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
             std::make_shared<Module>(GetModuleSpec(info, std::move(*image)));
         if (!module_sp->GetObjectFile()) {
           LLDB_LOG(log, "No object file in the memory image of \"{0}\"",
+                   info.pathname);
+          continue;
+        }
+        target.GetImages().Append(module_sp, /*notify=*/false);
+      } else if (other_copy_sp) {
+        // The shared module cache keeps one module per file, and the copy that
+        // is already loaded has it. So this copy gets a module outside the
+        // cache.
+        ModuleSpec copy_spec(module_spec);
+        copy_spec.GetFileSpec() = other_copy_sp->GetFileSpec();
+        copy_spec.GetPlatformFileSpec() = other_copy_sp->GetPlatformFileSpec();
+        copy_spec.GetArchitecture() = other_copy_sp->GetArchitecture();
+        copy_spec.GetSymbolFileSpec() = other_copy_sp->GetSymbolFileFileSpec();
+        module_sp = std::make_shared<Module>(copy_spec);
+        if (!module_sp->GetObjectFile()) {
+          LLDB_LOG(log, "No object file for another copy of \"{0}\"",
                    info.pathname);
           continue;
         }
@@ -292,14 +345,23 @@ void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
     LLDB_LOG(log, "Unloading module \"{0}\"", info.pathname);
     ModuleList matching_module_list;
     target.GetImages().FindModules(module_spec, matching_module_list);
-    if (matching_module_list.IsEmpty())
-      LLDB_LOG(log, "No module to unload for \"{0}\"", info.pathname);
-
+    std::vector<ModuleSP> removed_modules;
+    bool other_copy_loaded = false;
     for (const ModuleSP &module_sp : matching_module_list.Modules()) {
+      // Leave the other copies of the library loaded.
+      if (!IsCopyNamedBy(target, *module_sp, info)) {
+        other_copy_loaded = true;
+        continue;
+      }
       // Remove before notifying so eBroadcastBitModulesUnloaded listeners see
       // the updated image list.
-      if (!target.GetImages().Remove(module_sp, /*notify=*/false))
-        continue;
+      if (target.GetImages().Remove(module_sp, /*notify=*/false))
+        removed_modules.push_back(module_sp);
+    }
+    if (removed_modules.empty())
+      LLDB_LOG(log, "No module to unload for \"{0}\"", info.pathname);
+
+    for (const ModuleSP &module_sp : removed_modules) {
       // Keep the module allocated (see m_unloaded_modules). A module read from
       // a file comes back as the same Module at a reload, so it can be
       // unloaded more than once.
@@ -307,9 +369,11 @@ void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
         m_unloaded_modules.push_back(module_sp);
       // A cached module comes back as the same Module when it is loaded again,
       // so keep its unresolved breakpoint locations and their options. An
-      // in-memory module never comes back, so delete its locations. The
-      // breakpoints resolve again in the module of the next load.
-      if (ModuleList::ModuleIsInCache(module_sp.get()))
+      // in-memory module never comes back, so delete its locations. Delete
+      // them too when another copy of the library stays loaded, because the
+      // next load of this copy makes a new module. The breakpoints resolve
+      // again in the module of the next load.
+      if (!other_copy_loaded && ModuleList::ModuleIsInCache(module_sp.get()))
         reloadable_module_list.Append(module_sp);
       else
         discarded_module_list.Append(module_sp);
