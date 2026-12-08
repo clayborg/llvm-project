@@ -1,8 +1,9 @@
 """Run the NVIDIA GPU API tests on an AddressSanitizer build.
 
 The gpu/nvidia and gpu/comparison/nvidia lit.local.cfg files call configure()
-when the build uses LLVM_USE_SANITIZER=Address; nothing else is needed. A test
-file then fails when ASan reports in any process it started, and the report is
+when the build uses LLVM_USE_SANITIZER=Address or Address;Undefined. Nothing
+else is needed. A test file then fails when ASan, or UBSan on an
+Address;Undefined build, reports in any process it started, and the report is
 added to the test output.
 """
 
@@ -35,6 +36,12 @@ def configure(config):
         config.environment.get("ASAN_OPTIONS", "")
         + ":detect_leaks=0:protect_shadow_gap=0:symbolize=0"
     )
+    if "Undefined" in config.llvm_use_sanitizer:
+        # UBSan runs inside the ASan runtime and takes the options above from
+        # it. Without print_stacktrace=1, its report has no stack.
+        config.environment["UBSAN_OPTIONS"] = (
+            config.environment.get("UBSAN_OPTIONS", "") + ":print_stacktrace=1"
+        )
     # dotest drops the preload before it starts anything: lldb-server carries
     # its own runtime, and nvcc crashes under it.
     config.test_format = ASanLLDBTest(
@@ -54,12 +61,14 @@ _RAW_FRAME = re.compile(
 
 
 class ASanLLDBTest(lldbtest.LLDBTest):
-    """lldb's API test format, failing a test file that produced an ASan report.
+    """lldb's API test format, failing a test file that produced a sanitizer
+    report.
 
     lldb starts lldb-server with its stdio on /dev/null, so a report from it
     would be lost, and one written while it shuts down, after the test's last
     assertion, would leave the test green. Each test file gets its own report
     directory, <test exec path>.asan/, with reports named report.<process>.<pid>.
+    A process writes its ASan and UBSan reports to the same file.
     """
 
     def __init__(self, dotest_cmd, symbolizer):
@@ -83,7 +92,7 @@ class ASanLLDBTest(lldbtest.LLDBTest):
         text = ""
         for path in reports:
             with open(path, errors="replace") as report:
-                text += f"\nAddressSanitizer report {path}:\n{report.read()}"
+                text += f"\nSanitizer report {path}:\n{report.read()}"
         return lit.Test.FAIL, output + self._symbolize(text)
 
     def _symbolize(self, text):

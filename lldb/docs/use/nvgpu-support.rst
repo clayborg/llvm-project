@@ -573,8 +573,8 @@ fails in every thread of a kernel reports an error for each thread at each
 stop. A test of such a condition collects the errors with ``collect_errors()``
 and checks them, so that they do not fill its output.
 
-Running the tests under AddressSanitizer
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Running the tests under AddressSanitizer and UBSan
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Configure a separate build with clang and ``-DLLVM_USE_SANITIZER=Address``,
 then build and run the tests with the commands above. No other setup is needed.
@@ -601,6 +601,19 @@ On such a build, the NVIDIA test directories set up the rest:
 The CUDA test programs are not instrumented, so they are not checked. A report
 that lldb-server writes while it shuts down can be cut short, because lldb stops
 the server soon after it starts to exit. The test file still fails in that case.
+
+To check for undefined behavior too, use
+``-DLLVM_USE_SANITIZER="Address;Undefined"``. The tests run UBSan only together
+with ASan, whose runtime they preload and which contains UBSan's. UBSan writes
+its reports to the same files, and a report fails the test file in the same way.
+The tests add ``print_stacktrace=1`` to ``UBSAN_OPTIONS``, so that each report
+has a stack.
+
+LLVM's default UBSan flags stop a process at its first report. To find every
+problem in one run, also set
+``-DLLVM_UBSAN_FLAGS="-fsanitize=undefined -fno-sanitize=vptr,function"``. A
+process then reports each source location once and keeps running. The ``vptr``
+and ``function`` checks stay off, as in LLVM's default.
 
 Building GPU test programs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
