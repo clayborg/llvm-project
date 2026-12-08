@@ -181,9 +181,14 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
         }
         target.GetImages().Append(module_sp, /*notify=*/false);
       } else {
-        module_sp = target.GetOrCreateModule(module_spec, /*notify=*/false);
-        if (!module_sp)
+        Status error;
+        module_sp =
+            target.GetOrCreateModule(module_spec, /*notify=*/false, &error);
+        if (!module_sp) {
+          LLDB_LOG(log, "Failed to get or create a module for \"{0}\": {1}",
+                   info.pathname, error);
           continue;
+        }
       }
       added_to_target = true;
     }

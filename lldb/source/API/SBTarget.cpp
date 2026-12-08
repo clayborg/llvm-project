@@ -42,7 +42,6 @@
 #include "lldb/Host/Host.h"
 #include "lldb/Interpreter/Interfaces/ScriptedFrameProviderInterface.h"
 #include "lldb/Symbol/DeclVendor.h"
-#include "lldb/Symbol/ObjectFile.h"
 #include "lldb/Symbol/SymbolFile.h"
 #include "lldb/Symbol/SymbolVendor.h"
 #include "lldb/Symbol/TypeSystem.h"
@@ -2236,34 +2235,19 @@ SBError SBTarget::ClearModuleLoadAddress(lldb::SBModule module) {
 
   SBError sb_error;
 
-  char path[PATH_MAX];
   if (TargetSP target_sp = GetSP()) {
     ModuleSP module_sp(module.GetSP());
     if (module_sp) {
-      ObjectFile *objfile = module_sp->GetObjectFile();
-      if (objfile) {
-        SectionList *section_list = objfile->GetSectionList();
-        if (section_list) {
-          // The target unloads the module's sections at every level, so a
-          // section that was loaded by itself is unloaded with the rest.
-          if (target_sp->UnloadModuleSections(module_sp) > 0) {
-            ModuleList module_list;
-            module_list.Append(module_sp);
-            target_sp->ModulesDidUnload(module_list, false);
-            // Flush info in the process (stack frames, etc)
-            ProcessSP process_sp(target_sp->GetProcessSP());
-            if (process_sp)
-              process_sp->Flush();
-          }
-        } else {
-          module_sp->GetFileSpec().GetPath(path, sizeof(path));
-          sb_error.SetErrorStringWithFormat("no sections in object file '%s'",
-                                            path);
-        }
-      } else {
-        module_sp->GetFileSpec().GetPath(path, sizeof(path));
-        sb_error.SetErrorStringWithFormat("no object file for module '%s'",
-                                          path);
+      // The target unloads the module's sections at every level, so a
+      // section that was loaded by itself is unloaded with the rest.
+      if (target_sp->UnloadModuleSections(module_sp) > 0) {
+        ModuleList module_list;
+        module_list.Append(module_sp);
+        target_sp->ModulesDidUnload(module_list, false);
+        // Flush info in the process (stack frames, etc)
+        ProcessSP process_sp(target_sp->GetProcessSP());
+        if (process_sp)
+          process_sp->Flush();
       }
     } else {
       sb_error.SetErrorStringWithFormat("invalid module");
