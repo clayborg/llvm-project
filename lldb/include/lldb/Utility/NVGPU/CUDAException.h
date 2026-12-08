@@ -58,6 +58,15 @@ struct CUDAExceptionInfo {
   ///     A string representation including the exception name and
   ///     optionally the error PC.
   std::string ToString() const;
+
+  /// Describe the exception as the stop description of a GPU thread that it
+  /// stopped. Live sessions and core files both use it, so that a fault reads
+  /// the same in either.
+  ///
+  /// \return
+  ///     "CUDA Exception(<code>): <name>", followed by " at <error PC>" when
+  ///     the error PC is known.
+  std::string GetStopDescription() const;
 };
 
 } // namespace lldb_private

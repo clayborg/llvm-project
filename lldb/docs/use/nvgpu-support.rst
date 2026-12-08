@@ -271,6 +271,10 @@ unavailable``; a single thread keeps its display name when available.
 For threads stopped by a CUDA exception, ``thread list`` shows the faulting
 instruction when available. Other threads are shown at their own PCs.
 
+A thread stopped by a CUDA exception has the stop reason ``CUDA
+Exception(<code>): <name> at <error PC>``, in a live session and in a core file
+alike. ``at <error PC>`` is left out when the GPU recorded no error PC.
+
 A CUDA exception stops only the threads that were active in their warp when it
 faulted, in a live session and in a core file alike. The warp's other threads
 did not run the faulting instruction, so they have no stop reason, although

@@ -313,7 +313,9 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
         self.assertEqual(thread.GetName(), expected_name)
         self.assertEqual(thread.GetStopReason(), lldb.eStopReasonException)
         self.assertIn(
-            "CUDA Exception: Warp Illegal Instruction",
+            "CUDA Exception({}): Warp Illegal Instruction".format(
+                cudbg_exception("WARP_ILLEGAL_INSTRUCTION")
+            ),
             thread.GetStopDescription(256),
         )
 
@@ -397,23 +399,39 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
         device = builder.add_device(num_regs_per_lane=1)
         context = builder.add_context(device, context_id=self.CONTEXT_ID)
         builder.add_grid(device, grid_id=self.GRID_ID, context=context)
+        # The SM's error PC differs from its warps', so that a lane's stop
+        # description shows which of the two it reports.
         sm = builder.add_sm(
             device,
             exception=cudbg_exception("DEVICE_ILLEGAL_ADDRESS"),
-            error_pc=self.PC,
+            error_pc=self.PC + 0x10,
         )
         cta = builder.add_cta(
             sm, grid_id=self.GRID_ID, block_idx=self.BLOCK_IDX
         )
 
         warp_illegal = cudbg_exception("WARP_ILLEGAL_INSTRUCTION")
+        device_illegal = cudbg_exception("DEVICE_ILLEGAL_ADDRESS")
         # The driver writes a faulting warp's exception into the row of every
         # valid lane, so an inactive lane's row can carry it too (34). Only an
-        # active lane takes an exception, its row's or its SM's.
+        # active lane takes an exception, its row's or its SM's, and reports it
+        # at its warp's error PC.
         cases = [
-            ((31, 1, 0), True, warp_illegal, "Warp Illegal Instruction"),
+            (
+                (31, 1, 0),
+                True,
+                warp_illegal,
+                f"CUDA Exception({warp_illegal}): "
+                f"Warp Illegal Instruction at {self.PC:#x}",
+            ),
             ((32, 1, 0), False, 0, None),
-            ((33, 1, 0), True, 0, "Device Illegal Address"),
+            (
+                (33, 1, 0),
+                True,
+                0,
+                f"CUDA Exception({device_illegal}): "
+                f"Device Illegal Address at {self.PC:#x}",
+            ),
             ((34, 1, 0), False, warp_illegal, None),
         ]
         for warp_id, (thread_idx, active, lane_exception, _) in enumerate(cases):
@@ -438,19 +456,18 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
             builder, "stop-attribution.nvcudmp"
         )
 
-        for thread_idx, active, _, expected_exception in cases:
+        for thread_idx, active, _, expected_description in cases:
             with self.subTest(thread_idx=thread_idx):
                 thread = self._thread(process, thread_idx)
                 expected_reason = (
                     lldb.eStopReasonException
-                    if expected_exception
+                    if expected_description
                     else lldb.eStopReasonNone
                 )
                 self.assertEqual(thread.GetStopReason(), expected_reason)
-                if expected_exception:
-                    self.assertIn(
-                        f"CUDA Exception: {expected_exception}",
-                        thread.GetStopDescription(256),
+                if expected_description:
+                    self.assertEqual(
+                        thread.GetStopDescription(256), expected_description
                     )
                 self.assertIs(
                     self._json_info(thread)["cuda"]["is_active"], active

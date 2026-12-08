@@ -92,3 +92,9 @@ std::string CUDAExceptionInfo::ToString() const {
     result += llvm::formatv(" at {0:x}", *errorPC);
   return result;
 }
+
+std::string CUDAExceptionInfo::GetStopDescription() const {
+  return llvm::formatv("CUDA Exception({0}): {1}",
+                       static_cast<uint32_t>(exception), ToString())
+      .str();
+}

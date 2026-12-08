@@ -134,9 +134,10 @@ class TestNVGPUArtificialSMException(NVGPUCoreTestCaseBase):
         lane, stand_in = process.GetThreadAtIndex(0), process.GetThreadAtIndex(1)
         self.assertStopReason(lane.GetStopReason(), lane_stop_reason)
         self.assertStopReason(stand_in.GetStopReason(), lldb.eStopReasonException)
-        self.assertIn(
-            "CUDA Exception: Warp Illegal Instruction",
+        self.assertEqual(
             stand_in.GetStopDescription(256),
+            f"CUDA Exception({self.WARP_ILLEGAL_INSTRUCTION}): "
+            f"Warp Illegal Instruction at {self.ERROR_PC:#x}",
         )
         self.assertEqual(stand_in.GetFrameAtIndex(0).GetPC(), self.ERROR_PC)
         self.assertEqual(process.GetSelectedThread().GetName(), self._sm_name(0, 0))
@@ -195,9 +196,10 @@ class TestNVGPUArtificialSMException(NVGPUCoreTestCaseBase):
             process.GetSelectedThread().GetThreadID(), thread.GetThreadID()
         )
         self.assertEqual(thread.GetStopReason(), lldb.eStopReasonException)
-        self.assertIn(
-            "CUDA Exception: Device Illegal Address",
+        self.assertEqual(
             thread.GetStopDescription(256),
+            f"CUDA Exception({self.DEVICE_ILLEGAL_ADDRESS}): "
+            f"Device Illegal Address at {self.ERROR_PC:#x}",
         )
 
         # The error PC is the whole call stack: there is no lane to unwind
@@ -352,7 +354,7 @@ class TestNVGPUArtificialSMException(NVGPUCoreTestCaseBase):
         self.assertEqual(thread.GetName(), self._sm_name(0, 0))
         self.assertEqual(thread.GetStopReason(), lldb.eStopReasonException)
         self.assertIn(
-            "CUDA Exception: Device Illegal Address",
+            f"CUDA Exception({self.DEVICE_ILLEGAL_ADDRESS}): Device Illegal Address",
             thread.GetStopDescription(256),
         )
         frame = thread.GetFrameAtIndex(0)
@@ -378,9 +380,12 @@ class TestNVGPUArtificialSMException(NVGPUCoreTestCaseBase):
         thread = process.GetThreadAtIndex(0)
         self.assertEqual(thread.GetName(), self._sm_name(0, 4))
         self.assertEqual(thread.GetStopReason(), lldb.eStopReasonException)
-        self.assertIn(
-            "CUDA Exception: Warp Out-of-range Address",
+        # With no error PC, the description has no address to end with.
+        self.assertEqual(
             thread.GetStopDescription(256),
+            "CUDA Exception({}): Warp Out-of-range Address".format(
+                cudbg_exception("WARP_OUT_OF_RANGE_ADDRESS")
+            ),
         )
         self.assertEqual(thread.GetNumFrames(), 1)
         self.assertEqual(thread.GetFrameAtIndex(0).GetPC(), 0)
@@ -413,9 +418,11 @@ class TestNVGPUArtificialSMException(NVGPUCoreTestCaseBase):
         self.assertEqual(self._thread_names(process), [self._lane_name((0, 0, 0))])
         thread = process.GetThreadAtIndex(0)
         self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonException)
-        self.assertIn(
-            "CUDA Exception: Warp Illegal Instruction",
+        # The lane reports the borrowed exception at its warp's error PC.
+        self.assertEqual(
             thread.GetStopDescription(256),
+            f"CUDA Exception({self.WARP_ILLEGAL_INSTRUCTION}): "
+            f"Warp Illegal Instruction at {self.ERROR_PC:#x}",
         )
 
     def test_lane_own_exception_suppresses_stand_in(self):
@@ -428,8 +435,10 @@ class TestNVGPUArtificialSMException(NVGPUCoreTestCaseBase):
         self.assertEqual(self._thread_names(process), [self._lane_name((0, 0, 0))])
         thread = process.GetThreadAtIndex(0)
         self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonException)
-        self.assertIn(
-            "CUDA Exception: Device Illegal Address", thread.GetStopDescription(256)
+        # The lane's warp recorded no error PC.
+        self.assertEqual(
+            thread.GetStopDescription(256),
+            f"CUDA Exception({self.DEVICE_ILLEGAL_ADDRESS}): Device Illegal Address",
         )
 
     def test_unclaimed_sm_exception_stands_in_beside_surviving_lane(self):
@@ -512,9 +521,11 @@ class TestNVGPUArtificialSMException(NVGPUCoreTestCaseBase):
             "thread list",
             substrs=[
                 "1 thread(s): device 0 SM 0 (no kernel context), "
-                "stop reason = CUDA Exception: Device Illegal Address",
+                f"stop reason = CUDA Exception({self.DEVICE_ILLEGAL_ADDRESS}): "
+                f"Device Illegal Address at {self.ERROR_PC:#x}",
                 "1 thread(s): blockIdx(x=7 y=0 z=0) threadIdx(x=0 y=0 z=0), "
-                "stop reason = CUDA Exception: Warp Illegal Instruction",
+                f"stop reason = CUDA Exception({self.WARP_ILLEGAL_INSTRUCTION}): "
+                "Warp Illegal Instruction",
                 self.SYMBOL_NAME,
             ],
         )
@@ -538,7 +549,8 @@ class TestNVGPUArtificialSMException(NVGPUCoreTestCaseBase):
             "thread list",
             substrs=[
                 "3 thread(s): CUDA thread coordinates unavailable, "
-                "stop reason = CUDA Exception: Device Illegal Address",
+                f"stop reason = CUDA Exception({self.DEVICE_ILLEGAL_ADDRESS}): "
+                f"Device Illegal Address at {self.ERROR_PC:#x}",
                 self.SYMBOL_NAME,
             ],
         )

@@ -108,10 +108,7 @@ void ThreadNVGPU::SetStoppedByDynamicLoader() {
 
 void ThreadNVGPU::SetStoppedByException(const ExceptionInfo &exception_info) {
   LLDB_LOGV(GetLog(GDBRLog::Plugin), "ThreadNVGPU::SetStoppedByException()");
-  SetStopped(lldb::eStopReasonException,
-             llvm::formatv("CUDA Exception({}): {}", exception_info.exception,
-                           exception_info.ToString())
-                 .str());
+  SetStopped(lldb::eStopReasonException, exception_info.GetStopDescription());
 }
 
 void ThreadNVGPU::SetStoppedByInitialization() {

@@ -175,18 +175,32 @@ class TestNVGPUArtificialCore(NVGPUCoreTestCaseBase):
         ]
 
         # One warp whose lanes each carry a definitive per-lane exception code,
-        # plus one quiet lane. The primary thread's stop comes from SM-borrow.
+        # plus one quiet lane. The primary thread's stop comes from SM-borrow,
+        # and its description carries its warp's error PC.
+        warp_illegal = cudbg_exception("WARP_ILLEGAL_INSTRUCTION")
         self.stop_threads = []
         self.stop_threads.append(
             {
                 "name": self.reg_threads[0]["name"],
                 "reason": lldb.eStopReasonException,
-                "substr": "CUDA Exception: Warp Illegal Instruction",
+                "substr": f"CUDA Exception({warp_illegal}): "
+                f"Warp Illegal Instruction at {self.PC:#x}",
+            }
+        )
+        # The second register thread borrows the same SM exception, but its
+        # warp records an error PC of its own, which it reports instead of the
+        # SM's.
+        self.stop_threads.append(
+            {
+                "name": self.reg_threads[1]["name"],
+                "reason": lldb.eStopReasonException,
+                "substr": f"CUDA Exception({warp_illegal}): "
+                f"Warp Illegal Instruction at {self.ERROR_PC_T1:#x}",
             }
         )
 
         # One lane per fault the SDK defines. The description LLDB prints is
-        # only checked for its prefix: the exact wording comes from
+        # only checked up to its code: the exact wording comes from
         # CUDAExceptionToString, whose newer cases are gated on the CUDBG API
         # revision the build compiled against, so a code's spelled-out name is
         # not predictable from here. The primary thread above pins one down
@@ -211,7 +225,7 @@ class TestNVGPUArtificialCore(NVGPUCoreTestCaseBase):
                 {
                     "name": self._thread_name(t1_block, thread_idx),
                     "reason": lldb.eStopReasonException,
-                    "substr": "CUDA Exception:",
+                    "substr": f"CUDA Exception({cudbg_exception(name)}): ",
                 }
             )
         # No exception, no errorPC, unbroken warp -> no stop reason.

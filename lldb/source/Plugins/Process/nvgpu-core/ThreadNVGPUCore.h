@@ -156,6 +156,10 @@ private:
     /// as the lane's stop reason so the user sees the corruption in
     /// `thread list` instead of the lane silently appearing healthy.
     std::string decode_error;
+    /// Error PC to report with `attributed_exception`, when the core records
+    /// one: the warp's for a lane, the SM's for the SM-exception stand-in.
+    /// The thread's `errorPC` register reads the same address.
+    std::optional<lldb::addr_t> error_pc = std::nullopt;
   };
 
   /// Lane container for this thread's lane, or null for the SM-exception

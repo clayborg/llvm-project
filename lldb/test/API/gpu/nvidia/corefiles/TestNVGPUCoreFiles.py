@@ -13,6 +13,10 @@ class TestNVGPUCoreFiles(NVGPUCoreTestCaseBase):
     THREADS_PER_BLOCK = 4
     SOURCE = "corefiles.cu"
 
+    # A core describes an exception as a live session does: its code, its
+    # name, and the error PC that its warp recorded.
+    EXCEPTION = r"^CUDA Exception\(\d+\): {} at 0x[0-9a-f]+$"
+
     # Maps the exception-type command-line argument to the (stop reason,
     # description pattern) the kernel triggers. See the switch in
     # crash_kernel_2 in corefiles.cu. An argument that hits no switch case
@@ -22,15 +26,18 @@ class TestNVGPUCoreFiles(NVGPUCoreTestCaseBase):
         # Newer drivers report more specific names for these faults.
         2: (
             lldb.eStopReasonException,
-            "CUDA Exception: Warp (Illegal Address|MMU Fault)",
+            EXCEPTION.format("Warp (Illegal Address|MMU Fault)"),
         ),
-        3: (lldb.eStopReasonException, "CUDA Exception: Warp Misaligned Address"),
-        4: (lldb.eStopReasonException, "CUDA Exception: Warp Out-of-range Address"),
+        3: (lldb.eStopReasonException, EXCEPTION.format("Warp Misaligned Address")),
+        4: (lldb.eStopReasonException, EXCEPTION.format("Warp Out-of-range Address")),
         5: (
             lldb.eStopReasonException,
-            "CUDA Exception: Warp (Invalid|Misaligned) PC",
+            EXCEPTION.format("Warp (Invalid|Misaligned) PC"),
         ),
-        6: (lldb.eStopReasonException, "CUDA Exception: Warp Invalid Address Space"),
+        6: (
+            lldb.eStopReasonException,
+            EXCEPTION.format("Warp Invalid Address Space"),
+        ),
     }
 
     def get_thread_name(self, block, thread):

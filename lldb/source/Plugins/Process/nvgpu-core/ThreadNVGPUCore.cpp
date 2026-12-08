@@ -169,6 +169,10 @@ ThreadNVGPUCore::ThreadNVGPUCore(Process &process, tid_t tid,
   // Determine stop attribution.
   if (!lane_entry)
     return;
+  // The warp's error PC, which the lane's errorPC register reads too.
+  std::optional<lldb::addr_t> warp_error_pc;
+  if (warp_entry && warp_entry->errorPCValid)
+    warp_error_pc = warp_entry->errorPC;
   // A lane's row records its warp's exception whether or not the lane ran the
   // faulting instruction: the driver writes the warp's exception into the row
   // of every valid lane. So a lane takes it only if its warp marks it active,
@@ -176,7 +180,8 @@ ThreadNVGPUCore::ThreadNVGPUCore(Process &process, tid_t tid,
   // recorded active mask, the row's exception is all there is to go on.
   if (lane_entry->exception != 0 &&
       m_cuda_thread_coords.is_active.value_or(true)) {
-    m_stop_attribution = StopAttribution{lane_entry->exception, false, ""};
+    m_stop_attribution =
+        StopAttribution{lane_entry->exception, false, "", warp_error_pc};
     return;
   }
   if (!warp_entry) {
@@ -211,7 +216,8 @@ ThreadNVGPUCore::ThreadNVGPUCore(Process &process, tid_t tid,
   const uint32_t attributed_exception =
       warp_entry->errorPCValid ? sm_entry->exception : 0;
   if (attributed_exception != 0 || at_trap)
-    m_stop_attribution = StopAttribution{attributed_exception, at_trap, ""};
+    m_stop_attribution =
+        StopAttribution{attributed_exception, at_trap, "", warp_error_pc};
 }
 
 ThreadNVGPUCore::ThreadNVGPUCore(Process &process, tid_t tid,
@@ -229,7 +235,7 @@ ThreadNVGPUCore::ThreadNVGPUCore(Process &process, tid_t tid,
   // an exception, so the SM row is the only record of this fault and its
   // exception is the stop reason outright.
   m_stop_attribution =
-      StopAttribution{sm_entry.exception, /*at_trap=*/false, ""};
+      StopAttribution{sm_entry.exception, /*at_trap=*/false, "", m_error_pc};
 
   nvgpu::ThreadCoords coords{};
   if (sm_entry.HasSMID())
@@ -305,7 +311,8 @@ bool ThreadNVGPUCore::CalculateStopInfo() {
   CUDBGException_t exc =
       static_cast<CUDBGException_t>(m_stop_attribution->attributed_exception);
   if (exc != CUDBG_EXCEPTION_NONE) {
-    std::string desc = ("CUDA Exception: " + CUDAExceptionToString(exc)).str();
+    std::string desc = CUDAExceptionInfo(exc, m_stop_attribution->error_pc)
+                           .GetStopDescription();
     SetStopInfo(StopInfo::CreateStopReasonWithException(*this, desc.c_str()));
   } else if (m_stop_attribution->at_trap) {
     SetStopInfo(StopInfo::CreateStopReasonWithSignal(*this, SIGTRAP));
