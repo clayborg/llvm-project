@@ -142,16 +142,7 @@ ProgramHeaders:
 
 
 # A library with a GNU build ID (UUID) so entries can match it by UUID.
-def elf_with_uuid_yaml(uuid_hex, extra_section=False):
-    extra = ""
-    if extra_section:
-        extra = """  - Name:         .rodata.pad
-    Type:         SHT_PROGBITS
-    Flags:        [ SHF_ALLOC ]
-    Address:      0x100
-    AddressAlign: 0x10
-    Size:         0x400
-"""
+def elf_with_uuid_yaml(uuid_hex):
     return f"""--- !ELF
 FileHeader:
   Class:   ELFCLASS64
@@ -174,7 +165,7 @@ Sections:
     Address:      0x40
     AddressAlign: 0x4
     Content:      "c3c3c3c3"
-{extra}ProgramHeaders:
+ProgramHeaders:
   - Type:     PT_LOAD
     Flags:    [ PF_X, PF_R ]
     VAddr:    0x0
@@ -1104,6 +1095,7 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         os.utime(path_a, ns=(mtime, mtime))
         self.dyld_stop(self.load_entry(path_b, 0x40000, uuid=uuid_str))
         self.assertLocations(bp, total=1, resolved=1)
+        self.assertEqual(self.module_at(0x40040).GetFileSpec().fullpath, path_b)
 
     def test_uuid_only_unload_removes_matching_module(self):
         """An unload entry with an empty pathname and a valid UUID must not be

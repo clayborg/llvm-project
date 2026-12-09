@@ -353,22 +353,22 @@ struct GPUDynamicLoaderLibraryInfo {
   /// their breakpoint locations), preferring a copy unloaded from the same
   /// \a load_address. The client only re-reads a file when more copies are
   /// loaded at once than before or when the file changes on disk. Unloaded
-  /// in-memory modules are not reused; a later load creates a new module.
+  /// in-memory modules are not reused. A later load creates a new module.
   ///
   /// Entries in one reply are applied in order, so a reply can unload a
   /// library and load another at the same addresses.
   bool load = true;
   /// The address where the object file is loaded. On unload, restricts removal
-  /// to the copy loaded at this slide (or a matching module with no sections
-  /// loaded if none is loaded there; see \a load). On load, if this member has
-  /// a value, the client slides every section by it (load address = file
-  /// address + \a load_address). If this member doesn't have a value, then
-  /// section load addresses can be specified in \a loaded_sections. If this
-  /// doesn't have a value and \a loaded_sections is empty, then this library
-  /// will be loaded at the file addresses found in the object file by setting
-  /// the load address of each top level section with the file address which
-  /// essentially says to load the file exactly where the virtual addresses in
-  /// file are assigned.
+  /// to the copy loaded at this slide. If no copy is loaded there, a matching
+  /// module with no sections loaded is removed instead (see \a load). On load,
+  /// if this member has a value, the client slides every section by it (load
+  /// address = file address + \a load_address). If this member doesn't have a
+  /// value, then section load addresses can be specified in \a loaded_sections.
+  /// If this doesn't have a value and \a loaded_sections is empty, then this
+  /// library will be loaded at the file addresses found in the object file by
+  /// setting the load address of each top level section with the file address
+  /// which essentially says to load the file exactly where the virtual
+  /// addresses in file are assigned.
   std::optional<lldb::addr_t> load_address;
 
   /// If the object file specified by this structure has sections that get
