@@ -1058,7 +1058,10 @@ static llvm::Error Evaluate_DW_OP_LLVM_user(DWARFExpression::Stack &stack,
     if (address_space.GetValueType() != Value::ValueType::Scalar)
       return llvm::createStringError("address space should be a scalar value");
 
-    stack.back().SetAddressSpaceId(address_space.GetScalar().ULongLong());
+    // DW_ASPACE_LLVM_none (0) is the default address space, which needs no
+    // address space ID.
+    if (uint64_t address_space_id = address_space.GetScalar().ULongLong())
+      stack.back().SetAddressSpaceId(address_space_id);
     break;
   }
   case DW_OP_LLVM_offset:
@@ -2191,6 +2194,10 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
     // value to be used.  This is the actual object value and not the location.
     case DW_OP_stack_value:
       dwarf4_location_description_kind = Implicit;
+      // The value of a file address is the address the program sees, so
+      // relocate it to where its section is loaded before it stops being an
+      // address.
+      stack.back().ConvertToLoadAddress(module_sp.get(), target);
       stack.back().SetValueType(Value::ValueType::Scalar);
       break;
 

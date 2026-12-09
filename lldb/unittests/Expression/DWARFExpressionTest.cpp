@@ -1542,6 +1542,54 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_form_aspace_address) {
               testing::ContainerEq(memory[{8, 4, 5}]));
 }
 
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_stack_value_load_addr) {
+  // A file address that becomes a value must be relocated to where its section
+  // is loaded. AMDGPU describes globals this way:
+  //   DW_OP_addrx, DW_OP_stack_value, DW_OP_deref_size 8, DW_OP_lit0,
+  //   DW_OP_LLVM_form_aspace_address
+  const char *yamldata = R"(
+--- !ELF
+FileHeader:
+  Class:   ELFCLASS32
+  Data:    ELFDATA2LSB
+  Type:    ET_DYN
+  Machine: EM_386
+Sections:
+  - Name:         .data
+    Type:         SHT_PROGBITS
+    Flags:        [ SHF_ALLOC, SHF_WRITE ]
+    Address:      0x1000
+    AddressAlign: 0x4
+    Size:         0x10
+)";
+  SubsystemRAII<ObjectFileELF> subsystems;
+  llvm::Expected<TestFile> file = TestFile::fromYaml(yamldata);
+  ASSERT_THAT_EXPECTED(file, llvm::Succeeded());
+  auto module_sp = std::make_shared<Module>(file->moduleSpec());
+  lldb::SectionSP data_sp =
+      module_sp->GetSectionList()->FindSectionByName(ConstString(".data"));
+  ASSERT_TRUE(data_sp);
+
+  TestContext test_ctx;
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux"));
+  test_ctx.target_sp->SetSectionLoadAddress(data_sp, 0x7000);
+  ExecutionContext exe_ctx(test_ctx.process_sp);
+
+  EXPECT_THAT_EXPECTED(
+      Evaluate({DW_OP_addr, 0x04, 0x10, 0x00, 0x00, DW_OP_stack_value},
+               module_sp, {}, &exe_ctx),
+      ExpectScalar(0x7004));
+
+  llvm::Expected<Value> value = Evaluate(
+      {DW_OP_addr, 0x04, 0x10, 0x00, 0x00, DW_OP_stack_value, DW_OP_deref_size,
+       4, DW_OP_lit0, DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address},
+      module_sp, {}, &exe_ctx);
+  ASSERT_THAT_EXPECTED(value, llvm::Succeeded());
+  EXPECT_EQ(value->GetScalar().ULongLong(), 0x7004u);
+  // Address space 0 (DW_ASPACE_LLVM_none) is the default address space.
+  EXPECT_FALSE(value->GetAddressSpaceId().has_value());
+}
+
 TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_offset) {
   TestContext test_ctx;
   ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux"));
