@@ -2720,16 +2720,15 @@ GDBRemoteCommunicationServerLLGS::Handle_I(StringExtractorGDBRemote &packet) {
   return SendOKResponse();
 }
 
-GDBRemoteCommunication::PacketResult
-GDBRemoteCommunicationServerLLGS::Handle_interrupt(
-    StringExtractorGDBRemote &packet) {
+std::optional<uint8_t>
+GDBRemoteCommunicationServerLLGS::InterruptCurrentProcess() {
   Log *log = GetLog(LLDBLog::Process | LLDBLog::Thread);
 
   // Fail if we don't have a current process.
   if (!m_current_process ||
       (m_current_process->GetID() == LLDB_INVALID_PROCESS_ID)) {
     LLDB_LOG(log, "failed, no process available");
-    return SendErrorResponse(0x15);
+    return 0x15;
   }
 
   // Interrupt the process.
@@ -2737,10 +2736,19 @@ GDBRemoteCommunicationServerLLGS::Handle_interrupt(
   if (error.Fail()) {
     LLDB_LOG(log, "failed for process {0}: {1}", m_current_process->GetID(),
              error);
-    return SendErrorResponse(GDBRemoteServerError::eErrorResume);
+    return GDBRemoteServerError::eErrorResume;
   }
 
   LLDB_LOG(log, "stopped process {0}", m_current_process->GetID());
+
+  return std::nullopt;
+}
+
+GDBRemoteCommunication::PacketResult
+GDBRemoteCommunicationServerLLGS::Handle_interrupt(
+    StringExtractorGDBRemote &packet) {
+  if (std::optional<uint8_t> interrupt_error = InterruptCurrentProcess())
+    return SendErrorResponse(*interrupt_error);
 
   // No response required from stop all.
   return PacketResult::Success;
@@ -4679,10 +4687,8 @@ GDBRemoteCommunicationServerLLGS::Handle_vCtrlC(
     return SendErrorResponse(
         Status::FromErrorString("vCtrl is only valid in non-stop mode"));
 
-  PacketResult interrupt_res = Handle_interrupt(packet);
-  // If interrupting the process failed, pass the result through.
-  if (interrupt_res != PacketResult::Success)
-    return interrupt_res;
+  if (std::optional<uint8_t> interrupt_error = InterruptCurrentProcess())
+    return SendErrorResponse(*interrupt_error);
   // Otherwise, vCtrlC should issue an OK response (normal interrupts do not).
   return SendOKResponse();
 }

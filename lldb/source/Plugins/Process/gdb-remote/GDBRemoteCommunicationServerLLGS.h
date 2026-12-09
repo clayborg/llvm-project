@@ -251,6 +251,14 @@ protected:
 
   PacketResult Handle_I(StringExtractorGDBRemote &packet);
 
+  /// Interrupt the current process. The caller sends the reply to the request
+  /// packet.
+  ///
+  /// \return
+  ///     The number of the error to reply with if there is no current process
+  ///     or it could not be interrupted, or std::nullopt if it was interrupted.
+  std::optional<uint8_t> InterruptCurrentProcess();
+
   PacketResult Handle_interrupt(StringExtractorGDBRemote &packet);
 
   // Handles $m and $x packets.
