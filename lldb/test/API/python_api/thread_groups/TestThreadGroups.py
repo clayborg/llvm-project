@@ -1,6 +1,6 @@
 """
 Test the thread groups of an ordinary process: SBProcess.GetThreadGroups with
-each group-by every process offers.
+each group-by every process offers, and `thread list --group-by`.
 """
 
 import os
@@ -240,3 +240,36 @@ class ThreadGroupsTestCase(TestBase):
         self.assertSuccess(self.process.Kill())
         self.assertFalse(self.process.GetThreadGroups(None, error).IsValid())
         self.assertEqual(error.GetCString(), "process is not stopped")
+
+    def test_thread_list_group_by(self):
+        """Test `thread list --group-by`, which prints one row per group."""
+        self.run_to_break()
+        line = line_number(SOURCE, "// break here")
+        self.expect(
+            "thread list --group-by stop-reason",
+            substrs=[
+                f"group #0: 1 thread, stop reason = breakpoint 1.1, main at "
+                f"{SOURCE}:{line}",
+                f"group #1: {NUM_WORKERS} threads, stop reason = none",
+            ],
+        )
+        for group_by in ("location", "pc"):
+            self.expect(
+                f"thread list -g {group_by}",
+                substrs=[
+                    f"group #0: 1 thread, stop reason = breakpoint 1.1, main at "
+                    f"{SOURCE}:{line}",
+                    "stop reason = none",
+                ],
+            )
+        self.expect(
+            "thread list --group-by block",
+            error=True,
+            substrs=[
+                "unknown thread group-by 'block'; this process offers: "
+                "stop-reason, location, pc"
+            ],
+        )
+        # Without the option, there is one row per thread.
+        self.expect("thread list", substrs=["group #"], matching=False)
+        self.expect("thread list", substrs=["* thread #1"])

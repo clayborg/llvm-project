@@ -1880,6 +1880,17 @@ let Command = "thread return" in {
         Desc<"Return from the innermost expression evaluation.">;
 }
 
+let Command = "thread list" in {
+  def thread_list_group_by
+      : Option<"group-by", "g">,
+        Arg<"Name">,
+        Desc<"Show the threads as groups, one row per group, instead of one "
+             "row per thread. The argument names what the threads of a group "
+             "have in common, such as 'stop-reason', 'location' or 'pc'. An "
+             "unknown name is an error that lists the names the process "
+             "accepts.">;
+}
+
 let Command = "thread jump" in {
   def thread_jump_file : Option<"file", "f">,
                          Group<1>,

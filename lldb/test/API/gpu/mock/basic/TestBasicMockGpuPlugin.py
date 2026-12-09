@@ -481,6 +481,18 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
             "stop-reason, location, pc",
         )
 
+    def test_mock_gpu_thread_list_group_by(self):
+        """
+        Test `thread list --group-by` on the GPU target.
+        """
+        self.run_to_multi_thread_gpu_process()
+        self.expect("thread list --group-by stop-reason", substrs=["group #0: "])
+        self.expect(
+            "thread list --group-by block",
+            error=True,
+            substrs=["unknown thread group-by 'block'"],
+        )
+
     def test_mock_gpu_requested_symbols(self):
         """
         Test that lldb sends the plug-in each symbol it asks for once, with its
