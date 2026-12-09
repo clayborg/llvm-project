@@ -226,7 +226,7 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
                    info.pathname);
           continue;
         }
-        m_memory_modules.try_emplace(module_sp.get(), module_sp);
+        m_never_reloaded_modules.try_emplace(module_sp.get(), module_sp);
         target.GetImages().Append(module_sp, /*notify=*/false);
       } else if (ModuleSP unloaded_sp =
                      TakeUnloadedModule(module_spec, info.load_address)) {
@@ -377,9 +377,10 @@ void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
       if (!target.GetImages().Remove(module_sp, /*notify=*/false))
         continue;
       removed = true;
-      // Memory-backed modules are never reused, so delete their breakpoint
-      // locations. Breakpoints will resolve again in the next loaded module.
-      if (m_memory_modules.contains(module_sp.get())) {
+      // A loaded module in m_never_reloaded_modules is memory-backed. No later
+      // load takes it back, so delete its breakpoint locations. Breakpoints
+      // will resolve again in the next loaded module.
+      if (m_never_reloaded_modules.contains(module_sp.get())) {
         discarded_module_list.Append(module_sp);
         continue;
       }
@@ -435,7 +436,7 @@ void DynamicLoaderGDBRemoteGPU::RetireChangedFileModules(const FileSpec &file) {
   if (changed_module_list.IsEmpty())
     return;
   for (const ModuleSP &module_sp : changed_module_list.Modules())
-    m_changed_file_modules.push_back(module_sp);
+    m_never_reloaded_modules.try_emplace(module_sp.get(), module_sp);
   // These modules were already reported as unloaded, so only delete their
   // breakpoint locations.
   Target &target = m_process->GetTarget();

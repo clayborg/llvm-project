@@ -107,8 +107,8 @@ private:
                                     std::optional<lldb::addr_t> load_address);
 
   /// Move unloaded modules matching \a file whose file changed on disk to
-  /// m_changed_file_modules and delete their breakpoint locations, since they
-  /// will never be reused.
+  /// m_never_reloaded_modules and delete their breakpoint locations, since
+  /// they will never be reloaded.
   ///
   /// \param[in] file
   ///     Matched by path alone because the replaced file may have a new UUID.
@@ -117,10 +117,14 @@ private:
   // Values, types, and expression results can point into a Module without
   // owning it, so unloaded modules stay alive here until the process exits.
 
-  /// Memory-backed modules created by this loader. Stored in a map so
-  /// UnloadLibraries can distinguish them from file-backed modules. Never
-  /// reused on reload because a new image may share an old pathname.
-  llvm::DenseMap<const lldb_private::Module *, lldb::ModuleSP> m_memory_modules;
+  /// Modules that no load takes back once they are unloaded. Memory-backed
+  /// modules are added when this loader creates them, because a new image may
+  /// share an old pathname. UnloadLibraries deletes their breakpoint
+  /// locations. An unloaded file-backed module is added when a later load
+  /// finds that its file changed on disk. RetireChangedFileModules deletes its
+  /// breakpoint locations.
+  llvm::DenseMap<const lldb_private::Module *, lldb::ModuleSP>
+      m_never_reloaded_modules;
 
   struct UnloadedModule {
     lldb::ModuleSP module_sp;
@@ -132,10 +136,6 @@ private:
   /// them alive across orphan-module sweeps and avoiding duplicate modules on
   /// reload.
   std::vector<UnloadedModule> m_unloaded_file_modules;
-
-  /// Unloaded file-backed modules retired because their file changed on disk.
-  /// Never reused, but kept alive for the same lifetime reason as above.
-  std::vector<lldb::ModuleSP> m_changed_file_modules;
 };
 
 #endif // LLDB_SOURCE_PLUGINS_DYNAMICLOADER_STATIC_DYNAMICLOADERGDBREMOTEGPU_H
