@@ -166,6 +166,19 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
         # output is stored in private memory and points to global memory.
         self.check_variable(lane_1, "**&output", "*(*(&output)) = 5000")
 
+        # A cast of &x still points into x's address space.
+        frame = lane_1.GetFrameAtIndex(0)
+        uchar_ptr = self.gpu_target.GetBasicType(
+            lldb.eBasicTypeUnsignedChar
+        ).GetPointerType()
+        for array, index, expected in [("thread_array", 2, 3), ("shared_array", 5, 5)]:
+            element = frame.FindVariable(array).GetChildAtIndex(index)
+            pointee = element.AddressOf().Cast(uchar_ptr).Dereference()
+            self.assertSuccess(pointee.GetError(), f"(uchar *)&{array}[{index}]")
+            self.assertEqual(
+                pointee.GetValueAsUnsigned(), expected, f"*(uchar *)&{array}[{index}]"
+            )
+
         # Dereferencing a null pointer is an error, not a read of address 0.
         self.check_variable(lane_1, "*null_ptr", "*(null_ptr) = <parent is NULL>")
         self.check_variable(

@@ -2950,8 +2950,15 @@ ValueObjectSP ValueObject::Cast(const CompilerType &compiler_type) {
               .value_or(0) <=
           llvm::expectedToOptional(GetCompilerType().GetByteSize(exe_scope))
               .value_or(0) ||
-      m_value.GetValueType() == Value::ValueType::LoadAddress)
-    return DoCast(compiler_type);
+      m_value.GetValueType() == Value::ValueType::LoadAddress) {
+    lldb::ValueObjectSP cast_sp = DoCast(compiler_type);
+    // A pointer cast keeps the address, so the new pointer points into the
+    // same address space, such as the one AddressOf recorded.
+    if (cast_sp && m_child_address_space != LLDB_INVALID_ADDRESS_SPACE_ID &&
+        compiler_type.ShouldTreatScalarValueAsAddress())
+      cast_sp->SetChildAddressSpace(m_child_address_space);
+    return cast_sp;
+  }
 
   error = Status::FromErrorString(
       "Can only cast to a type that is equal to or smaller "
