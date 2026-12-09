@@ -144,4 +144,6 @@ void ThreadNVGPU::SetRunning() {
   // reported again.
   m_stop_info.reason = lldb::eStopReasonNone;
   m_stop_description.clear();
+  // Each stop lists the threads that ran implicitly during that resume.
+  SetImplicitlyResumed(false);
 }

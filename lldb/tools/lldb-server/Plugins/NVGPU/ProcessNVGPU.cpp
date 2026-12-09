@@ -63,6 +63,12 @@ Status ProcessNVGPU::Resume(const ResumeActionList &resume_actions) {
   LLDB_LOG(log, "NVGPU::Resume(). Pre-resume state: {}",
            StateToString(GetState()));
 
+  // Find the warp to step while the threads still have this stop's state. The
+  // devices run during a dyld stop, so they cannot step.
+  std::optional<WarpStep> step;
+  if (!m_is_faking_a_stop_for_dyld)
+    step = SelectWarpStep(resume_actions);
+
   // Make stop-derived device state unavailable before GPU execution resumes.
   for (ThreadNVGPU &thread : GPUThreads())
     thread.SetRunning();
@@ -92,9 +98,28 @@ Status ProcessNVGPU::Resume(const ResumeActionList &resume_actions) {
               .str());
       return Status();
     }
-  } else if (llvm::Error err = ResumeDevices(*api)) {
-    QueueDebuggerAPIFault(llvm::toString(std::move(err)));
-    return Status();
+  } else if (step && GetAPIVersion().AtLeast(13, 2, 171)) {
+    StepWarp(*api, std::move(*step));
+  } else {
+    if (step) {
+      // API 13.2.170 added the step that does not wait. A step can leave
+      // warps at the driver's own stepping breakpoints, and only the
+      // breakpoint handles of 13.2.171 tell those from a program's traps.
+      // Continue instead: a stop with the warp where it was would not end the
+      // client's step, and the client would ask for the step again on every
+      // later resume.
+      LLDB_LOG(log, "NVGPU::Resume(). Stepping a warp needs CUDA Debugger API "
+                    "13.2.171 or newer, so the devices continue instead");
+      // Every warp runs, including those that the client held for the step,
+      // and the client ignores a held thread's stop unless the stop says that
+      // the thread ran.
+      for (ThreadNVGPU &thread : GPUThreads())
+        thread.SetImplicitlyResumed(true);
+    }
+    if (llvm::Error err = ResumeDevices(*api)) {
+      QueueDebuggerAPIFault(llvm::toString(std::move(err)));
+      return Status();
+    }
   }
 
   // The events that arrived while the GPU process was stopped wait in the
@@ -125,6 +150,90 @@ llvm::Error ProcessNVGPU::ResumeDevices(const CUDBGAPI_st &api) {
   return llvm::Error::success();
 }
 
+std::optional<ProcessNVGPU::WarpStep>
+ProcessNVGPU::SelectWarpStep(const ResumeActionList &resume_actions) {
+  std::optional<WarpStep> step;
+  for (ThreadNVGPU &thread : GPUThreads()) {
+    const ResumeAction *action =
+        resume_actions.GetActionForThread(thread.GetID(), /*default_ok=*/true);
+    const ThreadState *thread_state = thread.GetThreadState();
+    if (!action || action->state != eStateStepping || !thread_state)
+      continue;
+    const nvgpu::PhysicalCoords &coords = thread_state->GetPhysicalCoords();
+    if (!coords.device || !coords.sm || !coords.warp)
+      continue;
+    if (!step)
+      step = WarpStep{*coords.device, *coords.sm, *coords.warp, {}, {}};
+    if (step->Contains(coords))
+      step->tids.push_back(thread.GetID());
+  }
+  return step;
+}
+
+std::optional<addr_t>
+ProcessNVGPU::GetTargetPCForInactiveLane(const CUDBGAPI_st &api,
+                                         WarpStep &step) {
+  if (step.tids.size() != 1 || !step.can_run_to_pc || step.warp >= 64)
+    return std::nullopt;
+
+  auto *thread = static_cast<ThreadNVGPU *>(GetThreadByID(step.tids.front()));
+  const ThreadState *lane = thread ? thread->GetThreadState() : nullptr;
+  if (!lane || lane->IsActive() != false)
+    return std::nullopt;
+
+  // A sibling can hit the temporary breakpoint first, or the warp can stop
+  // short of it at a barrier. Make progress with native steps after that.
+  step.can_run_to_pc = false;
+  const auto index = lane->GetPhysicalCoords().lane;
+  CUDBGCbuWarpState cbu{};
+  if (index &&
+      api.getCbuWarpState(step.device, step.sm, uint64_t{1} << step.warp, &cbu,
+                          1) == CUDBG_SUCCESS) {
+    // Lanes waiting at BSYNC or WARPSYNC save the synchronization instruction's
+    // own PC. A WARPSYNC.COLLECTIVE can even release from another PC.
+    LLDB_LOG(GetLog(GDBRLog::Plugin),
+             "Inactive lane {0}, PC {1:x}, CBU state {2}", *index,
+             lane->GetPC(), static_cast<unsigned>(cbu.threadState[*index]));
+    if (cbu.threadState[*index] == CUDBG_CBU_THREAD_STATE_READY)
+      return lane->GetPC();
+  }
+  return std::nullopt;
+}
+
+void ProcessNVGPU::StepWarp(const CUDBGAPI_st &api, WarpStep step) {
+  CUDBGResult res = CUDBG_ERROR_WARP_RESUME_NOT_POSSIBLE;
+  if (auto pc = GetTargetPCForInactiveLane(api, step)) {
+    res = api.resumeWarpsUntilPC(step.device, step.sm, uint64_t{1} << step.warp,
+                                 *pc, CUDBG_SINGLE_STEP_FLAGS_NON_BLOCKING);
+    LLDB_LOG(GetLog(GDBRLog::Plugin),
+             "Run warp {0} of SM {1} on device {2} to {3:x}: {4}", step.warp,
+             step.sm, step.device, *pc, cudbgGetErrorString(res));
+  }
+  if (res == CUDBG_ERROR_WARP_RESUME_NOT_POSSIBLE ||
+      res == CUDBG_ERROR_NOT_SUPPORTED) {
+    // Preserve precise exceptions while the other lanes advance to a barrier.
+    uint64_t stepped_warps = 0;
+    res = api.singleStepWarp(
+        step.device, step.sm, step.warp, /*laneHint=*/~0U, /*nsteps=*/1,
+        CUDBG_SINGLE_STEP_FLAGS_NON_BLOCKING |
+            CUDBG_SINGLE_STEP_FLAGS_NO_STEP_OVER_WARP_BARRIERS,
+        &stepped_warps);
+    LLDB_LOG(GetLog(GDBRLog::Plugin),
+             "NVGPU::StepWarp(). Device {0}, SM {1}, warp {2}: {3}",
+             step.device, step.sm, step.warp, cudbgGetErrorString(res));
+  }
+  if (res != CUDBG_SUCCESS) {
+    QueueDeferredStop(
+        {DeferredStop::Reason::Fallback,
+         llvm::formatv("Failed to step warp {0} of SM {1} on device {2}. {3}",
+                       step.warp, step.sm, step.device,
+                       cudbgGetErrorString(res))
+             .str()});
+    return;
+  }
+  m_pending_step = std::move(step);
+}
+
 void ProcessNVGPU::QueueDebuggerAPIFault(std::string description) {
   LLDB_LOG(GetLog(GDBRLog::Plugin), "NVGPU::QueueDebuggerAPIFault(). {0}",
            description);
@@ -139,6 +248,7 @@ void ProcessNVGPU::ClearDebuggerAPI() {
   m_loaded_cubins.clear();
   m_breakpoint_addresses.clear();
   m_deferred_stop.reset();
+  m_pending_step.reset();
   m_api = nullptr;
 }
 
@@ -615,17 +725,21 @@ llvm::Expected<ProcessNVGPU::SuspendStop> ProcessNVGPU::OnAllDevicesSuspended(
   LLDB_LOG(log, "NVGPU::OnAllDevicesSuspended()");
 
   // The API sends this event for a breakpoint, an exception, or a suspension
-  // that Interrupt or StopAfterAttach requested. Only the last two have no
-  // broken or faulted device.
+  // that Interrupt or StopAfterAttach requested. It also ends a step whose
+  // warp has nothing left to run, as after the last instruction of a kernel.
+  // Only a breakpoint and an exception have a broken or faulted device.
   bool is_interrupted = !event.brokenDevicesMask && !event.faultedDevicesMask;
   // Whatever suspended the devices, this stop ends the attach.
   bool ends_attach = std::exchange(m_attach_stop_pending, false);
+  // A stale suspension that finds the client stepping again has ended that
+  // step, which needs its stop: resuming would turn the step into a continue.
   if (is_interrupted && m_interrupt_state == InterruptState::StaleSuspension &&
-      !ends_attach) {
+      !ends_attach && !m_pending_step) {
     m_interrupt_state = InterruptState::None;
     // Events wait while the GPU process is stopped, so the client has resumed
-    // from the dyld stop that answered the interrupt, and a resume from a dyld
-    // stop leaves the devices to this suspension.
+    // from the stop that answered the interrupt. A resume from a dyld stop
+    // leaves the devices to this suspension, and after a completed step, the
+    // suspension comes once the devices run again.
     LLDB_LOG(log, "NVGPU::OnAllDevicesSuspended(). Resuming the devices "
                   "that a stale suspension suspended");
     llvm::Expected<const CUDBGAPI_st &> api = GetCudaAPI();
@@ -636,11 +750,42 @@ llvm::Expected<ProcessNVGPU::SuspendStop> ProcessNVGPU::OnAllDevicesSuspended(
     return SuspendStop::None;
   }
 
+  return PrepareSuspendStop(event.faultedDevicesMask, ends_attach,
+                            /*stepped_warps=*/std::nullopt);
+}
+
+llvm::Expected<ProcessNVGPU::SuspendStop> ProcessNVGPU::OnSingleStepComplete(
+    const CUDBGEvent::cases_st::singleStepComplete_st &event) {
+  Log *log = GetLog(GDBRLog::Plugin);
+  LLDB_LOG(log,
+           "NVGPU::OnSingleStepComplete(). Device {0}, SM {1}, warps {2:x}",
+           event.dev, event.sm, event.finalWarpMask);
+
+  // A run to a lane's PC and a native warp step use the same completion event.
+  if (!m_pending_step)
+    return SuspendStop::None;
+  return PrepareSuspendStop(event.faultedDevicesMask,
+                            std::exchange(m_attach_stop_pending, false),
+                            event.finalWarpMask);
+}
+
+llvm::Expected<ProcessNVGPU::SuspendStop>
+ProcessNVGPU::PrepareSuspendStop(uint64_t faulted_devices_mask,
+                                 bool ends_attach,
+                                 std::optional<uint64_t> stepped_warps) {
+  Log *log = GetLog(GDBRLog::Plugin);
+  std::optional<WarpStep> step = std::exchange(m_pending_step, std::nullopt);
+
   // This stop answers a waiting interrupt, whatever its reason. No event for
-  // the suspension follows: when a breakpoint or an exception suspends the
-  // devices first, the driver reports that instead.
+  // the suspension follows a breakpoint or an exception that suspended the
+  // devices first: the driver reports that instead. One follows a step that
+  // completed first, as it follows a dyld stop. If a dyld stop already answered
+  // the interrupt, completing the step leaves that suspension outstanding.
   bool answers_interrupt = m_interrupt_state == InterruptState::Waiting;
-  m_interrupt_state = InterruptState::None;
+  if (!stepped_warps)
+    m_interrupt_state = InterruptState::None;
+  else if (answers_interrupt)
+    m_interrupt_state = InterruptState::StaleSuspension;
 
   if (llvm::Error err = m_devices.BatchUpdate(GetNextStopID()))
     return std::move(err);
@@ -649,9 +794,12 @@ llvm::Expected<ProcessNVGPU::SuspendStop> ProcessNVGPU::OnAllDevicesSuspended(
   ReleaseAndClearThreads(m_threads);
 
   // We report as the selected thread the first one that has an exception, or
-  // else the first one that is at a breakpoint.
+  // else the first one that is at a breakpoint, or else the first one whose
+  // step completed.
   std::optional<lldb::tid_t> exception_thread_id;
   std::optional<lldb::tid_t> breakpoint_thread_id;
+  std::optional<lldb::tid_t> stepped_thread_id;
+  bool waiting_for_lane = false;
   bool trap_before_breakpoint = false;
   const int sigtrap = UnixSignals::Create(GetArchitecture())
                           ->GetSignalNumberFromName("SIGTRAP");
@@ -664,6 +812,20 @@ llvm::Expected<ProcessNVGPU::SuspendStop> ProcessNVGPU::OnAllDevicesSuspended(
         const auto handle =
             reliable_handles ? warp.GetHitBreakpointHandle() : std::nullopt;
         bool logged_unmatched = false;
+        // The step ran every lane of its warp, and of the warps that it had
+        // to run with it to pass a barrier. The driver reports those of the
+        // step's SM alone.
+        const nvgpu::PhysicalCoords &warp_coords = warp.GetPhysicalCoords();
+        const bool ran_with_step =
+            step && warp_coords.device == step->device &&
+            warp_coords.sm == step->sm && warp_coords.warp &&
+            (*warp_coords.warp == step->warp ||
+             (*warp_coords.warp < 64 &&
+              (stepped_warps.value_or(0) >> *warp_coords.warp) & 1));
+        if (ran_with_step && !step->Contains(warp_coords))
+          step->retry_warps.insert(warp.GetID());
+        const bool ran_during_retry =
+            step && step->retry_warps.contains(warp.GetID());
         for (ThreadState &thread_state : warp.GetValidThreads()) {
           ThreadNVGPU &thread = thread_state.GetThreadNVGPU();
 
@@ -679,40 +841,80 @@ llvm::Expected<ProcessNVGPU::SuspendStop> ProcessNVGPU::OnAllDevicesSuspended(
             if (program_trap && at_breakpoint) {
               trap_before_breakpoint = true;
               thread.SetStopped();
-              continue;
-            }
-            if (!breakpoint_thread_id)
-              breakpoint_thread_id = thread.GetID();
-            if (!at_breakpoint && handle != CUDBG_BREAKPOINT_HANDLE_INTERNAL) {
-              thread.SetStoppedBySignal(sigtrap);
-              if (!program_trap && !logged_unmatched) {
-                logged_unmatched = true;
-                LLDB_LOG(log,
-                         "Reporting unmatched GPU breakpoint at {0:x} "
-                         "as SIGTRAP (handle: {1})",
-                         thread_state.GetPC(),
-                         handle ? llvm::formatv("{0:x}", *handle).str()
-                                : std::string("none"));
+            } else if (step && !at_breakpoint &&
+                       handle == CUDBG_BREAKPOINT_HANDLE_INTERNAL) {
+              // A step can leave a warp at one of the driver's own stepping
+              // breakpoints, which is no stop of the program's.
+              thread.SetStopped();
+            } else {
+              if (!breakpoint_thread_id)
+                breakpoint_thread_id = thread.GetID();
+              if (!at_breakpoint &&
+                  handle != CUDBG_BREAKPOINT_HANDLE_INTERNAL) {
+                thread.SetStoppedBySignal(sigtrap);
+                if (!program_trap && !logged_unmatched) {
+                  logged_unmatched = true;
+                  LLDB_LOG(log,
+                           "Reporting unmatched GPU breakpoint at {0:x} "
+                           "as SIGTRAP (handle: {1})",
+                           thread_state.GetPC(),
+                           handle ? llvm::formatv("{0:x}", *handle).str()
+                                  : std::string("none"));
+                }
               }
             }
           } else if (stop_reason == eStopReasonException &&
                      !exception_thread_id) {
             exception_thread_id = thread.GetID();
           }
+          if (!step)
+            continue;
+          if (!llvm::is_contained(step->tids, thread.GetID())) {
+            // The client did not step this thread, and keeps the stop that it
+            // had unless this one says that the thread ran.
+            if (ran_with_step || ran_during_retry ||
+                thread.GetStopReason() != eStopReasonNone)
+              thread.SetImplicitlyResumed(true);
+          } else if (stepped_warps &&
+                     thread.GetStopReason() == eStopReasonNone) {
+            if (step->tids.size() == 1 && thread_state.IsActive() == false) {
+              // The warp finished a step while the selected lane was inactive.
+              // Wait to report a trace until the lane is active. A breakpoint,
+              // exception, or interrupt can still end the step first.
+              waiting_for_lane = true;
+              continue;
+            }
+            thread.SetStopped(eStopReasonTrace);
+            if (!stepped_thread_id)
+              stepped_thread_id = thread.GetID();
+          }
         }
       }
     }
   }
 
-  if (trap_before_breakpoint && !breakpoint_thread_id && !exception_thread_id &&
-      !event.faultedDevicesMask && !answers_interrupt && !ends_attach) {
-    for (ThreadNVGPU &thread : GPUThreads())
+  if ((waiting_for_lane || trap_before_breakpoint) && !breakpoint_thread_id &&
+      !exception_thread_id && !stepped_thread_id && !faulted_devices_mask &&
+      !answers_interrupt && !ends_attach) {
+    // Keep the original step pending across these internal stops. Resuming
+    // to deliver a breakpoint after a trap can also run the other warps.
+    for (ThreadNVGPU &thread : GPUThreads()) {
+      const WarpState &warp = thread.GetThreadState()->GetWarpState();
+      if (trap_before_breakpoint && step &&
+          !step->Contains(warp.GetPhysicalCoords()))
+        step->retry_warps.insert(warp.GetID());
       thread.SetRunning();
+    }
     llvm::Expected<const CUDBGAPI_st &> api = GetCudaAPI();
     if (!api)
       return api.takeError();
-    if (llvm::Error err = ResumeDevices(*api))
-      return std::move(err);
+    if (trap_before_breakpoint) {
+      if (llvm::Error err = ResumeDevices(*api))
+        return std::move(err);
+      m_pending_step = std::move(step);
+    } else {
+      StepWarp(*api, std::move(*step));
+    }
     return SuspendStop::None;
   }
 
@@ -724,23 +926,30 @@ llvm::Expected<ProcessNVGPU::SuspendStop> ProcessNVGPU::OnAllDevicesSuspended(
         std::unique_ptr<NativeThreadProtocol>(&m_fallback_thread));
   }
 
-  SetCurrentThreadID(exception_thread_id.value_or(
-      breakpoint_thread_id.value_or(m_threads.front()->GetID())));
+  SetCurrentThreadID(exception_thread_id.value_or(breakpoint_thread_id.value_or(
+      stepped_thread_id.value_or(m_threads.front()->GetID()))));
   // A thread that hit a breakpoint or raised an exception before the devices
   // stopped keeps that stop, which answers the interrupt or ends the attach.
+  // A suspension that ends a step with no such thread has none to report
+  // either: the driver sends it when the stepped warp is gone, as after the
+  // last instruction of a kernel, and the step still has to end with a stop.
   SuspendStop stop = SuspendStop::Stopped;
-  if ((answers_interrupt || ends_attach) && !exception_thread_id &&
-      !breakpoint_thread_id) {
+  if ((answers_interrupt || ends_attach || step) && !exception_thread_id &&
+      !breakpoint_thread_id && !stepped_thread_id) {
     // The client reads the signal in the GPU target's table, which
     // UnixSignals::Create picks from the triple, so the host's SIGSTOP would
     // read as another signal.
     int sigstop = UnixSignals::Create(GetArchitecture())
                       ->GetSignalNumberFromName("SIGSTOP");
-    static_cast<ThreadNVGPU &>(*m_threads.front()).SetStoppedBySignal(sigstop);
+    auto &thread = static_cast<ThreadNVGPU &>(*m_threads.front());
+    thread.SetStoppedBySignal(sigstop);
+    // The client takes no stop from a thread that it held during the step.
+    if (step && !llvm::is_contained(step->tids, thread.GetID()))
+      thread.SetImplicitlyResumed(true);
     // The CPU stops along with a stop that lldb-server makes to end an
-    // attach, but not with one that answers an interrupt, which lldb can make
-    // just to send a packet.
-    if (!ends_attach)
+    // attach or a step, but not with one that answers an interrupt, which
+    // lldb can make just to send a packet.
+    if (answers_interrupt && !ends_attach)
       stop = SuspendStop::Interrupted;
   }
   return stop;

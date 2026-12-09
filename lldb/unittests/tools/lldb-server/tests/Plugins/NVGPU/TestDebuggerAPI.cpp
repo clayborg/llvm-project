@@ -9,6 +9,7 @@
 #include "TestDebuggerAPI.h"
 
 static CUDBGAPI s_api;
+static uint32_t s_revision;
 
 extern "C" {
 LLVM_ALWAYS_EXPORT uint32_t CUDBG_APICLIENT_PID;
@@ -18,13 +19,17 @@ LLVM_ALWAYS_EXPORT char cudbgInjectionPath[4096];
 
 LLVM_ALWAYS_EXPORT void SetDebuggerAPITestTable(CUDBGAPI api) { s_api = api; }
 
+LLVM_ALWAYS_EXPORT void SetDebuggerAPITestRevision(uint32_t revision) {
+  s_revision = revision;
+}
+
 LLVM_ALWAYS_EXPORT CUDBGResult cudbgGetAPIVersion(uint32_t *major,
                                                   uint32_t *minor,
                                                   uint32_t *revision) {
-  // Advertise 13.2.0 to exercise resumeAllDevices and suspendAllDevices.
+  // Advertise 13.2 to exercise resumeAllDevices and suspendAllDevices.
   *major = 13;
   *minor = 2;
-  *revision = 0;
+  *revision = s_revision;
   return CUDBG_SUCCESS;
 }
 

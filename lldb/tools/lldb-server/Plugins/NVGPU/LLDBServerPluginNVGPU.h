@@ -183,8 +183,9 @@ private:
   void ReportDebuggerAPIFault(std::string description);
 
   /// Drain the event queue while the GPU is running. One notification can
-  /// cover several events. For a suspension, read the state of the devices,
-  /// then acknowledge the events, then publish the stop: acknowledging lets
+  /// cover several events. For a suspension or a completed step, read the
+  /// state of the devices, then acknowledge the events, then publish the
+  /// stop: acknowledging lets
   /// the host threads that the earlier events hold go on, and the stop must
   /// not go out if the acknowledgement fails. A module-load stop is
   /// acknowledged on resume, as described in the ProcessNVGPU class comment.

@@ -1,20 +1,16 @@
 """
 Tests on the cuda-samples program matrixMul (see matrixmul.py): stepping a
 GPU thread over source lines over a barrier and around a loop, on LAUNCH_16.
-simpleCooperativeGroups tests a step over plain lines. A step here can hang,
-and waits STEP_TIMEOUT seconds at most (see matrixmul.py).
+simpleCooperativeGroups tests a step over plain lines.
 """
 
-from lldbsuite.test.decorators import expectedFailureAll
+from lldbsuite.test.tools.gpu.nvgpu_decorators import WARP_STEPPING, skipUnlessNVGPU
 
 from matrixmul import THREAD, THREAD_CONDITION, MatrixMulTestCase, csub
 
 
 class TestNVGPUSampleMatrixMulStepping(MatrixMulTestCase):
-    @expectedFailureAll(
-        "stepping over __syncthreads() runs the kernel on instead of stopping "
-        "at the next line"
-    )
+    @skipUnlessNVGPU(WARP_STEPPING)
     def test_step_over_barrier(self):
         """Stepping over the barrier after the loads, which every thread of
         the block has to reach, stops at the next line, the loop of
@@ -24,10 +20,7 @@ class TestNVGPUSampleMatrixMulStepping(MatrixMulTestCase):
         self.assertEqual(self.thread_coords(thread), THREAD)
         self.finish()
 
-    @expectedFailureAll(
-        "stepping over the loop header, which starts with a branch, needs a "
-        "GPU instruction step, and the step never stops"
-    )
+    @skipUnlessNVGPU(WARP_STEPPING)
     def test_step_through_multiply_add_loop(self):
         """Stepping over source lines moves a thread around the loop of
         multiply-adds: from the multiply-add to the loop's header and back,

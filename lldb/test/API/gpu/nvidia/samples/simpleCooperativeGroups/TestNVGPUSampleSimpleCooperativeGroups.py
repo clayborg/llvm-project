@@ -18,6 +18,7 @@ from typing import Callable, List, Optional, Tuple
 import lldb
 from lldbsuite.test.decorators import expectedFailureAll
 from lldbsuite.test.lldbtest import line_number
+from lldbsuite.test.tools.gpu.nvgpu_decorators import WARP_STEPPING, skipUnlessNVGPU
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
 SOURCE = "simpleCooperativeGroups.cu"
@@ -297,7 +298,7 @@ class TestNVGPUSampleSimpleCooperativeGroups(NVGPUTestCaseBase):
             self.assert_int_variable(frame, "val", index)
         self.finish()
 
-    @expectedFailureAll("stepping over a source line in device code runs on")
+    @skipUnlessNVGPU(WARP_STEPPING)
     def test_step_over_reduction_loop(self):
         """Stepping over source lines, as `next` does, moves one thread
         through an iteration of sumReduction's loop: to the addition, to the

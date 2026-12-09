@@ -40,7 +40,7 @@ using namespace lldb_private::process_gdb_remote;
 using namespace llvm;
 
 /// Whether a GPU stop, at a breakpoint, an exception, an internal error or the
-/// end of a late attach, stops the native process too.
+/// end of a late attach or a step, stops the native process too.
 /// NVGPU_DISABLE_CPU_STOP_ON_GPU_STOP=1 leaves it running.
 static bool CPUStopsWithGPU() {
   return sys::Process::GetEnv("NVGPU_DISABLE_CPU_STOP_ON_GPU_STOP") != "1";
@@ -388,8 +388,7 @@ LLDBServerPluginNVGPU::CreateConnection(function_ref<Error()> before_accept) {
     connection_info.copy_cpu_breakpoints_during_attaching = true;
     // The debugger API steps a warp that stopped at a breakpoint past it on
     // resume, so lldb must not remove, single-step and reinsert the
-    // breakpoint itself. ProcessNVGPU ignores per-thread resume actions, and
-    // that sequence would run the kernel with the breakpoint removed.
+    // breakpoint itself.
     connection_info.should_step_over_breakpoints_on_resume = false;
     // connection_info.exe_path = "/pretend/path/to/NVGPU";
     connection_info.triple =
@@ -838,9 +837,10 @@ Error LLDBServerPluginNVGPU::DrainSyncEvents() {
 
   int events_handled = 0;
   std::optional<CUDBGEvent::cases_st::allDevicesSuspended_st> suspension;
+  std::optional<CUDBGEvent::cases_st::singleStepComplete_st> step_completion;
   // Handle events only while the GPU process runs, that is, while the client
   // waits for a stop. The class comment of ProcessNVGPU says why.
-  while (!suspension && !m_native_process_exited &&
+  while (!suspension && !step_completion && !m_native_process_exited &&
          StateIsRunningState(gpu->GetState())) {
     CUDBGEvent event;
     CUDBGResult res = cuda_api->getNextEvent(
@@ -905,6 +905,10 @@ Error LLDBServerPluginNVGPU::DrainSyncEvents() {
       suspension = event.cases.allDevicesSuspended;
       break;
     }
+    case CUDBG_EVENT_SINGLE_STEP_COMPLETE:
+      // Handled once the loop ends, as a suspension is.
+      step_completion = event.cases.singleStepComplete;
+      break;
     case CUDBG_EVENT_ATTACH_COMPLETE: {
       if (m_attach_state == AttachState::Replaying)
         m_attach_state = AttachState::Finished;
@@ -939,9 +943,10 @@ Error LLDBServerPluginNVGPU::DrainSyncEvents() {
   // application would make the read fail. The stop goes out only once the
   // acknowledgement succeeds.
   std::optional<ProcessNVGPU::SuspendStop> stop;
-  if (suspension) {
+  if (suspension || step_completion) {
     Expected<ProcessNVGPU::SuspendStop> prepared =
-        gpu->OnAllDevicesSuspended(*suspension);
+        suspension ? gpu->OnAllDevicesSuspended(*suspension)
+                   : gpu->OnSingleStepComplete(*step_completion);
     if (!prepared)
       return prepared.takeError();
     // The native process can exit while the device state is read.

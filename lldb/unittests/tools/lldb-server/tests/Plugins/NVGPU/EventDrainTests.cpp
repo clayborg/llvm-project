@@ -24,6 +24,7 @@
 #include "lldb/Utility/DataExtractor.h"
 #include "lldb/Utility/Predicate.h"
 #include "lldb/Utility/StringExtractorGDBRemote.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/Object/ELFTypes.h"
@@ -37,6 +38,7 @@
 #include <chrono>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
 
 using namespace lldb;
@@ -45,6 +47,7 @@ using namespace lldb_private::lldb_server;
 using process_gdb_remote::GDBRemoteCommunication;
 using process_gdb_remote::GDBRemoteCommunicationServerLLGS;
 using testing::HasSubstr;
+using testing::Not;
 using testing::StartsWith;
 
 namespace {
@@ -169,6 +172,35 @@ protected:
 
   void ConnectAndContinue(Scenario scenario = Scenario::FailedAck);
 
+  // Stop at a warp with two lanes, of which the second runs, on a driver that
+  // can step it. Returns the stop reply.
+  std::string ConnectAndStopAtWarp() {
+    m_has_warp = true;
+    m_api_revision = 171;
+    ConnectAndContinue(Scenario::SuccessfulAck);
+    return ReadPacket();
+  }
+
+  // Step the thread that \p stop reports.
+  void StepStoppedThread(llvm::StringRef stop) {
+    const llvm::StringRef thread =
+        stop.split("thread:").second.split(';').first;
+    ASSERT_FALSE(thread.empty());
+    ASSERT_EQ(m_client.SendPacketNoLock("vCont;s:" + thread.str()),
+              GDBRemoteCommunication::PacketResult::Success);
+  }
+
+  // Set a breakpoint at \p address, as the client does before a resume.
+  void SetBreakpoint(lldb::addr_t address) {
+    ASSERT_EQ(Request(llvm::formatv("Z0,{0:x-},1", address).str()), "OK");
+  }
+
+  std::string Request(llvm::StringRef packet) {
+    EXPECT_EQ(m_client.SendPacketNoLock(packet),
+              GDBRemoteCommunication::PacketResult::Success);
+    return ReadPacket();
+  }
+
   void Continue() {
     ASSERT_EQ(m_client.SendPacketNoLock("c"),
               GDBRemoteCommunication::PacketResult::Success);
@@ -220,6 +252,33 @@ protected:
   // native exit and the report of the exit.
   std::atomic<bool> m_seen_before_exit{false};
   std::atomic<bool> m_api_faulted_before_exit{false};
+  // How a warp step ends.
+  enum class StepEnd {
+    // With the warp at one of the driver's stepping breakpoints.
+    Completes,
+    // A module load answers an interrupt before the step completes.
+    CompletesAfterDyldStop,
+    // With the devices suspended at a program's breakpoint instead.
+    HitsBreakpoint,
+    // With the devices suspended and the warp gone.
+    WarpExits,
+    // With the devices suspended at a trap that the program contains. The
+    // warp is past the trap, at the breakpoint that follows it, which stops
+    // the devices again once they resume.
+    HitsTrap,
+  };
+  StepEnd m_step_end = StepEnd::Completes;
+  CUDBGResult m_step_result = CUDBG_SUCCESS;
+  std::atomic<unsigned> m_steps{0};
+  std::atomic<unsigned> m_resumes{0};
+  // The revision of API 13.2 that the driver advertises.
+  uint32_t m_api_revision = 0;
+  // Whether the device snapshot shows a warp, and the handle of the
+  // breakpoint that the warp is at.
+  bool m_has_warp = false;
+  std::optional<CUDBGBreakpointHandle> m_warp_handle;
+  // When present, a second device has one live lane in a held warp.
+  std::optional<lldb::addr_t> m_held_warp_pc;
 
 private:
   static CUDBGAPI_st MakeDebuggerAPI();
@@ -227,6 +286,8 @@ private:
   static inline NVGPUEventDrainTest *s_active_test = nullptr;
   // The GPU loop owns the queue and notifier after the plug-in connects.
   std::deque<CUDBGEvent> m_events;
+  std::optional<CUDBGEvent> m_deferred_step_complete;
+  bool m_warp_at_breakpoint = true;
   void (*m_notify)(void *) = nullptr;
   void *m_notify_data = nullptr;
   CUDBGAPI_st m_api = MakeDebuggerAPI();
@@ -260,6 +321,8 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
                             scenario == Scenario::ExitDuringDeviceSnapshot ||
                             scenario == Scenario::ExitDuringAcknowledgement;
     *count = has_device ? 1 : 0;
+    if (has_device && s_active_test->m_held_warp_pc)
+      ++*count;
     return CUDBG_SUCCESS;
   };
   api.getNumSMs = [](uint32_t, uint32_t *count) {
@@ -267,15 +330,48 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
     return CUDBG_SUCCESS;
   };
   api.getNumWarps = api.getNumSMs;
-  api.getNumLanes = api.getNumSMs;
+  api.getNumLanes = [](uint32_t, uint32_t *count) {
+    *count = 2;
+    return CUDBG_SUCCESS;
+  };
+  api.getGridStatus = [](uint32_t, uint64_t, CUDBGGridStatus *status) {
+    *status = CUDBG_GRID_STATUS_ACTIVE;
+    return CUDBG_SUCCESS;
+  };
+  api.getGridInfo = [](uint32_t, uint64_t, CUDBGGridInfo *info) {
+    *info = {};
+    info->context = 1;
+    info->blockDim = {2, 1, 1};
+    info->gridDim = {1, 1, 1};
+    return CUDBG_SUCCESS;
+  };
+  api.readWarpResources = [](uint32_t, uint32_t, uint32_t,
+                             CUDBGWarpResources *resources) {
+    *resources = {};
+    resources->numRegisters = 1;
+    return CUDBG_SUCCESS;
+  };
+  api.readRegisterRange60 = [](uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                               uint32_t count, uint32_t *regs) {
+    std::fill_n(regs, count, 0);
+    return CUDBG_SUCCESS;
+  };
   api.getDeviceInfoSizes = [](uint32_t, CUDBGDeviceInfoSizes *sizes) {
     *sizes = {};
     sizes->deviceInfoSize = sizeof(CUDBGDeviceInfo);
     sizes->deviceInfoAttributeSizes[CUDBG_DEVICE_ATTRIBUTE_SM_ACTIVE_MASK] = 1;
-    sizes->requiredBufferSize = sizeof(CUDBGDeviceInfo) + 1;
+    sizes->smInfoSize = sizeof(CUDBGSMInfo);
+    sizes->warpInfoSize = sizeof(CUDBGWarpInfo);
+    sizes->warpInfoAttributeSizes[CUDBG_WARP_ATTRIBUTE_HIT_BREAKPOINT_HANDLE] =
+        sizeof(CUDBGBreakpointHandle);
+    sizes->laneInfoSize = sizeof(CUDBGLaneInfo);
+    sizes->requiredBufferSize = sizeof(CUDBGDeviceInfo) + 1 +
+                                sizeof(CUDBGSMInfo) + sizeof(CUDBGWarpInfo) +
+                                sizeof(CUDBGBreakpointHandle) +
+                                2 * sizeof(CUDBGLaneInfo);
     return CUDBG_SUCCESS;
   };
-  api.getDeviceInfo = [](uint32_t, CUDBGDeviceInfoQueryType_t query,
+  api.getDeviceInfo = [](uint32_t dev, CUDBGDeviceInfoQueryType_t query,
                          void *buffer, uint32_t size, uint32_t *length) {
     NVGPUEventDrainTest &test = *s_active_test;
     if (test.m_scenario == Scenario::FailedDeviceSnapshot)
@@ -283,10 +379,31 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
     DataEncoder encoded;
     encoded.AppendU32(query);
     encoded.AppendU32(1u << CUDBG_DEVICE_ATTRIBUTE_SM_ACTIVE_MASK);
-    encoded.AppendU8(0); // The only SM is inactive.
+    // Without a warp, the only SM is inactive.
+    encoded.AppendU8(test.m_has_warp ? 1 : 0);
+    if (test.m_has_warp) {
+      encoded.AppendU64(1);       // Valid warps.
+      encoded.AppendU64(dev == 0 && test.m_warp_at_breakpoint);
+      encoded.AppendU32(0);       // SM attributes.
+      encoded.AppendU64(1);       // Grid ID.
+      for (int i = 0; i < 6; ++i) // Block and base thread coordinates.
+        encoded.AppendU32(0);
+      encoded.AppendU32(dev == 0 ? 3 : 2); // Valid lanes.
+      encoded.AppendU32(2); // Active lanes.
+      const auto handle = dev == 0 ? test.m_warp_handle : std::nullopt;
+      encoded.AppendU32(
+          handle ? 1u << CUDBG_WARP_ATTRIBUTE_HIT_BREAKPOINT_HANDLE : 0);
+      if (handle)
+        encoded.AppendU64(*handle);
+      if (dev == 0)
+        encoded.AppendU64(0xff0); // The lane that does not run.
+      encoded.AppendU64(dev == 0 ? 0x1000 : *test.m_held_warp_pc);
+    }
     DataExtractor data(encoded.GetData().data(), encoded.GetByteSize(),
                        encoded.GetByteOrder(), encoded.GetAddressByteSize());
-    *length = data.CopyData(0, size, buffer);
+    if (size < encoded.GetByteSize())
+      return CUDBG_ERROR_INVALID_ARGS;
+    *length = data.CopyData(0, encoded.GetByteSize(), buffer);
     if (*length != encoded.GetByteSize())
       return CUDBG_ERROR_INVALID_ARGS;
     test.m_acknowledgements_at_snapshot =
@@ -303,6 +420,7 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
   };
   api.resumeAllDevices = [] {
     NVGPUEventDrainTest &test = *s_active_test;
+    ++test.m_resumes;
     if (test.m_scenario == Scenario::InternalError) {
       CUDBGEvent event{};
       event.kind = CUDBG_EVENT_INTERNAL_ERROR;
@@ -311,7 +429,64 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
     } else if (test.m_scenario == Scenario::ExitDuringCubinFetch) {
       test.m_events.push_back(MakeElfLoadedEvent(1));
     } else if (test.m_scenario != Scenario::StaleSuspension) {
+      // A warp that resumes past a trap hits the breakpoint that it is at.
+      if (test.m_warp_handle == CUDBG_BREAKPOINT_HANDLE_TRAP) {
+        test.m_warp_handle.reset();
+        if (test.m_held_warp_pc)
+          *test.m_held_warp_pc += 0x10;
+      }
+      // The first continue after the trace delivers the interrupt's suspension.
+      // When the server resumes again, the warp reaches a program breakpoint.
+      test.m_warp_at_breakpoint =
+          !(test.m_step_end == StepEnd::CompletesAfterDyldStop &&
+            test.m_resumes == 2);
+      test.m_events.push_back(MakeSuspendedEvent(test.m_warp_at_breakpoint));
+    }
+    return CUDBG_SUCCESS;
+  };
+  api.getAdjustedCodeAddress = [](uint32_t, uint64_t address,
+                                  uint64_t *adjusted, CUDBGAdjAddrAction) {
+    *adjusted = address;
+    return CUDBG_SUCCESS;
+  };
+  api.setBreakpoint = [](uint32_t, uint64_t) { return CUDBG_SUCCESS; };
+  api.singleStepWarp = [](uint32_t dev, uint32_t sm, uint32_t warp, uint32_t,
+                          uint32_t steps, uint32_t flags, uint64_t *) {
+    NVGPUEventDrainTest &test = *s_active_test;
+    ++test.m_steps;
+    EXPECT_EQ(steps, 1u);
+    EXPECT_TRUE(flags & CUDBG_SINGLE_STEP_FLAGS_NON_BLOCKING);
+    if (test.m_step_result != CUDBG_SUCCESS)
+      return test.m_step_result;
+    switch (test.m_step_end) {
+    case StepEnd::Completes:
+    case StepEnd::CompletesAfterDyldStop: {
+      CUDBGEvent event{};
+      event.kind = CUDBG_EVENT_SINGLE_STEP_COMPLETE;
+      auto &step = event.cases.singleStepComplete;
+      step.dev = dev;
+      step.sm = sm;
+      step.context = 1;
+      step.originalWarpMask = step.finalWarpMask = uint64_t{1} << warp;
+      step.type = CUDBG_SINGLE_STEP_TYPE_SINGLE_STEP_WARP;
+      test.m_warp_handle = CUDBG_BREAKPOINT_HANDLE_INTERNAL;
+      if (test.m_step_end == StepEnd::CompletesAfterDyldStop)
+        test.m_deferred_step_complete = event;
+      else
+        test.m_events.push_back(event);
+      break;
+    }
+    case StepEnd::HitsBreakpoint:
       test.m_events.push_back(MakeSuspendedEvent(1));
+      break;
+    case StepEnd::WarpExits:
+      test.m_has_warp = false;
+      test.m_events.push_back(MakeSuspendedEvent(0));
+      break;
+    case StepEnd::HitsTrap:
+      test.m_warp_handle = CUDBG_BREAKPOINT_HANDLE_TRAP;
+      test.m_events.push_back(MakeSuspendedEvent(1));
+      break;
     }
     return CUDBG_SUCCESS;
   };
@@ -319,6 +494,10 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
     EXPECT_EQ(non_blocking, 1u);
     NVGPUEventDrainTest &test = *s_active_test;
     test.m_events.push_back(MakeElfLoadedEvent(1));
+    if (test.m_deferred_step_complete) {
+      test.m_events.push_back(*test.m_deferred_step_complete);
+      test.m_deferred_step_complete.reset();
+    }
     test.m_notify(test.m_notify_data);
     return CUDBG_SUCCESS;
   };
@@ -410,6 +589,11 @@ void NVGPUEventDrainTest::ConnectAndContinue(Scenario scenario) {
       library.getAddressOfSymbol("SetDebuggerAPITestTable"));
   ASSERT_NE(set_test_table, nullptr);
   set_test_table(&m_api);
+  auto set_test_revision =
+      reinterpret_cast<decltype(&SetDebuggerAPITestRevision)>(
+          library.getAddressOfSymbol("SetDebuggerAPITestRevision"));
+  ASSERT_NE(set_test_revision, nullptr);
+  set_test_revision(m_api_revision);
 
   m_plugin = std::make_unique<TestPluginNVGPU>(m_native_server, m_gpu_loop);
   // All callback state is initialized before the plug-in starts the GPU loop.
@@ -530,6 +714,178 @@ TEST_F(NVGPUEventDrainTest, DrainsModuleLoadQueuedBehindStaleSuspension) {
   ASSERT_NO_FATAL_FAILURE(Continue());
   EXPECT_THAT(ReadPacket(), HasSubstr("reason:dyld;"));
   EXPECT_EQ(m_acknowledgements.load(), 2u);
+}
+
+TEST_F(NVGPUEventDrainTest, PreservesStaleSuspensionAcrossStepCompletion) {
+  m_step_end = StepEnd::CompletesAfterDyldStop;
+  const std::string stop = ConnectAndStopAtWarp();
+  ASSERT_NO_FATAL_FAILURE(StepStoppedThread(stop));
+  ASSERT_NO_FATAL_FAILURE(Interrupt());
+  ASSERT_THAT(ReadPacket(), StartsWith("T"));
+  // The first lane reports the module load while the second is stepping.
+  ASSERT_THAT(Request("jThreadsInfo"), HasSubstr(R"("reason":"dyld")"));
+
+  ASSERT_NO_FATAL_FAILURE(Continue());
+  ASSERT_THAT(ReadPacket(), HasSubstr("reason:trace;"));
+
+  // The outstanding suspension resumes the devices. The next stop the client
+  // sees is the program breakpoint.
+  ASSERT_NO_FATAL_FAILURE(SetBreakpoint(0x1000));
+  ASSERT_NO_FATAL_FAILURE(Continue());
+  EXPECT_THAT(ReadPacket(), HasSubstr("reason:breakpoint;"));
+  EXPECT_EQ(m_steps.load(), 1u);
+  EXPECT_EQ(m_resumes.load(), 3u);
+}
+
+TEST_F(NVGPUEventDrainTest, ReportsCompletedStepAfterAcknowledging) {
+  const std::string stop = ConnectAndStopAtWarp();
+  ASSERT_THAT(stop, StartsWith("T"));
+  const std::string thread =
+      llvm::StringRef(stop).split("thread:").second.split(';').first.str();
+  ASSERT_NO_FATAL_FAILURE(StepStoppedThread(stop));
+
+  // The step leaves the warp at the driver's own breakpoint, which the
+  // stepped thread does not report. The warp's other lane ran with it.
+  const std::string step_stop = ReadPacket();
+  ASSERT_THAT(step_stop, StartsWith("T"));
+  EXPECT_THAT(step_stop, HasSubstr("thread:" + thread + ";"));
+  EXPECT_THAT(step_stop, HasSubstr("reason:trace;"));
+  const llvm::StringRef ran = llvm::StringRef(step_stop)
+                                  .split("implicitly_resumed_threads:")
+                                  .second.split(';')
+                                  .first;
+  EXPECT_FALSE(ran.empty());
+  EXPECT_NE(ran, thread);
+  // The state of the devices was read before the step was acknowledged.
+  EXPECT_EQ(m_acknowledgements_at_snapshot.load(), 1);
+  JoinGPULoop();
+  EXPECT_EQ(m_acknowledgements.load(), 2u);
+  EXPECT_EQ(m_steps.load(), 1u);
+  EXPECT_EQ(m_resumes.load(), 1u);
+}
+
+TEST_F(NVGPUEventDrainTest, ReportsFailedStepAndKeepsUsingAPI) {
+  m_step_result = CUDBG_ERROR_INVALID_WARP;
+  const std::string stop = ConnectAndStopAtWarp();
+  ASSERT_NO_FATAL_FAILURE(StepStoppedThread(stop));
+
+  const std::string step_stop = ReadPacket();
+  ASSERT_THAT(step_stop, StartsWith("T"));
+  EXPECT_THAT(step_stop, HasSubstr("reason:exception;"));
+  const llvm::StringRef description =
+      llvm::StringRef(step_stop).split("description:").second.split(';').first;
+  EXPECT_EQ(llvm::fromHex(description),
+            "Failed to step warp 0 of SM 0 on device 0. "
+            "CUDBG_ERROR_INVALID_WARP");
+
+  // The devices are still suspended, and a continue resumes them.
+  ASSERT_NO_FATAL_FAILURE(Continue());
+  EXPECT_THAT(ReadPacket(), StartsWith("T"));
+  EXPECT_EQ(m_resumes.load(), 2u);
+}
+
+TEST_F(NVGPUEventDrainTest, SuspensionEndsPendingStep) {
+  m_step_end = StepEnd::HitsBreakpoint;
+  const std::string stop = ConnectAndStopAtWarp();
+  ASSERT_NO_FATAL_FAILURE(StepStoppedThread(stop));
+
+  const std::string step_stop = ReadPacket();
+  ASSERT_THAT(step_stop, StartsWith("T"));
+  EXPECT_THAT(step_stop, Not(HasSubstr("reason:trace;")));
+
+  // The next step is a new one.
+  m_step_end = StepEnd::Completes;
+  ASSERT_NO_FATAL_FAILURE(StepStoppedThread(step_stop));
+  EXPECT_THAT(ReadPacket(), HasSubstr("reason:trace;"));
+  EXPECT_EQ(m_steps.load(), 2u);
+}
+
+TEST_F(NVGPUEventDrainTest, StopsWhenSteppedWarpExits) {
+  m_step_end = StepEnd::WarpExits;
+  const std::string stop = ConnectAndStopAtWarp();
+  ASSERT_NO_FATAL_FAILURE(StepStoppedThread(stop));
+
+  // No thread is left to report the step. The thread that stands in for the
+  // GPU stops with a signal, and the client, which did not step that thread,
+  // learns that it ran.
+  const std::string step_stop = ReadPacket();
+  ASSERT_THAT(step_stop, StartsWith("T"));
+  EXPECT_THAT(step_stop, HasSubstr("name:Invalid thread;"));
+  EXPECT_THAT(step_stop, HasSubstr("reason:signal;"));
+  EXPECT_THAT(step_stop, HasSubstr("implicitly_resumed_threads:1;"));
+  EXPECT_EQ(m_steps.load(), 1u);
+  EXPECT_EQ(m_resumes.load(), 1u);
+}
+
+TEST_F(NVGPUEventDrainTest, BreakpointAfterTrapEndsPendingStep) {
+  m_step_end = StepEnd::HitsTrap;
+  const std::string stop = ConnectAndStopAtWarp();
+  // A breakpoint at each lane of the warp.
+  ASSERT_NO_FATAL_FAILURE(SetBreakpoint(0xff0));
+  ASSERT_NO_FATAL_FAILURE(SetBreakpoint(0x1000));
+  ASSERT_NO_FATAL_FAILURE(StepStoppedThread(stop));
+
+  // The trap is no stop of its own: the devices resume, and stop again at the
+  // breakpoint. That stop ends the step, so it names the thread that the
+  // client held, which takes no stop otherwise.
+  const std::string step_stop = ReadPacket();
+  ASSERT_THAT(step_stop, StartsWith("T"));
+  EXPECT_THAT(step_stop, HasSubstr("reason:breakpoint;"));
+  EXPECT_THAT(step_stop, HasSubstr("implicitly_resumed_threads:"));
+  EXPECT_EQ(m_steps.load(), 1u);
+  EXPECT_EQ(m_resumes.load(), 2u);
+}
+
+TEST_F(NVGPUEventDrainTest, TrapRetryReportsHeldWarpThatAdvanced) {
+  m_held_warp_pc = 0x2000;
+  const std::string stop = ConnectAndStopAtWarp();
+  ASSERT_EQ(Request("QListThreadsInStopReply"), "OK");
+
+  // An ordinary step runs only the first warp. Its inactive sibling is the
+  // only lane the client held that the stop reports as implicitly resumed.
+  ASSERT_NO_FATAL_FAILURE(StepStoppedThread(stop));
+  const std::string ordinary = ReadPacket();
+  ASSERT_THAT(ordinary, HasSubstr("reason:trace;"));
+  auto field = [](llvm::StringRef stop, llvm::StringRef key) {
+    return stop.split(key).second.split(';').first;
+  };
+  llvm::SmallVector<llvm::StringRef, 3> tids;
+  field(ordinary, ";threads:").split(tids, ',');
+  ASSERT_EQ(tids.size(), 3u);
+  EXPECT_EQ(field(ordinary, ";implicitly_resumed_threads:"), tids[0]);
+  EXPECT_EQ(field(ordinary, ";thread-pcs:").rsplit(',').second,
+            "0000000000002000");
+
+  m_step_end = StepEnd::HitsTrap;
+  ASSERT_NO_FATAL_FAILURE(SetBreakpoint(0x1000));
+  ASSERT_NO_FATAL_FAILURE(StepStoppedThread(ordinary));
+  const std::string retry = ReadPacket();
+  ASSERT_THAT(retry, HasSubstr("reason:breakpoint;"));
+  // The second warp advanced during the retry without hitting a breakpoint.
+  EXPECT_EQ(field(retry, ";thread-pcs:").rsplit(',').second,
+            "0000000000002010");
+  const std::string held_stop = Request("qThreadStopInfo" + tids[2].str());
+  ASSERT_THAT(held_stop, StartsWith("T00"));
+  EXPECT_THAT(held_stop, Not(HasSubstr(";reason:")));
+  llvm::SmallVector<llvm::StringRef, 2> resumed;
+  field(retry, ";implicitly_resumed_threads:").split(resumed, ',');
+  EXPECT_THAT(resumed, testing::UnorderedElementsAre(tids[0], tids[2]));
+  EXPECT_EQ(m_resumes.load(), 2u);
+}
+
+TEST_F(NVGPUEventDrainTest, ContinuesWhenDriverCannotStep) {
+  m_has_warp = true;
+  m_api_revision = 170;
+  ASSERT_NO_FATAL_FAILURE(ConnectAndContinue(Scenario::SuccessfulAck));
+  const std::string stop = ReadPacket();
+  ASSERT_NO_FATAL_FAILURE(StepStoppedThread(stop));
+
+  // The step runs every thread, including those that the client held.
+  const std::string next_stop = ReadPacket();
+  ASSERT_THAT(next_stop, StartsWith("T"));
+  EXPECT_THAT(next_stop, HasSubstr("implicitly_resumed_threads:"));
+  EXPECT_EQ(m_steps.load(), 0u);
+  EXPECT_EQ(m_resumes.load(), 2u);
 }
 
 } // namespace

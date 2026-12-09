@@ -2,8 +2,8 @@
 Tests on the cuda-samples program matrixMul (see matrixmul.py), on LAUNCH_16:
 which threads lldb reports in one warp, and what stepping one GPU thread over a
 source line does to the other threads. Only the stepped thread's warp should
-move. While every warp runs during a step, the step itself can also hang, and
-waits STEP_TIMEOUT seconds at most (see matrixmul.py).
+move, but a source-line step can run the stepped thread to a temporary
+breakpoint, and lldb-server resumes every warp for that.
 """
 
 from typing import Tuple

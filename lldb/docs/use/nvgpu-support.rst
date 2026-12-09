@@ -180,7 +180,9 @@ LLDB handles its events or resumes the GPU, or LLDB cannot decode the state of
 a stopped GPU that the API reports, the GPU stops with an exception that the
 error describes. LLDB does not use the API again in that session, so the GPU
 can no longer be resumed, nor its memory read: continuing or stepping it
-reports the same exception again.
+reports the same exception again. A step that the driver refuses to start is
+not such a failure, and leaves the GPU usable (see `Stepping GPU threads by
+instruction`_).
 
 A call into the API that fails while LLDB reads a GPU thread's registers makes
 only the registers it reads unavailable.
@@ -442,6 +444,57 @@ on the instruction immediately after the trap also stops once when the
 driver identifies the trap that preceded it. On drivers that cannot identify
 the trap, LLDB may report that breakpoint twice. On those drivers, LLDB also
 reports a breakpoint stop at an address with no LLDB breakpoint as SIGTRAP.
+
+Stepping GPU threads by instruction
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``thread step-inst`` and ``thread step-inst-over`` (``stepi`` and ``nexti``)
+step the selected GPU thread by running its warp. Active lanes in the warp
+execute together. If the selected lane is inactive when the step starts or
+becomes inactive during the step, LLDB waits for it to become active. Other
+warps stay where they are, except those that the driver has to run for the
+warp to pass a barrier. When LLDB resumes past a compiled-in trap to reach
+a breakpoint on the following instruction, warps on all devices can advance.
+A source-line step such as ``next`` can use both instruction steps and
+temporary breakpoints within the line. When LLDB continues to one of those
+breakpoints, lldb-server resumes all devices and other warps can advance.
+
+To reactivate a lane that is ready to run on another branch path,
+lldb-server can run the warp to the lane's saved program counter (PC) using
+``resumeWarpsUntilPC``. The CUDA debugger API can report kernel errors
+imprecisely during this operation. For example, a step can complete without
+reporting a memory fault raised by another lane along the way. If the selected
+lane is waiting at a warp barrier such as ``BSYNC`` or ``WARPSYNC``,
+lldb-server uses native warp steps so the other lanes can reach the barrier
+with more precise fault reporting. See the
+`CUDA Debugger API documentation on device execution control
+<https://docs.nvidia.com/cuda/debugger-api/group__EXEC.html>`_.
+
+``thread step-inst-over`` at a call to a device function does more than one
+step: LLDB steps the warp into the function, and then continues the GPU to the
+call's return address. Every warp runs meanwhile, so the other warps do not
+stay where they are.
+
+Stepping needs CUDA debugger API 13.2.171 or newer. With an older driver, an
+instruction step continues the GPU instead, as ``continue`` does, and so does
+a source-line step whenever it needs an instruction step: it can run to the
+next breakpoint or to the end of the program.
+
+A step ends early when it has no thread to complete for:
+
+* A step that takes a thread to a breakpoint stops for the breakpoint.
+* A step of the last instruction of a kernel's last warp stops the GPU with
+  signal ``SIGSTOP``. No GPU thread is left, so ``thread list`` shows the one
+  thread that stands in for the GPU; continue from there.
+* A step can wait, as at a block barrier such as ``__syncthreads()`` that
+  another warp has not reached. ``process interrupt`` ends it: the GPU stops
+  with signal ``SIGSTOP``, as for any interrupt. If the other warps are
+  stopped and cannot reach the barrier, the driver ends the step itself, also
+  with ``SIGSTOP``; the threads of a warp that waits at a barrier are not
+  listed until it passes.
+
+If the driver refuses to start a step, the GPU stops with an exception that
+says which warp could not be stepped. The GPU stays stopped and usable.
 
 Running the tests
 ^^^^^^^^^^^^^^^^^

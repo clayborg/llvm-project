@@ -77,6 +77,15 @@ namespace lldb_private::lldb_server {
 /// attaches to it. This stop stops the CPU too. A dyld stop does not answer
 /// it.
 ///
+/// A resume that steps a thread steps its warp by one instruction, without
+/// waiting for the step: see StepWarp. The driver ends the step with
+/// CUDBG_EVENT_SINGLE_STEP_COMPLETE, or with CUDBG_EVENT_ALL_DEVICES_SUSPENDED
+/// when a breakpoint, an exception or an interrupt stops the devices first,
+/// or when the warp has nothing left to run, as after the last instruction of
+/// a kernel. Either event ends the step with a stop. The event drain runs
+/// meanwhile, so a module load is still reported, and the step stays pending
+/// over its dyld stop.
+///
 /// Halt reports a stop, as in the other GPU plug-ins, and never suspends the
 /// devices.
 class ProcessNVGPU : public NativeProcessProtocol {
@@ -176,8 +185,10 @@ public:
   nvgpu::CudbgApiVersion GetAPIVersion() const { return m_api_version; }
 
   /// Mark the GPU process and its threads running, notify the delegate, then
-  /// resume GPU execution. Without a debugger API, report a stop on the
-  /// fallback thread again instead of resuming. If a call into the API fails,
+  /// resume GPU execution: step the warp of the first thread that
+  /// \a resume_actions steps, if any, and resume every device otherwise.
+  /// Without a debugger API, report a stop on the fallback thread again
+  /// instead of resuming. If a call into the API fails,
   /// report the failure through the handler from SetDebuggerAPIFaultHandler
   /// once the server has answered the request.
   ///
@@ -416,7 +427,7 @@ public:
   ///     True if unreported libraries exist, false otherwise.
   bool HasUnreportedLibraries() const;
 
-  /// The stop that OnAllDevicesSuspended prepares.
+  /// The stop that OnAllDevicesSuspended or OnSingleStepComplete prepares.
   enum class SuspendStop {
     /// The devices resumed without reporting this suspension to the client.
     None,
@@ -426,7 +437,7 @@ public:
     /// GPU at once. lldb-server cannot tell the two apart.
     Interrupted,
     /// A stop that the GPU made on its own, such as for a breakpoint or an
-    /// exception, or that ends a late attach.
+    /// exception, or that ends a late attach or a step.
     Stopped,
   };
 
@@ -443,8 +454,12 @@ public:
   /// thread stops with SIGSTOP, unless a thread hit a breakpoint or raised an
   /// exception.
   /// The event for the suspension that Interrupt requested reports no stop
-  /// when a dyld stop answered the interrupt first, and resumes the devices
-  /// instead, since the client has resumed the GPU from that stop.
+  /// when a dyld stop or a completed step answered the interrupt first, and
+  /// resumes the devices instead, since the client has resumed the GPU from
+  /// that stop.
+  /// A suspension ends a pending step. If no thread hit a breakpoint or
+  /// raised an exception, the selected thread stops with SIGSTOP then too:
+  /// the warp may be gone, and the step still has to end with a stop.
   ///
   /// \param[in] event
   ///     Event data containing information about the suspended devices.
@@ -456,6 +471,21 @@ public:
   ///     OnDebuggerAPIFault, which reports the fallback thread alone.
   llvm::Expected<SuspendStop> OnAllDevicesSuspended(
       const CUDBGEvent::cases_st::allDevicesSuspended_st &event);
+
+  /// Handle the SingleStepComplete event, which the driver sends once the
+  /// warp step that Resume submitted has finished. The event drain calls this
+  /// as it calls OnAllDevicesSuspended. Each thread that the client stepped
+  /// stops with a trace reason, unless the step left it at a breakpoint or an
+  /// exception, and the other threads that ran are reported as implicitly
+  /// resumed.
+  ///
+  /// \param[in] event
+  ///     Event data containing the warps that the step ran.
+  ///
+  /// \return
+  ///     The stop to report, or an error, as for OnAllDevicesSuspended.
+  llvm::Expected<SuspendStop> OnSingleStepComplete(
+      const CUDBGEvent::cases_st::singleStepComplete_st &event);
 
   /// Stop using the debugger API after it faults, by reporting an internal
   /// error, failing a call, or reporting a device state that cannot be
@@ -579,6 +609,67 @@ private:
   ///     An error if the debugger API fails to resume a device.
   llvm::Error ResumeDevices(const CUDBGAPI_st &api);
 
+  /// A step of one warp, from the resume that submits it to the event that
+  /// ends it.
+  struct WarpStep {
+    uint32_t device;
+    uint32_t sm;
+    uint32_t warp;
+    /// The threads of the warp that the client stepped. The debugger API
+    /// steps every lane of a warp, so its other threads run too.
+    std::vector<lldb::tid_t> tids;
+    /// Other warps that ran during an earlier part of this pending step.
+    llvm::DenseSet<lldb::tid_t> retry_warps;
+
+    /// Try the saved PC at most once per user step. A sibling can hit it
+    /// while the selected lane is still inactive.
+    bool can_run_to_pc = true;
+
+    /// Whether \a coords are in this warp.
+    bool Contains(const nvgpu::PhysicalCoords &coords) const {
+      return coords.device == device && coords.sm == sm && coords.warp == warp;
+    }
+  };
+
+  /// Find the warp to step for a resume: that of the first published thread
+  /// that \a resume_actions steps. The debugger API steps one warp at a time,
+  /// so the threads that the client steps in other warps stay where they are,
+  /// and the client steps them again.
+  ///
+  /// \return
+  ///     The step, or nullopt if the resume steps no thread of a warp. The
+  ///     fallback thread has no warp.
+  std::optional<WarpStep>
+  SelectWarpStep(const ResumeActionList &resume_actions);
+
+  /// Return the saved PC if the selected inactive lane is ready to run.
+  /// After checking an inactive lane, use native warp steps for later retries.
+  std::optional<lldb::addr_t> GetTargetPCForInactiveLane(const CUDBGAPI_st &api,
+                                                         WarpStep &step);
+
+  /// Resume to the selected lane's PC or step the warp by one instruction:
+  /// the event drain reports the stop that ends it. If the step cannot start,
+  /// report why on the fallback thread once the server has answered the
+  /// resume request. The devices stay suspended and the API usable.
+  void StepWarp(const CUDBGAPI_st &api, WarpStep step);
+
+  /// Read the state of the suspended devices, publish their threads, and
+  /// prepare the stop, for OnAllDevicesSuspended and OnSingleStepComplete.
+  /// Continue a pending single-lane step if its lane is still inactive.
+  ///
+  /// \param[in] faulted_devices_mask
+  ///     The devices with a warp that raised an exception.
+  ///
+  /// \param[in] ends_attach
+  ///     Whether StopAfterAttach waits for this stop.
+  ///
+  /// \param[in] stepped_warps
+  ///     The warps of the pending step's SM that the step ran, if the step
+  ///     completed.
+  llvm::Expected<SuspendStop>
+  PrepareSuspendStop(uint64_t faulted_devices_mask, bool ends_attach,
+                     std::optional<uint64_t> stepped_warps);
+
   /// Utility for the Manager class to set the launch info for the GPU.
   ///
   /// \param[in] launch_info
@@ -637,8 +728,9 @@ private:
     None,
     /// The client waits for the stop that answers the interrupt.
     Waiting,
-    /// A dyld stop answered the interrupt, and the event for the suspension
-    /// is still to come. It answers nothing, and only resumes the devices.
+    /// A dyld stop or a completed step answered the interrupt, and the event
+    /// for the suspension is still to come. It answers nothing, and only
+    /// resumes the devices, unless the client is stepping again by then.
     StaleSuspension,
   };
   InterruptState m_interrupt_state = InterruptState::None;
@@ -658,6 +750,9 @@ private:
 
   /// The stop that waits for HandleDeferredStop, if any.
   std::optional<DeferredStop> m_deferred_stop;
+
+  /// The step that StepWarp submitted, until the event that ends it.
+  std::optional<WarpStep> m_pending_step;
 
   lldb::tid_t m_next_warp_id = 1;
 

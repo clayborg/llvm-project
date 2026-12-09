@@ -134,6 +134,10 @@ class Driver:
 # Revisions 169 and 170 report breakpoint handles, but can give a hard-coded
 # trap the handle of a breakpoint that its warp hit earlier.
 BREAKPOINT_HANDLES = Driver(at_least=(13, 2, 171))
+# lldb-server steps a warp only with those handles, which tell the breakpoints
+# that the driver steps with from a program's traps. With an older driver, a
+# step continues the GPU instead.
+WARP_STEPPING = BREAKPOINT_HANDLES
 
 
 def skipUnlessNVGPU(*requirements):

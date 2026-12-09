@@ -14,4 +14,8 @@
 
 extern "C" LLVM_ALWAYS_EXPORT void SetDebuggerAPITestTable(CUDBGAPI api);
 
+/// Set the revision of the API version 13.2 that the library advertises.
+extern "C" LLVM_ALWAYS_EXPORT void
+SetDebuggerAPITestRevision(uint32_t revision);
+
 #endif

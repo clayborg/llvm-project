@@ -148,6 +148,10 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
         self.run_to_cpu_line(
             source, "// capability queried before cluster launch", executable
         )
+        # Keep the host alive while we read the faulting threads' coordinates.
+        self.cpu_target.BreakpointCreateByLocation(
+            lldb.SBFileSpec(source), line_number(source, "// breakpoint before exit")
+        )
         self.continue_cpu_and_wait_for_gpu_to_stop()
         self.select_gpu()
 

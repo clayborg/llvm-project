@@ -32,5 +32,6 @@ int main() {
 
   if (cudaLaunchKernelEx(&config, clusteredKernel) != cudaSuccess)
     return 2;
-  return cudaDeviceSynchronize() == cudaSuccess ? 0 : 3;
+  cudaError_t error = cudaDeviceSynchronize();
+  return error == cudaSuccess ? 0 : 3; // breakpoint before exit
 }

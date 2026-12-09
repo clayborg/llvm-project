@@ -1227,6 +1227,51 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
             f"line of {step}",
         )
 
+    def step_gpu_instruction(
+        self,
+        thread: lldb.SBThread,
+        *,
+        step_over: bool = False,
+        stop_reason: int = lldb.eStopReasonPlanComplete,
+        timeout_seconds: int = 30,
+    ) -> None:
+        """Step `thread` by one instruction, as `stepi` does, or as `nexti`
+        does with `step_over`, and wait for the GPU to stop. `thread` must
+        stop for `stop_reason`."""
+        step = self.start_gpu_instruction_step(thread, step_over=step_over)
+        try:
+            self.wait_for_gpu_to_stop(timeout_seconds)
+        except self.failureException as failure:
+            raise self.failureException(f"{step}: {failure}") from None
+        self.assertStopReason(
+            thread.GetStopReason(), stop_reason, f"stop reason of {step}"
+        )
+
+    def start_gpu_instruction_step(
+        self, thread: lldb.SBThread, *, step_over: bool = False
+    ) -> str:
+        """Start a step of `thread` by one instruction, as
+        step_gpu_instruction does, without waiting for the GPU to stop: for a
+        step that ends some other way than by completing. Return a
+        description of the step for failure messages."""
+        step = f"{thread.GetName()} stepping from {thread.frame[0].GetPC():#x}"
+        # A step in synchronous mode would wait for the stop and take its
+        # event, which the caller's wait expects.
+        self.setAsync(True)
+        error = lldb.SBError()
+        thread.StepInstruction(step_over, error)
+        self.assertSuccess(error, step)
+        return step
+
+    def warp_threads(self, thread: lldb.SBThread) -> List[lldb.SBThread]:
+        """Return the GPU threads in the warp of `thread`, `thread` included."""
+        warp = self.thread_physical_coords(thread)[:3]
+        return [
+            t
+            for t in self.gpu_process.threads
+            if self.thread_physical_coords(t)[:3] == warp
+        ]
+
     def assert_frame_at(
         self, frame: lldb.SBFrame, function: str, source: str, marker: str
     ) -> None:

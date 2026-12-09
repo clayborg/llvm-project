@@ -144,13 +144,6 @@ VAL_B = 0.01
 THREAD = ((1, 1, 0), (3, 2, 0))
 THREAD_CONDITION = "bx == 1 && by == 1 && tx == 3 && ty == 2"
 
-# How long a step may take. Every warp runs during a step, so another warp
-# can reach the end of the line first. lldb then steps the thread by
-# instruction to finish, and the GPU does not stop for an instruction step
-# yet, so about one step in five hangs. A step that works stops within a
-# second, so the stepping tests wait far less than the default.
-STEP_TIMEOUT = 10
-
 
 def f32(value: float) -> float:
     """`value` rounded to a float, as the program stores it."""
@@ -247,10 +240,8 @@ class MatrixMulTestCase(NVGPUTestCaseBase):
 
     def step(self, thread: lldb.SBThread, marker: str) -> None:
         """Step `thread` over its source line, as `next` does, to the line
-        marked `marker`, waiting STEP_TIMEOUT seconds at most."""
-        self.step_over_gpu_thread(
-            thread, line_number(SOURCE, marker), timeout_seconds=STEP_TIMEOUT
-        )
+        marked `marker`."""
+        self.step_over_gpu_thread(thread, line_number(SOURCE, marker))
 
     def check_output(self) -> None:
         """The program multiplied the matrices of the launch the test asked
