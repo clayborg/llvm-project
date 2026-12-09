@@ -3,7 +3,7 @@ Test GPU variable reading from AMD GPU core files.
 
 variables.hip launches 1 block / 32 threads.
   - Wave32 GPU: 1 wave (lanes 0-31), default lane = 0
-  - Wave64 GPU: 1 wave (lanes 0-31 active), default lane = 0
+  - Wave64 GPU: 1 wave of 32 lanes (its work items), default lane = 0
 
 Wave 0, default lane values (threadIdx.x = 0, blockIdx.x = 0):
   tid = 0
@@ -79,6 +79,25 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
             "thread_scalar",
             "thread_scalar = 0",
         )
+
+    @skipIfRemote
+    def test_wave0_lane_selection(self):
+        """Selecting a lane reads that lane's private variables: lane 1 has
+        thread_scalar = 1*2 = 2 and thread_struct = {x=10, y=20}."""
+        gpu_target, gpu_process = self.load_core()
+        wave = self.get_wave(gpu_process, 0)
+        self.assertEqual(32, wave.GetNumLanes())
+        gpu_process.SetSelectedThread(wave)
+
+        self.expect("thread lane select 1", substrs=["lane 1 selected"])
+        self.expect(
+            "frame variable --flat thread_scalar", substrs=["thread_scalar = 2"]
+        )
+        self.expect(
+            "frame variable --flat --show-all-children thread_struct",
+            substrs=["thread_struct.x = 10", "thread_struct.y = 20"],
+        )
+        self.expect("thread lane select 32", error=True, substrs=["has no lane 32"])
 
     @skipIfRemote
     def test_wave0_private_array(self):

@@ -69,7 +69,8 @@ public:
   std::vector<AddressSpaceInfo> GetAddressSpaces() override;
 
   Status ReadMemoryWithSpace(lldb::addr_t addr, uint64_t addr_space,
-                             NativeThreadProtocol *thread, void *buf,
+                             NativeThreadProtocol *thread,
+                             std::optional<uint64_t> lane, void *buf,
                              size_t size, size_t &bytes_readn) override;
 
   lldb::addr_t GetSharedLibraryInfoAddress() override;

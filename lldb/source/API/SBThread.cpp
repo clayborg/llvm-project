@@ -384,6 +384,60 @@ lldb::tid_t SBThread::GetLaneID() const {
   return id;
 }
 
+uint32_t SBThread::GetNumLanes() const {
+  LLDB_INSTRUMENT_VA(this);
+
+  llvm::Expected<StoppedExecutionContext> exe_ctx =
+      GetStoppedExecutionContext(m_opaque_sp);
+  if (!exe_ctx) {
+    LLDB_LOG_ERROR(GetLog(LLDBLog::API), exe_ctx.takeError(), "{0}");
+    return 0;
+  }
+  return exe_ctx->HasThreadScope() ? exe_ctx->GetThreadPtr()->GetNumLanes() : 0;
+}
+
+uint64_t SBThread::GetActiveLaneMask() const {
+  LLDB_INSTRUMENT_VA(this);
+
+  llvm::Expected<StoppedExecutionContext> exe_ctx =
+      GetStoppedExecutionContext(m_opaque_sp);
+  if (!exe_ctx) {
+    LLDB_LOG_ERROR(GetLog(LLDBLog::API), exe_ctx.takeError(), "{0}");
+    return 0;
+  }
+  return exe_ctx->HasThreadScope()
+             ? exe_ctx->GetThreadPtr()->GetActiveLaneMask()
+             : 0;
+}
+
+lldb::tid_t SBThread::GetSelectedLane() const {
+  LLDB_INSTRUMENT_VA(this);
+
+  llvm::Expected<StoppedExecutionContext> exe_ctx =
+      GetStoppedExecutionContext(m_opaque_sp);
+  if (!exe_ctx) {
+    LLDB_LOG_ERROR(GetLog(LLDBLog::API), exe_ctx.takeError(), "{0}");
+    return LLDB_INVALID_LANE_ID;
+  }
+  if (!exe_ctx->HasThreadScope())
+    return LLDB_INVALID_LANE_ID;
+  return exe_ctx->GetThreadPtr()->GetSelectedLane().value_or(
+      LLDB_INVALID_LANE_ID);
+}
+
+bool SBThread::SetSelectedLane(uint32_t lane) {
+  LLDB_INSTRUMENT_VA(this, lane);
+
+  llvm::Expected<StoppedExecutionContext> exe_ctx =
+      GetStoppedExecutionContext(m_opaque_sp);
+  if (!exe_ctx) {
+    LLDB_LOG_ERROR(GetLog(LLDBLog::API), exe_ctx.takeError(), "{0}");
+    return false;
+  }
+  return exe_ctx->HasThreadScope() &&
+         exe_ctx->GetThreadPtr()->SetSelectedLane(lane);
+}
+
 lldb::tid_t SBThread::GetSIMD() const {
   LLDB_INSTRUMENT_VA(this);
 

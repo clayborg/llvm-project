@@ -20,19 +20,21 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
 
         gpu_threads = self.run_to_gpu_breakpoint(SOURCE, "// GPU BREAKPOINT")
         self.assertNotEqual(None, gpu_threads, "GPU should be stopped at breakpoint")
+        # The single block of NUM_THREADS work-items is one wave.
+        self.assertEqual(len(gpu_threads), 1, "Expected one wave to be stopped")
         self.assertEqual(
-            len(gpu_threads),
+            self.num_lanes(gpu_threads),
             NUM_THREADS,
-            f"Expected {NUM_THREADS} threads to be stopped",
+            f"Expected {NUM_THREADS} lanes to be stopped",
         )
         self.select_gpu()
         return gpu_threads
 
-    def check_variable(self, thread, name, expected_values):
-        """Helper to check the value of a thread local variable."""
+    def check_variable(self, lane, name, expected_values):
+        """Helper to check the value of a variable in a (wave thread, lane)."""
         if isinstance(expected_values, str):
             expected_values = [expected_values]
-        self.gpu_process.SetSelectedThread(thread)
+        self.select_lane(*lane)
         self.expect(
             f"frame variable --flat --show-all-children {name}",
             substrs=expected_values,
@@ -42,7 +44,7 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
         """Test reading from the thread private variables."""
         # Note that the kernel is launched with NUM_THREADS threads and one block.
         gpu_threads = self.run_to_first_gpu_breakpoint()
-        lane_0, lane_1 = gpu_threads[0], gpu_threads[1]
+        lane_0, lane_1 = (gpu_threads[0], 0), (gpu_threads[0], 1)
 
         # The thread_scalar value is computed as threadIdx.x * 2.
         self.check_variable(lane_0, "thread_scalar", "thread_scalar = 0")
@@ -82,7 +84,7 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
         """Test reading from the shared variables."""
         # Note that the kernel is launched with NUM_THREADS threads and one block.
         gpu_threads = self.run_to_first_gpu_breakpoint()
-        lane_0 = gpu_threads[0]
+        lane_0 = (gpu_threads[0], 0)
 
         # The shared_scalar value is computed as blockIdx.x + 1000.
         self.check_variable(lane_0, "shared_scalar", "shared_scalar = 1000")
@@ -103,7 +105,7 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
         """Test reading from the device global variables."""
         # Note that the kernel is launched with NUM_THREADS threads and one block.
         gpu_threads = self.run_to_first_gpu_breakpoint()
-        lane_0 = gpu_threads[0]
+        lane_0 = (gpu_threads[0], 0)
 
         # The g_scalar value is initialized to 100.
         self.check_variable(lane_0, "g_scalar", "g_scalar = 100")
@@ -127,7 +129,7 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
         """Test reading from the device global variables copied to locals."""
         # Note that the kernel is launched with NUM_THREADS threads and one block.
         gpu_threads = self.run_to_first_gpu_breakpoint()
-        lane_0, lane_1 = gpu_threads[0], gpu_threads[1]
+        lane_0, lane_1 = (gpu_threads[0], 0), (gpu_threads[0], 1)
 
         # The global_scalar_value is initialized to g_scalar (100).
         self.check_variable(lane_0, "global_scalar_value", "global_scalar_value = 100")

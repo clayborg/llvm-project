@@ -107,6 +107,21 @@ public:
 
   lldb::tid_t GetSIMD() const;
 
+  /// The number of lanes of a SIMD thread, such as a GPU wave, or 0 for a
+  /// scalar thread.
+  uint32_t GetNumLanes() const;
+
+  /// The bit mask of the lanes that execute at the current stop.
+  uint64_t GetActiveLaneMask() const;
+
+  /// The lane that lane-scoped reads use, or LLDB_INVALID_LANE_ID for a thread
+  /// without lanes.
+  lldb::tid_t GetSelectedLane() const;
+
+  /// Select \a lane for lane-scoped reads. Returns false if the thread has no
+  /// such lane.
+  bool SetSelectedLane(uint32_t lane);
+
   lldb::queue_id_t GetQueueID() const;
 
   bool GetInfoItemByPathAsString(const char *path, SBStream &strm);

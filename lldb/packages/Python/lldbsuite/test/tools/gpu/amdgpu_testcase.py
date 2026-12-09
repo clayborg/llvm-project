@@ -25,6 +25,21 @@ class AmdGpuTestCaseBase(GpuTestCaseBase):
         self.assertTrue(exec_reg.IsValid(), "GPU frame should have an exec register")
         return exec_reg.GetByteSize() * 8
 
+    def select_lane(self, thread: lldb.SBThread, lane: int) -> lldb.SBThread:
+        """Select a GPU thread (a wave) and one of its lanes, as `thread select`
+        and `thread lane select` do. Lane-scoped variables and memory are then
+        read in that lane. Returns the thread."""
+        self.assertTrue(
+            thread.SetSelectedLane(lane),
+            f"select lane {lane} of thread #{thread.GetIndexID()}",
+        )
+        self.assertTrue(self.gpu_process.SetSelectedThread(thread), "select GPU thread")
+        return thread
+
+    def num_lanes(self, threads: List[lldb.SBThread]) -> int:
+        """Return the number of lanes in the given GPU threads (waves)."""
+        return sum(thread.GetNumLanes() for thread in threads)
+
     def continue_to_gpu_target_creation(self):
         """Continues the process until the GPU target is created."""
         # Need to run these commands asynchronously to be able to switch targets.

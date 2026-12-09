@@ -56,19 +56,23 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         self.assertIn(
             self.gpu_process.GetSelectedThread().GetThreadID(),
             [thread.GetThreadID() for thread in breakpoint_threads],
-            "selected thread should belong to the wave that hit the breakpoint",
+            "selected thread should be the wave that hit the breakpoint",
         )
 
-        lane_threads = [
+        wave_threads = [
             self.gpu_process.GetThreadAtIndex(index)
             for index in range(self.gpu_process.GetNumThreads())
             if self.gpu_process.GetThreadAtIndex(index).GetName() != SHADOW_THREAD_NAME
         ]
-        self.assertEqual(2 * 64, len(lane_threads))
-        self.assertTrue(
-            all(thread.IsActive() for thread in lane_threads),
-            "all lanes should be active after every wave is stopped",
-        )
+        # Two blocks of 64 work items are two waves of 64 lanes.
+        self.assertEqual(2, len(wave_threads))
+        for thread in wave_threads:
+            self.assertEqual(64, thread.GetNumLanes())
+            self.assertEqual(
+                (1 << 64) - 1,
+                thread.GetActiveLaneMask(),
+                "all lanes should be active after every wave is stopped",
+            )
 
     def test_gpu_basic_step_over(self):
         """Test that a GPU thread can step over a source line."""
@@ -109,28 +113,23 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         )
 
     def test_gpu_all_thread_resume_preserves_stepped_lane(self):
-        """Step a non-first lane, then perform a default all-thread continue to
-        a later breakpoint. Because that continue does not identify a new
-        preferred lane, the server must preserve and reselect the lane from
-        the preceding explicit step rather than the wave's first lane."""
+        """Select a non-first lane and step it, then perform a default
+        all-thread continue to a later breakpoint. The lane is still active
+        there, so it must stay selected rather than falling back to the
+        wave's first lane."""
         self.build()
 
         source = "hello_world.hip"
         gpu_threads = self.run_to_gpu_breakpoint(source, "// GPU BREAKPOINT")
-        self.assertGreater(len(gpu_threads), 1)
-
-        # Step a non-first lane so losing its preference to the wave's first
-        # active lane is observable.
-        stepped_thread = sorted(
-            gpu_threads, key=lambda thread: thread.GetLaneID()
-        )[1]
-        stepped_tid = stepped_thread.GetThreadID()
+        self.assertEqual(1, len(gpu_threads))
+        wave = gpu_threads[0]
+        self.assertGreater(wave.GetNumLanes(), 1)
 
         listener = self.prepare_for_gpu_step()
-        self.assertTrue(self.gpu_process.SetSelectedThread(stepped_thread))
+        self.select_lane(wave, 1)
 
         error = lldb.SBError()
-        stepped_thread.StepInstruction(False, error)
+        wave.StepInstruction(False, error)
         self.assertSuccess(error, "step one GPU instruction")
         lldbutil.expect_state_changes(
             self,
@@ -138,24 +137,22 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             self.gpu_process,
             [lldb.eStateRunning, lldb.eStateStopped],
         )
+        self.assertEqual(lldb.eStopReasonPlanComplete, wave.GetStopReason())
         self.assertEqual(
-            lldb.eStopReasonPlanComplete, stepped_thread.GetStopReason()
+            wave.GetThreadID(), self.gpu_process.GetSelectedThread().GetThreadID()
         )
-        self.assertEqual(
-            stepped_tid, self.gpu_process.GetSelectedThread().GetThreadID()
-        )
+        self.assertEqual(1, wave.GetSelectedLane())
 
         next_breakpoint_id = self.set_gpu_source_breakpoint(
             source, "// GPU BREAKPOINT AFTER"
         )
-        # This default all-thread action is indistinguishable to lldb-server
-        # from an all-thread resume performed internally by the step plan.
         stopped_threads = self.continue_gpu_to_breakpoint(next_breakpoint_id)
         self.assertTrue(stopped_threads)
-        self.assertTrue(stepped_thread.IsActive())
         self.assertEqual(
-            stepped_tid, self.gpu_process.GetSelectedThread().GetThreadID()
+            wave.GetThreadID(), self.gpu_process.GetSelectedThread().GetThreadID()
         )
+        self.assertEqual(1, wave.GetSelectedLane())
+        self.assertTrue(wave.IsActive())
 
     def test_gpu_step_over_divergent_lane(self):
         """Test that stepping follows the selected lane through divergence."""
@@ -165,24 +162,21 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         gpu_threads = self.run_to_gpu_breakpoint(source, "// DIVERGENT STEP")
         self.assertNotEqual(None, gpu_threads, "GPU should be stopped at breakpoint")
 
-        lane_zero_thread = None
-        for thread in gpu_threads:
-            idx = thread.GetFrameAtIndex(0).FindVariable("idx").GetValueAsUnsigned()
-            if idx == 0:
-                lane_zero_thread = thread
-                break
-        self.assertIsNotNone(lane_zero_thread)
-        self.assertTrue(lane_zero_thread.IsActive())
+        wave = self.select_lane(gpu_threads[0], 0)
+        idx = wave.GetFrameAtIndex(0).FindVariable("idx").GetValueAsUnsigned()
+        self.assertEqual(0, idx)
+        self.assertTrue(wave.IsActive())
 
         # The wave executes the nonzero branch first, where lane 0 is inactive.
         # Stepping lane 0 must continue until its own branch is active.
-        self.step_over_gpu_thread(
-            lane_zero_thread, line_number(source, "// LANE ZERO BRANCH")
-        )
-        self.assertTrue(lane_zero_thread.IsActive())
+        self.step_over_gpu_thread(wave, line_number(source, "// LANE ZERO BRANCH"))
+        self.assertEqual(0, wave.GetSelectedLane())
+        self.assertTrue(wave.IsActive())
 
-    def test_gpu_thread_specific_breakpoint_ignores_inactive_lane(self):
-        """Test that an inactive lane does not claim its breakpoint."""
+    def test_gpu_thread_specific_breakpoint_stops_wave_in_other_lanes(self):
+        """Test that a breakpoint for a wave stops it when its active lanes hit
+        the breakpoint, even while the selected lane is inactive, and selects
+        a lane that hit it."""
         self.build()
 
         source = "hello_world.hip"
@@ -204,31 +198,30 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         gpu_threads = self.continue_to_gpu_breakpoint(divergent_breakpoint_id)
         self.assertTrue(gpu_threads)
 
-        lane_zero_thread = next(
-            thread
-            for thread in gpu_threads
-            if thread.GetFrameAtIndex(0)
-            .FindVariable("idx")
-            .GetValueAsUnsigned()
-            == 0
-        )
-        self.assertTrue(lane_zero_thread.IsActive())
+        wave = self.select_lane(gpu_threads[0], 0)
+        self.assertTrue(wave.IsActive())
 
-        nonzero_breakpoint = self.gpu_target.FindBreakpointByID(
-            nonzero_breakpoint_id
-        )
+        nonzero_breakpoint = self.gpu_target.FindBreakpointByID(nonzero_breakpoint_id)
         self.assertTrue(nonzero_breakpoint.IsValid())
         self.assertGreater(nonzero_breakpoint.GetNumLocations(), 0)
-        nonzero_breakpoint.SetThreadID(lane_zero_thread.GetThreadID())
-        self.assertEqual(
-            lane_zero_thread.GetThreadID(), nonzero_breakpoint.GetThreadID()
-        )
+        nonzero_breakpoint.SetThreadID(wave.GetThreadID())
+        self.assertEqual(wave.GetThreadID(), nonzero_breakpoint.GetThreadID())
 
-        # Lane 0 is inactive while the wave executes the nonzero branch, so
-        # its thread-specific breakpoint must not interrupt lane 0's step.
-        self.step_over_gpu_thread(
-            lane_zero_thread, line_number(source, "// LANE ZERO BRANCH")
+        # Lane 0 is inactive while the wave executes the nonzero branch, but
+        # the other lanes of the wave hit the wave's breakpoint there.
+        self.prepare_for_gpu_step()
+        self.setAsync(False)
+        error = lldb.SBError()
+        wave.StepOver(lldb.eOnlyDuringStepping, error)
+        self.assertSuccess(error, "step lane 0")
+        self.assertEqual(lldb.eStopReasonBreakpoint, wave.GetStopReason())
+        self.assertEqual(
+            line_number(source, "// NONZERO LANE BRANCH"),
+            wave.GetFrameAtIndex(0).GetLineEntry().GetLine(),
         )
+        self.assertFalse(wave.GetActiveLaneMask() & 1, "lane 0 is inactive")
+        self.assertEqual(1, wave.GetSelectedLane())
+        self.assertIn("with lanes [1-12]", wave.GetStopDescription(256))
 
     def _step_lane_zero_to_nonzero_branch_breakpoint(self):
         """Step lane 0 until the active nonzero lanes hit a breakpoint."""
@@ -256,33 +249,26 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         gpu_threads = self.continue_to_gpu_breakpoint(divergent_breakpoint_id)
         self.assertTrue(gpu_threads)
 
-        lane_zero_thread = next(
-            thread
-            for thread in gpu_threads
-            if thread.GetFrameAtIndex(0)
-            .FindVariable("idx")
-            .GetValueAsUnsigned()
-            == 0
-        )
-        self.assertTrue(lane_zero_thread.IsActive())
-
         listener = self.prepare_for_gpu_step()
         self.setAsync(False)
-
-        self.assertTrue(
-            self.gpu_process.SetSelectedThread(lane_zero_thread),
-            "select lane 0",
-        )
+        wave = self.select_lane(gpu_threads[0], 0)
+        self.assertTrue(wave.IsActive())
 
         error = lldb.SBError()
-        lane_zero_thread.StepOver(lldb.eOnlyDuringStepping, error)
+        wave.StepOver(lldb.eOnlyDuringStepping, error)
         self.assertSuccess(error, "step lane 0 to the divergent breakpoint")
-        self.assertFalse(lane_zero_thread.IsActive())
-        selected_thread = self.gpu_process.GetSelectedThread()
-        self.assertTrue(selected_thread.IsActive())
+
+        # Lane 0 is inactive in the nonzero branch, so the breakpoint stop
+        # selects a lane that hit it.
+        self.assertFalse(wave.GetActiveLaneMask() & 1, "lane 0 is inactive")
+        self.assertNotEqual(0, wave.GetSelectedLane())
+        self.assertTrue(wave.IsActive())
+        self.assertEqual(
+            wave.GetThreadID(), self.gpu_process.GetSelectedThread().GetThreadID()
+        )
         self.expect(
             "process plugin packet send qC",
-            substrs=[f"response: QC{selected_thread.GetThreadID():x}"],
+            substrs=[f"response: QC{wave.GetThreadID():x}"],
         )
         breakpoint_threads = lldbutil.get_threads_stopped_at_breakpoint_id(
             self.gpu_process, nonzero_breakpoint_id
@@ -293,7 +279,7 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         )
         return (
             source,
-            lane_zero_thread,
+            wave,
             breakpoint_threads,
             sentinel_breakpoint_id,
         )
@@ -325,10 +311,9 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         """Lane 0 starts a step, becomes inactive while the wave executes the
         nonzero branch, and is interrupted by that branch's breakpoint.
         Continuing from the breakpoint without deleting it must step the wave
-        past the breakpoint and finish lane 0's original step."""
-        source, lane_zero_thread, _, _ = (
-            self._step_lane_zero_to_nonzero_branch_breakpoint()
-        )
+        past the breakpoint, finish lane 0's original step and select lane 0
+        again."""
+        source, wave, _, _ = self._step_lane_zero_to_nonzero_branch_breakpoint()
 
         self.setAsync(True)
         listener = self.dbg.GetListener()
@@ -343,35 +328,35 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         self.setAsync(False)
 
         self.assertState(self.gpu_process.GetState(), lldb.eStateStopped)
+        self.assertEqual(lldb.eStopReasonPlanComplete, wave.GetStopReason())
         self.assertEqual(
-            lldb.eStopReasonPlanComplete, lane_zero_thread.GetStopReason()
+            wave.GetThreadID(), self.gpu_process.GetSelectedThread().GetThreadID()
         )
-        self.assertEqual(
-            lane_zero_thread.GetThreadID(),
-            self.gpu_process.GetSelectedThread().GetThreadID(),
-        )
-        self.assertTrue(lane_zero_thread.IsActive())
+        self.assertEqual(0, wave.GetSelectedLane())
+        self.assertTrue(wave.IsActive())
         self.assertEqual(
             line_number(source, "// LANE ZERO BRANCH"),
-            lane_zero_thread.GetFrameAtIndex(0).GetLineEntry().GetLine(),
+            wave.GetFrameAtIndex(0).GetLineEntry().GetLine(),
         )
 
     def test_gpu_step_from_breakpoint_while_other_lane_step_pending(self):
         """Lane 0 starts a step and is inactive when the nonzero branch hits a
-        breakpoint. An instruction step on the selected active nonzero lane
-        must take priority and report completion on that lane rather than
-        allowing lane 0's older step plan to control the stop."""
-        _, lane_zero_thread, _, _ = self._step_lane_zero_to_nonzero_branch_breakpoint()
+        breakpoint. An instruction step of the selected active nonzero lane
+        must take priority and complete in that lane rather than allowing
+        lane 0's older step plan to control the stop."""
+        _, wave, _, _ = self._step_lane_zero_to_nonzero_branch_breakpoint()
         self._step_selected_lane_from_nonzero_branch_breakpoint()
-        self.assertFalse(lane_zero_thread.IsActive())
+        self.assertFalse(wave.GetActiveLaneMask() & 1, "lane 0 is inactive")
+        self.assertNotEqual(0, wave.GetSelectedLane())
 
-    def test_gpu_source_step_resumes_after_other_lane_step_completes(self):
+    def test_gpu_source_step_of_other_lane_replaces_interrupted_step(self):
         """Lane 0 starts a source step and becomes inactive when the nonzero
         branch hits a breakpoint. Source-stepping the selected nonzero lane
-        switches execution back to lane 0, whose older plan completes first.
-        Continuing must then finish the nonzero lane's pending source step
-        before reaching a later safety breakpoint."""
-        source, lane_zero_thread, _, sentinel_breakpoint_id = (
+        follows that lane past lane 0's branch to its next line. A wave has
+        one plan stack, so lane 0's interrupted step is then stale and
+        dropped, as ROCgdb cancels it: continuing runs to a later
+        breakpoint."""
+        source, wave, _, sentinel_breakpoint_id = (
             self._step_lane_zero_to_nonzero_branch_breakpoint()
         )
         self.gpu_target.FindBreakpointByID(sentinel_breakpoint_id).SetEnabled(False)
@@ -379,13 +364,13 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             source, "// GPU BREAKPOINT AFTER"
         )
 
-        nonzero_thread = self.gpu_process.GetSelectedThread()
-        self.assertTrue(nonzero_thread.IsActive())
-        self.assertEqual(lldb.eStopReasonBreakpoint, nonzero_thread.GetStopReason())
+        nonzero_lane = wave.GetSelectedLane()
+        self.assertTrue(wave.IsActive())
+        self.assertEqual(lldb.eStopReasonBreakpoint, wave.GetStopReason())
 
         listener = self.prepare_for_gpu_step()
         error = lldb.SBError()
-        nonzero_thread.StepOver(lldb.eOnlyDuringStepping, error)
+        wave.StepOver(lldb.eOnlyDuringStepping, error)
         self.assertSuccess(error, "source-step the selected nonzero lane")
         lldbutil.expect_state_changes(
             self,
@@ -393,16 +378,20 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             self.gpu_process,
             [lldb.eStateRunning, lldb.eStateStopped],
         )
-
         self.assertEqual(
-            lane_zero_thread.GetThreadID(),
-            self.gpu_process.GetSelectedThread().GetThreadID(),
+            wave.GetThreadID(), self.gpu_process.GetSelectedThread().GetThreadID()
         )
-        self.assertEqual(lldb.eStopReasonPlanComplete, lane_zero_thread.GetStopReason())
+        self.assertEqual(lldb.eStopReasonPlanComplete, wave.GetStopReason())
+        self.assertEqual(nonzero_lane, wave.GetSelectedLane())
+        self.assertTrue(wave.IsActive())
+        self.assertGreater(
+            wave.GetFrameAtIndex(0).GetLineEntry().GetLine(),
+            line_number(source, "// NONZERO LANE BRANCH"),
+        )
 
         listener = self.dbg.GetListener()
         error = self.gpu_process.Continue()
-        self.assertSuccess(error, "continue the pending nonzero-lane source step")
+        self.assertSuccess(error, "continue")
         lldbutil.expect_state_changes(
             self,
             listener,
@@ -411,28 +400,23 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         )
         self.setAsync(False)
 
-        self.assertFalse(
+        self.assertTrue(
             lldbutil.get_threads_stopped_at_breakpoint_id(
                 self.gpu_process, later_breakpoint_id
             ),
-            "the nonzero lane's source step should complete before the safety breakpoint",
+            "no step is pending, so the wave runs to the later breakpoint",
         )
-        self.assertEqual(
-            nonzero_thread.GetThreadID(),
-            self.gpu_process.GetSelectedThread().GetThreadID(),
-        )
-        self.assertEqual(lldb.eStopReasonPlanComplete, nonzero_thread.GetStopReason())
 
     def test_gpu_continue_pending_step_after_stepping_breakpoint_lane(self):
         """Lane 0's source step is interrupted while inactive by a breakpoint
         in the nonzero branch. After instruction-stepping the selected active
         lane past that breakpoint, continuing must complete lane 0's pending
-        step before reaching the later sentinel breakpoint."""
-        _, lane_zero_thread, _, sentinel_breakpoint_id = (
+        step, in lane 0, before reaching the later sentinel breakpoint."""
+        _, wave, _, sentinel_breakpoint_id = (
             self._step_lane_zero_to_nonzero_branch_breakpoint()
         )
         self._step_selected_lane_from_nonzero_branch_breakpoint()
-        self.assertFalse(lane_zero_thread.IsActive())
+        self.assertFalse(wave.GetActiveLaneMask() & 1, "lane 0 is inactive")
 
         self.setAsync(True)
         listener = self.dbg.GetListener()
@@ -452,11 +436,11 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             ),
             "lane 0's step should complete before the sentinel breakpoint",
         )
-        self.assertEqual(lldb.eStopReasonPlanComplete, lane_zero_thread.GetStopReason())
+        self.assertEqual(lldb.eStopReasonPlanComplete, wave.GetStopReason())
         self.assertEqual(
-            lane_zero_thread.GetThreadID(),
-            self.gpu_process.GetSelectedThread().GetThreadID(),
+            wave.GetThreadID(), self.gpu_process.GetSelectedThread().GetThreadID()
         )
+        self.assertEqual(0, wave.GetSelectedLane())
 
     def test_gpu_resume_to_next_breakpoint(self):
         """Test that resuming GPU threads can hit a later breakpoint."""
@@ -538,10 +522,7 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         lane_zero_thread = next(
             thread
             for thread in gpu_threads
-            if thread.GetFrameAtIndex(0)
-            .FindVariable("idx")
-            .GetValueAsUnsigned()
-            == 0
+            if thread.GetFrameAtIndex(0).FindVariable("idx").GetValueAsUnsigned() == 0
         )
         self.assertTrue(lane_zero_thread.IsActive())
 
@@ -681,7 +662,7 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         )
 
     def test_num_threads(self):
-        """Test that we get the expected number of threads."""
+        """Test that we get one thread per wave and a lane per work item."""
         self.build()
 
         # GPU breakpoint should get hit by at least one thread.
@@ -691,20 +672,25 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             None, gpu_threads_at_bp, "GPU should be stopped at breakpoint"
         )
 
-        # We launch one thread for each character in the output string.
+        # We launch one work item for each character in the output string, all
+        # in one wave.
         gpu_threads = self.gpu_process.threads
-        num_expected_threads = len("Hello, world!")
-        self.assertEqual(len(gpu_threads), num_expected_threads)
+        num_expected_lanes = len("Hello, world!")
+        self.assertEqual(len(gpu_threads), 1)
+        self.assertEqual(gpu_threads[0].GetNumLanes(), num_expected_lanes)
+        self.assertEqual(
+            gpu_threads[0].GetActiveLaneMask(), (1 << num_expected_lanes) - 1
+        )
 
         # The shadow thread should not be listed once we have real threads
         for thread in gpu_threads:
             self.assertNotEqual(SHADOW_THREAD_NAME, thread.GetName())
 
-        # All threads should be stopped at the breakpoint.
-        self.assertEqual(len(gpu_threads_at_bp), num_expected_threads)
+        # The wave is stopped at the breakpoint.
+        self.assertEqual(len(gpu_threads_at_bp), 1)
 
     def test_num_threads_divergent_breakpoint(self):
-        """Test that we get the expected number of threads in a divergent breakpoint."""
+        """Test the lanes of a wave stopped at a divergent breakpoint."""
         self.build()
 
         # GPU breakpoint should get hit by at least one thread.
@@ -716,17 +702,56 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             None, gpu_threads_at_bp, "GPU should be stopped at breakpoint"
         )
 
-        # We launch one thread for each character in the output string.
-        # So all threads should be present in the process.
+        # We launch one work item for each character in the output string, all
+        # in one wave.
         gpu_threads = self.gpu_process.threads
-        total_num_threads = len("Hello, world!")
-        self.assertEqual(len(gpu_threads), total_num_threads)
+        total_num_lanes = len("Hello, world!")
+        self.assertEqual(len(gpu_threads), 1)
+        self.assertEqual(len(gpu_threads_at_bp), 1)
+        wave = gpu_threads_at_bp[0]
+        self.assertEqual(wave.GetNumLanes(), total_num_lanes)
 
-        # Since all the threads are in the same wave, they all share the same pc
-        # and should be stopped at the same breakpoint. At some point, we need to
-        # represent active/inactive threads in lldb, but that support does not yet
-        # exist.
-        self.assertEqual(len(gpu_threads_at_bp), total_num_threads)
+        # Only the work item of case 7 executes the breakpoint's line, so the
+        # wave stops with only lane 7 active and lane 7 selected.
+        self.assertEqual(wave.GetActiveLaneMask(), 1 << 7)
+        self.assertEqual(wave.GetSelectedLane(), 7)
+        self.assertIn("with lanes [7]", wave.GetStopDescription(256))
+
+    def test_lane_commands(self):
+        """Test `thread lane list` and `thread lane select` on a wave stopped
+        at a divergent breakpoint."""
+        self.build()
+
+        source = "hello_world.hip"
+        gpu_threads = self.run_to_gpu_breakpoint(source, "// DIVERGENT BREAKPOINT")
+        self.assertEqual(1, len(gpu_threads))
+        self.select_gpu()
+        self.gpu_process.SetSelectedThread(gpu_threads[0])
+
+        self.expect(
+            "thread lane list",
+            substrs=[
+                "13 lanes, active [7]",
+                "  lane 0  I",
+                "* lane 7  A",
+                "  lane 12 I",
+            ],
+        )
+
+        # An inactive lane can be selected, with a warning, and its variables
+        # are read in that lane.
+        result = lldb.SBCommandReturnObject()
+        self.dbg.GetCommandInterpreter().HandleCommand("thread lane select 3", result)
+        self.assertTrue(result.Succeeded(), result.GetError())
+        self.assertIn("lane 3 selected", result.GetOutput())
+        self.assertIn("lane 3 is inactive", result.GetError())
+        self.assertEqual(3, gpu_threads[0].GetSelectedLane())
+        self.expect("frame variable idx", substrs=["idx = 3"])
+
+        self.expect(
+            "thread lane select 13", error=True, substrs=["has no lane 13 (it has 13)"]
+        )
+        self.expect("thread lane select x", error=True, substrs=["invalid lane index"])
 
     def test_no_unexpected_stop(self):
         """Test that when no user breakpoints are set, the process stops at the
@@ -788,10 +813,14 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         module_names = [str(module.file) for module in gpu_modules]
         has_file_module = any("a.out" in name for name in module_names)
         has_memory_module = any("amd_memory_kernel[" in name for name in module_names)
-        self.assertTrue(has_file_module,
-                        f"Expected a file-backed module with 'a.out' in path, got: {module_names}")
-        self.assertTrue(has_memory_module,
-                        f"Expected a memory-backed module with 'amd_memory_kernel[' prefix, got: {module_names}")
+        self.assertTrue(
+            has_file_module,
+            f"Expected a file-backed module with 'a.out' in path, got: {module_names}",
+        )
+        self.assertTrue(
+            has_memory_module,
+            f"Expected a memory-backed module with 'amd_memory_kernel[' prefix, got: {module_names}",
+        )
 
         # Verify the "image list" command output shows the [offset-end) bracket
         # for the file-backed embedded GPU module (no space before the bracket).
@@ -804,12 +833,18 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         self.assertTrue(result.Succeeded(), f"image list failed: {result.GetError()}")
         # File-backed module should show path[0x...-0x...) with no space before bracket.
         import re
-        has_bracket_format = re.search(r'a\.out\[0x[0-9a-f]+-0x[0-9a-f]+\)', output)
-        self.assertTrue(has_bracket_format,
-                        f"Expected 'a.out[offset-end)' format in image list output, got:\n{output}")
+
+        has_bracket_format = re.search(r"a\.out\[0x[0-9a-f]+-0x[0-9a-f]+\)", output)
+        self.assertTrue(
+            has_bracket_format,
+            f"Expected 'a.out[offset-end)' format in image list output, got:\n{output}",
+        )
         # Memory-backed module should show amd_memory_kernel[start, end)
-        self.assertIn("amd_memory_kernel[", output,
-                      f"Expected 'amd_memory_kernel[' in image list output, got:\n{output}")
+        self.assertIn(
+            "amd_memory_kernel[",
+            output,
+            f"Expected 'amd_memory_kernel[' in image list output, got:\n{output}",
+        )
 
     def test_wave_and_group_ids(self):
         """Test that a kernel smaller than a wave maps onto a single SIMD group."""

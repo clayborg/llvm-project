@@ -158,23 +158,25 @@ class AddressSpaceAmdGpuTestCase(AmdGpuTestCaseBase):
                     size_in_bytes=4,
                     address=SIZE_STACK_OFFSET,
                 ),
-                gpu_threads[0],
+                0,
             ),
             (
                 Location(
                     "idx", expected_value=0, size_in_bytes=4, address=IDX_STACK_OFFSET
                 ),
-                gpu_threads[0],
+                0,
             ),
             (
                 Location(
                     "idx", expected_value=1, size_in_bytes=4, address=IDX_STACK_OFFSET
                 ),
-                gpu_threads[1],
+                1,
             ),
         ]
 
-        for location, thread in checks:
+        # Both lanes are in the one wave; select each before reading.
+        for location, lane in checks:
+            thread = self.select_lane(gpu_threads[0], lane)
             self.validate_memory_read("private_lane", location, thread)
 
     def test_private_wave(self):

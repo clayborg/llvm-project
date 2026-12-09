@@ -25,6 +25,8 @@
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/Threading.h"
 
 #include "ProcessAmdGpuCore.h"
@@ -333,6 +335,57 @@ GetArchitectureForWave(amd_dbgapi_wave_id_t wave_id) {
         ": %s",
         wave_id.handle, AmdDbgApiStatusToString(status));
   return architecture_id;
+}
+
+// Reads one attribute of \a wave_id; returns false if dbgapi can't report it.
+template <typename T>
+static bool GetWaveInfo(amd_dbgapi_wave_id_t wave_id,
+                        amd_dbgapi_wave_info_t query, T &value) {
+  return amd_dbgapi_wave_get_info(wave_id, query, sizeof(value), &value) ==
+         AMD_DBGAPI_STATUS_SUCCESS;
+}
+
+// Gives a core wave's thread the same name and lanes as a live session's: the
+// lanes are the work-items of the wave (fewer in a work-group's last, partial
+// wave), and the active ones come from EXEC.
+static void SetWaveNameAndLanes(Thread &thread, amd_dbgapi_wave_id_t wave_id) {
+  amd_dbgapi_agent_id_t agent{};
+  amd_dbgapi_queue_id_t queue{};
+  amd_dbgapi_dispatch_id_t dispatch{};
+  uint32_t coord[3] = {0, 0, 0};
+  uint32_t index_in_workgroup = 0;
+  GetWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_AGENT, agent);
+  GetWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_QUEUE, queue);
+  GetWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_DISPATCH, dispatch);
+  GetWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_WORKGROUP_COORD, coord);
+  GetWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_WAVE_NUMBER_IN_WORKGROUP,
+              index_in_workgroup);
+  thread.SetName(llvm::formatv("AMDGPU Wave {0}:{1}:{2}:{3} ({4},{5},{6})/{7}",
+                               agent.handle, queue.handle, dispatch.handle,
+                               wave_id.handle, coord[0], coord[1], coord[2],
+                               index_in_workgroup)
+                     .str()
+                     .c_str());
+
+  size_t wave_size = 0;
+  uint64_t exec_mask = 0;
+  if (!GetWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_LANE_COUNT, wave_size) ||
+      wave_size == 0 ||
+      !GetWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_EXEC_MASK, exec_mask))
+    return;
+
+  size_t num_lanes = wave_size;
+  uint16_t sizes[3];
+  if (amd_dbgapi_dispatch_get_info(
+          dispatch, AMD_DBGAPI_DISPATCH_INFO_WORKGROUP_SIZES, sizeof(sizes),
+          &sizes) == AMD_DBGAPI_STATUS_SUCCESS) {
+    const size_t total = size_t(sizes[0]) * sizes[1] * sizes[2];
+    const size_t num_waves =
+        std::max<size_t>(llvm::divideCeil(total, wave_size), 1);
+    if (index_in_workgroup == num_waves - 1)
+      num_lanes = total - (num_waves - 1) * wave_size;
+  }
+  thread.SetLaneState(num_lanes, exec_mask);
 }
 
 bool ProcessAmdGpuCore::initRocm() {
@@ -718,6 +771,7 @@ bool ProcessAmdGpuCore::DoUpdateThreadList(ThreadList &,
 
     auto thread = std::make_unique<ThreadAMDGPU>(
         *this, architecture_id, wave_list[i].handle, wave_list[i]);
+    SetWaveNameAndLanes(*thread, wave_list[i]);
     new_thread_list.AddThread(std::move(thread));
   }
 
@@ -751,7 +805,15 @@ ProcessAmdGpuCore::DoReadMemory(const lldb_private::AddressSpec &addr_spec,
     return 0;
   }
 
-  ThreadSP cur_thread_sp = Process::m_thread_list_real.GetSelectedThread();
+  // Read in the context of the thread the address belongs to, or of the
+  // selected thread, and in that thread's selected lane.
+  ThreadSP cur_thread_sp;
+  if (llvm::Expected<ThreadSP> addr_thread = addr_spec.GetThread())
+    cur_thread_sp = *addr_thread;
+  else
+    llvm::consumeError(addr_thread.takeError());
+  if (!cur_thread_sp)
+    cur_thread_sp = Process::m_thread_list_real.GetSelectedThread();
   if (!cur_thread_sp) {
     LLDB_LOGF(log,
               "ProcessAmdGpuCore::DoReadMemory failed: no selected thread");
@@ -762,7 +824,7 @@ ProcessAmdGpuCore::DoReadMemory(const lldb_private::AddressSpec &addr_spec,
   ThreadAMDGPU *cur_thread = static_cast<ThreadAMDGPU *>(cur_thread_sp.get());
   amd_dbgapi_wave_id_t wave_id =
       cur_thread->GetWaveId().value_or(AMD_DBGAPI_WAVE_NONE);
-  amd_dbgapi_lane_id_t lane_id = 0; // TODO: try to get current lane id.
+  amd_dbgapi_lane_id_t lane_id = cur_thread->GetSelectedLane().value_or(0);
 
   err = RunAmdDbgApiCommand([&] {
     return amd_dbgapi_read_memory(m_gpu_pid, wave_id, lane_id, address_space_id,

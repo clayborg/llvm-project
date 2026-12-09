@@ -889,6 +889,12 @@ GetJSONThreadsInfo(NativeProcessProtocol &process, bool abridged) {
     if (!thread.GetIsActive())
       thread_obj.try_emplace("inactive", true);
 
+    if (std::optional<uint32_t> num_lanes = thread.GetNumLanes()) {
+      thread_obj.try_emplace("lanes", static_cast<int64_t>(*num_lanes));
+      thread_obj.try_emplace(
+          "exec", llvm::formatv("{0:x-}", thread.GetActiveLaneMask()).str());
+    }
+
     if (signum != 0)
       thread_obj.try_emplace("signal", signum);
 
@@ -970,6 +976,10 @@ GDBRemoteCommunicationServerLLGS::PrepareStopReplyPacketForThread(
 
   if (!thread.GetIsActive())
     response.PutCString("inactive:1;");
+
+  if (std::optional<uint32_t> num_lanes = thread.GetNumLanes())
+    response.Format("lanes:{0};exec:{1:x-};", *num_lanes,
+                    thread.GetActiveLaneMask());
 
   // Unlike "threads", this does not wait for QListThreadsInStopReply, because
   // the client needs it to decide whether to stop.
@@ -4426,6 +4436,7 @@ GDBRemoteCommunicationServerLLGS::Handle_qMemRead(
   std::optional<uint64_t> space;
   std::optional<uint64_t> length;
   NativeThreadProtocol *thread = nullptr;
+  std::optional<uint64_t> lane;
 
   Log *log = GetLog(GDBRLog::Plugin);
 
@@ -4452,6 +4463,10 @@ GDBRemoteCommunicationServerLLGS::Handle_qMemRead(
       if (!thread)
         return SendErrorResponse(
             Status::FromErrorString("Invalid thread ID"));
+    } else if (key == "lane") {
+      if (value.getAsInteger(16, uval64))
+        return SendIllFormedResponse(packet, "invalid lane value");
+      lane = uval64;
     }
   }
 
@@ -4466,10 +4481,8 @@ GDBRemoteCommunicationServerLLGS::Handle_qMemRead(
   size_t bytes_read = 0;
   std::string buf(*length, '\0');
 
-  Status error = m_current_process->ReadMemoryWithSpace(*addr, 
-                                                        space.value_or(0), 
-                                                        thread, buf.data(), 
-                                                        *length, bytes_read);
+  Status error = m_current_process->ReadMemoryWithSpace(
+      *addr, space.value_or(0), thread, lane, buf.data(), *length, bytes_read);
   if (error.Fail())
     return SendErrorResponse(error);
 

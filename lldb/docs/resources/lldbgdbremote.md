@@ -2269,6 +2269,25 @@ following keys and values:
   ```
   inactive:1;
   ```
+* `lanes` - `unsigned` (optional) -
+  The number of lanes of a SIMD thread, such as a GPU wave whose lanes share
+  its PC and registers, in base 10. lldb then lets the user select one of the
+  lanes, and reads lane-scoped memory in it by adding `lane:<hex lane>;` to its
+  `qMemRead` packets. Sent with `exec`.
+
+  Example:
+  ```
+  lanes:64;
+  ```
+* `exec` - `base16` (optional) -
+  The bit mask of the lanes of a SIMD thread that execute at this stop, such
+  as a GPU wave's EXEC mask; bit N is lane N. In `jThreadsInfo` and `jstopinfo`
+  dictionaries, the value is a string: `"exec": "ffff"`.
+
+  Example:
+  ```
+  exec:ffffffff;
+  ```
 * `implicitly_resumed_threads` - `comma-sep-base16` (optional) -
   A list of the threads that the last resume ran although the resume packet
   left them suspended, as a GPU lane runs when another lane of its SIMD group

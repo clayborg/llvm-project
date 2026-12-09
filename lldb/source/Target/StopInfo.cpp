@@ -667,6 +667,12 @@ protected:
                   __FUNCTION__);
       }
 
+      // A SIMD thread stops for the lanes that hit the breakpoint. Show one of
+      // them if the selected lane didn't, as ROCgdb does.
+      if (m_should_stop && actually_hit_any_locations &&
+          !thread_sp->CompletedPlanOverridesBreakpoint())
+        thread_sp->SelectActiveLaneIfInactive();
+
       LLDB_LOGF(log,
                 "Process::%s returning from action with m_should_stop: %d.",
                 __FUNCTION__, m_should_stop);

@@ -379,9 +379,12 @@ bool BreakpointLocation::ValidForThisThread(Thread &thread) {
   const ThreadSpec *thread_spec =
       GetOptionsSpecifyingKind(BreakpointOptions::eThreadSpec)
           .GetThreadSpecNoCreate();
-  // An inactive GPU lane cannot claim a thread-specific breakpoint hit.
+  // An inactive GPU lane thread cannot claim a thread-specific breakpoint hit.
+  // A thread with lanes (a GPU wave) executes the breakpoint in its active
+  // lanes, whichever lane is selected.
   if (thread_spec && thread_spec->HasSpecification() &&
-      thread.GetLaneID().has_value() && !thread.GetIsActive())
+      thread.GetNumLanes() == 0 && thread.GetLaneID().has_value() &&
+      !thread.GetIsActive())
     return false;
   return thread.MatchesSpec(thread_spec);
 }

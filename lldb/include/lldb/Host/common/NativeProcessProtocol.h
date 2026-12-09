@@ -122,10 +122,12 @@ public:
 
   virtual std::vector<AddressSpaceInfo> GetAddressSpaces() { return {}; }
 
+  /// Read memory in address space \a addr_space. A thread-specific space is
+  /// read in the context of \a thread and, for a SIMD thread, of \a lane.
   virtual Status ReadMemoryWithSpace(lldb::addr_t addr, uint64_t addr_space,
                                      NativeThreadProtocol *thread,
-                                     void *buf, size_t size,
-                                     size_t &bytes_read) {
+                                     std::optional<uint64_t> lane, void *buf,
+                                     size_t size, size_t &bytes_read) {
     return Status::FromErrorString("ReadMemoryWithSpace not supported");
   };
 

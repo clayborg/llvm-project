@@ -19,6 +19,7 @@
 #include "lldb/Utility/AmdGpuStopReason.h"
 #include "lldb/Utility/Log.h"
 #include "lldb/lldb-enumerations.h"
+#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/MathExtras.h"
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <cstddef>
@@ -73,26 +74,22 @@ ComputeNumLanesInWave(const DbgApiWaveInfo &wave_info) {
   return num_lanes;
 }
 
-// This is used to have a unique thread ID for each thread.
-// Returns the base thread ID for the wave.
-static lldb::tid_t ReserveTidsForWave(size_t num_lanes) {
+// Returns a new thread ID for a wave. IDs are never reused.
+static lldb::tid_t ReserveTidForWave() {
   // Static counter for thread ids.
   // Skip over the id that is reserved for the shadow thread.
   // This is not a thread-safe variable, but that should be ok since we
   // only have a lldb-server single thread in the main loop.
   static lldb::tid_t s_tid = ThreadAMDGPU::AMDGPU_SHADOW_THREAD_ID + 1;
-
-  lldb::tid_t tid_base = s_tid;
-  s_tid += num_lanes;
-  return tid_base;
+  return s_tid++;
 }
 
+// Add the wave's thread, with the number of lanes its work items use.
 void WaveAMDGPU::AddThreadsToList(
     ProcessAMDGPU &process,
     std::vector<std::unique_ptr<NativeThreadProtocol>> &threads) {
   Log *log = GetLog(GDBRLog::Plugin);
 
-  // Reserve a contiguous range of thread IDs for this wave.
   llvm::Expected<size_t> num_lanes = ComputeNumLanesInWave(m_wave_info);
   if (!num_lanes) {
     LLDB_LOG_ERROR(log, num_lanes.takeError(),
@@ -100,16 +97,24 @@ void WaveAMDGPU::AddThreadsToList(
                    m_wave_id.handle);
     return;
   }
-  lldb::tid_t tid_base = ReserveTidsForWave(*num_lanes);
 
-  // Create a thread for each lane in the wave.
-  LLDB_LOG(log, "Creating {} threads for wave {}", *num_lanes,
-           m_wave_id.handle);
-  for (size_t i = 0; i < *num_lanes; ++i) {
-    lldb::tid_t tid = tid_base + i;
-    threads.push_back(
-        std::make_unique<ThreadAMDGPU>(process, tid, shared_from_this(), i));
-  }
+  // The wave is one thread. Its lanes are reported as a count and an active
+  // mask, and LLDB selects among them.
+  lldb::tid_t tid = ReserveTidForWave();
+  LLDB_LOG(log, "Creating thread {} for wave {} with {} lanes", tid,
+           m_wave_id.handle, *num_lanes);
+  threads.push_back(std::make_unique<ThreadAMDGPU>(
+      process, tid, shared_from_this(), *num_lanes));
+}
+
+std::string WaveAMDGPU::GetName() const {
+  return llvm::formatv(
+             "AMDGPU Wave {0}:{1}:{2}:{3} ({4},{5},{6})/{7}",
+             m_wave_info.agent_id.handle, m_wave_info.queue_id.handle,
+             m_wave_info.dispatch_id.handle, m_wave_id.handle,
+             m_wave_info.workgroup_coord[0], m_wave_info.workgroup_coord[1],
+             m_wave_info.workgroup_coord[2], m_wave_info.index_in_workgroup)
+      .str();
 }
 
 void WaveAMDGPU::SetDbgApiInfo(const DbgApiWaveInfo &wave_info) {

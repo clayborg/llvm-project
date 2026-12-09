@@ -48,6 +48,7 @@ ProcessAMDGPU::ProcessAMDGPU(lldb::pid_t pid, NativeDelegate &delegate,
   m_state = eStateStopped;
 }
 
+// Resume or single-step each wave whose thread LLDB asks to run.
 Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
   Log *log = GetLog(GDBRLog::Plugin);
   LLDB_LOG(log, "pid {0}", GetID());
@@ -63,31 +64,18 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
 
   NotifyTracersProcessWillResume();
 
-  struct WaveResumeAction {
-    lldb::StateType resume_state = eStateInvalid;
-    lldb::tid_t preferred_lane_thread_id = LLDB_INVALID_THREAD_ID;
-    std::vector<ThreadAMDGPU *> lanes;
-  };
-
-  std::unordered_map<WaveAMDGPU *, WaveResumeAction> wave_actions;
-  wave_actions.reserve(m_threads.size());
   bool had_resume_action = false;
 
-  // LLDB models every GPU lane as a thread because that is the granularity the
-  // user selects, inspects, and steps in the UI. The dbgapi control operation
-  // is coarser: a resume request applies to the whole wave. Build one physical
-  // resume request per wave from the logical lane requests before calling into
-  // dbgapi.
+  // Each LLDB thread is a wave, the unit that dbgapi resumes and single-steps.
+  // Its lanes always execute together.
   for (const auto &thread : m_threads) {
     assert(thread && "thread list should not contain NULL threads");
     ThreadAMDGPU *gpu_thread = static_cast<ThreadAMDGPU *>(thread.get());
 
     const ResumeAction *const action =
         resume_actions.GetActionForThread(thread->GetID(), true);
-    const bool is_thread_specific_action =
-        action && action->tid != LLDB_INVALID_THREAD_ID;
 
-    // The shadow thread is LLDB's placeholder before real GPU lanes are
+    // The shadow thread is LLDB's placeholder before real GPU waves are
     // materialized. It has no backing wave to resume, but a resume action for
     // it still means the GPU process should transition to running below.
     if (gpu_thread->IsShadowThread()) {
@@ -95,9 +83,6 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
                                      action->state == eStateStepping);
       continue;
     }
-
-    WaveResumeAction &wave_action = wave_actions[gpu_thread->GetWave()];
-    wave_action.lanes.push_back(gpu_thread);
 
     if (action == nullptr) {
       LLDB_LOG(log, "no action specified for pid {0} tid {1}", GetID(),
@@ -112,40 +97,21 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
     case eStateStepping:
     case eStateRunning: {
       had_resume_action = true;
-
-      // Remember which logical lane caused this physical wave operation. Only
-      // thread-specific actions identify a preferred lane, and an explicit
-      // step takes precedence over an explicit run for the same wave.
-      if (is_thread_specific_action &&
-          (wave_action.preferred_lane_thread_id == LLDB_INVALID_THREAD_ID ||
-           (action->state == eStateStepping &&
-            wave_action.resume_state != eStateStepping)))
-        wave_action.preferred_lane_thread_id = thread->GetID();
-
-      // Several lane threads can map to the same wave. If LLDB asks to step one
-      // lane while continuing another lane in that wave, the physical operation
-      // must be single-step: issuing a normal resume would overrun the user's
-      // selected step.
-      if (wave_action.resume_state == eStateInvalid) {
-        wave_action.resume_state = action->state;
-      } else if (wave_action.resume_state != action->state) {
-        LLDB_LOG(log,
-                 "coalescing conflicting resume actions for wave {0}: "
-                 "existing state {1}, new state {2}",
-                 gpu_thread->GetDbgApiWaveID().handle,
-                 StateAsCString(wave_action.resume_state),
-                 StateAsCString(action->state));
-
-        if (action->state == eStateStepping)
-          wave_action.resume_state = eStateStepping;
-      }
+      WaveAMDGPU *wave = gpu_thread->GetWave();
+      Status resume_result = wave->Resume(action->state == eStateStepping);
+      if (resume_result.Fail())
+        return Status::FromErrorStringWithFormat(
+            "NativeProcessLinux::%s: failed to resume wave "
+            "for pid %" PRIu64 ", tid %" PRIu64 ", error = %s",
+            __FUNCTION__, GetID(), wave->GetWaveID().handle,
+            resume_result.AsCString());
+      // Any register of the wave may change once it executes.
+      gpu_thread->GetRegisterContext().InvalidateAllRegisters();
       break;
     }
 
     case eStateSuspended:
     case eStateStopped:
-      // These lane states do not request execution. Other lanes in the same
-      // wave may still cause the wave to resume.
       break;
 
     default:
@@ -155,34 +121,6 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
           __FUNCTION__, StateAsCString(action->state), GetID(),
           thread->GetID());
     }
-  }
-
-  // Apply the coalesced actions to each physical wave once. Register values for
-  // all lanes in a resumed wave are invalidated because any lane-visible state
-  // may have changed after the wave executes.
-  for (auto &item : wave_actions) {
-    WaveAMDGPU *wave = item.first;
-    WaveResumeAction &wave_action = item.second;
-    if (wave_action.resume_state != eStateStepping &&
-        wave_action.resume_state != eStateRunning)
-      continue;
-
-    const bool single_step = wave_action.resume_state == eStateStepping;
-    Status resume_result = wave->Resume(single_step);
-    if (resume_result.Fail())
-      return Status::FromErrorStringWithFormat(
-          "NativeProcessLinux::%s: failed to resume wave "
-          "for pid %" PRIu64 ", tid %" PRIu64 ", error = %s",
-          __FUNCTION__, GetID(), wave->GetWaveID().handle,
-          resume_result.AsCString());
-
-    // A default all-thread action has no lane preference of its own. Keep the
-    // previous thread-specific preference until another explicit action
-    // replaces it.
-    if (wave_action.preferred_lane_thread_id != LLDB_INVALID_THREAD_ID)
-      wave->SetPreferredLaneThreadID(wave_action.preferred_lane_thread_id);
-    for (ThreadAMDGPU *lane : wave_action.lanes)
-      lane->GetRegisterContext().InvalidateAllRegisters();
   }
 
   if (had_resume_action)
@@ -306,11 +244,11 @@ std::vector<AddressSpaceInfo> ProcessAMDGPU::GetAddressSpaces() {
   return address_spaces;
 }
 
-Status ProcessAMDGPU::ReadMemoryWithSpace(lldb::addr_t addr,
-                                          uint64_t addr_space,
-                                          NativeThreadProtocol *thread,
-                                          void *buf, size_t size,
-                                          size_t &bytes_readn) {
+// Read memory in a DWARF address space through dbgapi. Wave-scoped spaces
+// need \a thread (a wave), and lane-scoped ones also need \a lane.
+Status ProcessAMDGPU::ReadMemoryWithSpace(
+    lldb::addr_t addr, uint64_t addr_space, NativeThreadProtocol *thread,
+    std::optional<uint64_t> lane, void *buf, size_t size, size_t &bytes_readn) {
   // Convert dwarf address space to debug api address space.
   amd_dbgapi_address_space_id_t address_space_id;
   if (llvm::Error err = RunAmdDbgApiCommand([&] {
@@ -324,8 +262,9 @@ Status ProcessAMDGPU::ReadMemoryWithSpace(lldb::addr_t addr,
   amd_dbgapi_process_id_t process_id = GetDbgApiProcessID();
   amd_dbgapi_wave_id_t wave_id =
       amd_thread ? amd_thread->GetDbgApiWaveID() : AMD_DBGAPI_WAVE_NONE;
-  amd_dbgapi_lane_id_t lane_id =
-      amd_thread ? amd_thread->GetDbgApiLaneID() : AMD_DBGAPI_LANE_NONE;
+  amd_dbgapi_lane_id_t lane_id = amd_thread && lane
+                                     ? static_cast<amd_dbgapi_lane_id_t>(*lane)
+                                     : AMD_DBGAPI_LANE_NONE;
 
   // Do the actual read memory.
   if (llvm::Error err = RunAmdDbgApiCommand([&] {
@@ -377,43 +316,14 @@ lldb::tid_t ProcessAMDGPU::ChooseCurrentThread() {
   if (m_threads.empty())
     return LLDB_INVALID_THREAD_ID;
 
-  // A WAVE_STOP event identifies the physical wave, while LLDB exposes its
-  // lanes as threads. Prefer the active lane whose thread-specific action
-  // resumed that wave; otherwise select another active lane in the newly
-  // stopped wave.
+  // A WAVE_STOP event identifies the wave that stopped, which is a thread.
   if (m_pending_notification_wave_id) {
-    auto wave = m_waves.find(*m_pending_notification_wave_id);
-    if (wave != m_waves.end()) {
-      lldb::tid_t preferred_lane_thread_id =
-          wave->second->GetPreferredLaneThreadID();
-      if (preferred_lane_thread_id != LLDB_INVALID_THREAD_ID) {
-        if (ThreadAMDGPU *preferred_thread =
-                FindThread([preferred_lane_thread_id](ThreadAMDGPU &thread) {
-                  return thread.GetID() == preferred_lane_thread_id &&
-                         thread.GetIsActive();
-                }))
-          return preferred_thread->GetID();
-      }
-    }
-
-    // Prefer an active lane, but remember the first lane in the stopped wave
-    // as a fallback because a stopped wave can have an empty execution mask.
-    ThreadAMDGPU *fallback_thread = nullptr;
-    ThreadAMDGPU *active_thread =
-        FindThread([this, &fallback_thread](ThreadAMDGPU &thread) {
-          if (thread.IsShadowThread() ||
-              thread.GetDbgApiWaveID().handle !=
-                  m_pending_notification_wave_id->handle)
-            return false;
-
-          if (!fallback_thread)
-            fallback_thread = &thread;
-          return thread.GetIsActive();
-        });
-    if (active_thread)
-      return active_thread->GetID();
-    if (fallback_thread)
-      return fallback_thread->GetID();
+    if (ThreadAMDGPU *stopped_thread = FindThread([this](ThreadAMDGPU &thread) {
+          return !thread.IsShadowThread() &&
+                 thread.GetDbgApiWaveID().handle ==
+                     m_pending_notification_wave_id->handle;
+        }))
+      return stopped_thread->GetID();
   }
 
   // A thread-list refresh not associated with a resolvable WAVE_STOP has no
