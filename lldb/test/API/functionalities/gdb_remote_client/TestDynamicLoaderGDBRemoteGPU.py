@@ -140,6 +140,56 @@ ProgramHeaders:
 """
 
 
+# A library with a GNU build ID (UUID) so entries can match it by UUID.
+def elf_with_uuid_yaml(uuid_hex, extra_section=False):
+    extra = ""
+    if extra_section:
+        extra = """  - Name:         .rodata.pad
+    Type:         SHT_PROGBITS
+    Flags:        [ SHF_ALLOC ]
+    Address:      0x100
+    AddressAlign: 0x10
+    Size:         0x400
+"""
+    return f"""--- !ELF
+FileHeader:
+  Class:   ELFCLASS64
+  Data:    ELFDATA2LSB
+  Type:    ET_DYN
+  Machine: EM_X86_64
+Sections:
+  - Name:         .note.gnu.build-id
+    Type:         SHT_NOTE
+    Flags:        [ SHF_ALLOC ]
+    Address:      0x0
+    AddressAlign: 0x4
+    Notes:
+      - Name:     GNU
+        Type:     NT_GNU_BUILD_ID
+        Desc:     {uuid_hex}
+  - Name:         .text
+    Type:         SHT_PROGBITS
+    Flags:        [ SHF_ALLOC, SHF_EXECINSTR ]
+    Address:      0x40
+    AddressAlign: 0x4
+    Content:      "c3c3c3c3"
+{extra}ProgramHeaders:
+  - Type:     PT_LOAD
+    Flags:    [ PF_X, PF_R ]
+    VAddr:    0x0
+    Align:    0x10
+    FirstSec: .note.gnu.build-id
+    LastSec:  .text
+Symbols:
+  - Name:    kernel_fn
+    Type:    STT_FUNC
+    Section: .text
+    Binding: STB_GLOBAL
+    Value:   0x40
+    Size:    0x4
+"""
+
+
 def loaded_section(names, load_address):
     """A loaded_sections item. `names` is the section's path from a top-level
     section, or just its own name."""
@@ -287,7 +337,9 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         self.cpu_responder.add_memory_image(address, data)
         self.memory_images[name] = (address, len(data))
 
-    def load_entry(self, pathname, load_address=None, image=None, loaded_sections=None):
+    def load_entry(
+        self, pathname, load_address=None, image=None, loaded_sections=None, uuid=None
+    ):
         """A library-info entry that loads `pathname`, either at
         `load_address` or with `loaded_sections`. With `image`, lldb reads the
         module from that memory image instead of from the file `pathname`."""
@@ -302,14 +354,18 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
             address, size = self.memory_images[image]
             entry["native_memory_address"] = address
             entry["native_memory_size"] = size
+        if uuid is not None:
+            entry["uuid"] = uuid
         return entry
 
-    def unload_entry(self, pathname, load_address=None):
+    def unload_entry(self, pathname, load_address=None, uuid=None):
         """A library-info entry that unloads `pathname`, or with
         `load_address`, only the copy of it loaded there."""
         entry = {"pathname": pathname, "load": False, "loaded_sections": []}
         if load_address is not None:
             entry["load_address"] = load_address
+        if uuid is not None:
+            entry["uuid"] = uuid
         return entry
 
     def connect_cpu_and_gpu(self):
@@ -991,3 +1047,72 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         self.assertEqual(self.gpu_target.GetNumModules(), 2)
         self.assertModuleAt(0x40000, "shared.elf")
         self.assertModuleAt(0x50000, "shared.elf")
+
+    def test_unload_retires_module_whose_file_changed_before_unload(self):
+        """If a library's file changed on disk before it is unloaded, no later
+        load can reuse the old module. Unloading must delete its breakpoint
+        locations immediately while keeping the module allocated for types
+        that still point into it."""
+        obj_path, _ = self.build_elf("changed_before_unload.elf")
+        self.connect_cpu_and_gpu()
+        bp = self.gpu_target.BreakpointCreateByName("kernel_fn")
+        self.dyld_stop(self.load_entry(obj_path, 0x40000))
+        foo_type = self.gpu_target.FindFirstType("Foo")
+        self.assertTrue(foo_type.IsValid())
+
+        new_path, _ = self.build_elf(
+            "changed_before_unload_v2.elf",
+            ELF_YAML.replace("second_fn", "reloaded_fn"),
+        )
+        os.replace(new_path, obj_path)
+        mtime = os.stat(obj_path).st_mtime_ns + 2 * 10**9
+        os.utime(obj_path, ns=(mtime, mtime))
+
+        self.dyld_stop(self.unload_entry(obj_path, 0x40000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 0)
+        self.assertLocations(bp, total=0, resolved=0)
+        lldb.SBDebugger.MemoryPressureDetected()
+        self.assertEqual(foo_type.GetByteSize(), 4)
+
+    def test_uuid_reload_at_another_path_retires_changed_unloaded_module(self):
+        """When an unloaded module whose file changed on disk is matched by
+        UUID from a load at a different path, lldb must retire the old module
+        so its dead breakpoint location is deleted."""
+        uuid_hex = "0102030405060708090a0b0c0d0e0f03"
+        uuid_str = "01020304-0506-0708-090A-0B0C0D0E0F03"
+        dir_a = self.getBuildArtifact("uuid_retire_a")
+        dir_b = self.getBuildArtifact("uuid_retire_b")
+        os.makedirs(dir_a, exist_ok=True)
+        os.makedirs(dir_b, exist_ok=True)
+        _, data = self.build_elf("uuid_retire_src.elf", elf_with_uuid_yaml(uuid_hex))
+        path_a = os.path.join(dir_a, "lib.elf")
+        path_b = os.path.join(dir_b, "lib.elf")
+        with open(path_a, "wb") as f:
+            f.write(data)
+        with open(path_b, "wb") as f:
+            f.write(data)
+
+        self.connect_cpu_and_gpu()
+        bp = self.gpu_target.BreakpointCreateByName("kernel_fn")
+        self.dyld_stop(self.load_entry(path_a, 0x40000, uuid=uuid_str))
+        self.assertLocations(bp, total=1, resolved=1)
+        self.dyld_stop(self.unload_entry(path_a, 0x40000, uuid=uuid_str))
+
+        mtime = os.stat(path_a).st_mtime_ns + 2 * 10**9
+        os.utime(path_a, ns=(mtime, mtime))
+        self.dyld_stop(self.load_entry(path_b, 0x40000, uuid=uuid_str))
+        self.assertLocations(bp, total=1, resolved=1)
+
+    def test_uuid_only_unload_removes_matching_module(self):
+        """An unload entry with an empty pathname and a valid UUID must not be
+        ignored and must remove the matching module."""
+        uuid_hex = "0102030405060708090a0b0c0d0e0f04"
+        uuid_str = "01020304-0506-0708-090A-0B0C0D0E0F04"
+        obj_path, _ = self.build_elf("uuid_only.elf", elf_with_uuid_yaml(uuid_hex))
+        self.connect_cpu_and_gpu()
+        self.dyld_stop(self.load_entry(obj_path, 0x40000, uuid=uuid_str))
+        self.assertEqual(self.gpu_target.GetNumModules(), 1)
+
+        self.dyld_stop(self.unload_entry("", uuid=uuid_str))
+        self.assertEqual(self.gpu_target.GetNumModules(), 0)
+        self.assertNothingAt(0x40040)

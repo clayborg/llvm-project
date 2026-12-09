@@ -377,10 +377,12 @@ void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
       if (!target.GetImages().Remove(module_sp, /*notify=*/false))
         continue;
       removed = true;
-      // A loaded module in m_never_reloaded_modules is memory-backed. No later
-      // load takes it back, so delete its breakpoint locations. Breakpoints
-      // will resolve again in the next loaded module.
-      if (m_never_reloaded_modules.contains(module_sp.get())) {
+      // A module in m_never_reloaded_modules, or one whose file changed on
+      // disk, will never be reloaded, so delete its breakpoint locations.
+      // Breakpoints will resolve again in the next loaded module.
+      if (m_never_reloaded_modules.contains(module_sp.get()) ||
+          module_sp->FileHasChanged()) {
+        m_never_reloaded_modules.try_emplace(module_sp.get(), module_sp);
         discarded_module_list.Append(module_sp);
         continue;
       }
@@ -400,12 +402,9 @@ void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
 
 ModuleSP DynamicLoaderGDBRemoteGPU::TakeUnloadedModule(
     const ModuleSpec &module_spec, std::optional<addr_t> load_address) {
-  RetireChangedFileModules(module_spec.GetFileSpec());
-  // Still check FileHasChanged() here: RetireChangedFileModules only checks
-  // module_spec's path, whereas a module at another path can match by UUID.
+  RetireChangedFileModules(module_spec);
   auto matches = [&](const UnloadedModule &unloaded) {
-    return unloaded.module_sp->MatchesModuleSpec(module_spec) &&
-           !unloaded.module_sp->FileHasChanged();
+    return unloaded.module_sp->MatchesModuleSpec(module_spec);
   };
   auto it = m_unloaded_file_modules.end();
   if (load_address)
@@ -422,12 +421,16 @@ ModuleSP DynamicLoaderGDBRemoteGPU::TakeUnloadedModule(
   return module_sp;
 }
 
-void DynamicLoaderGDBRemoteGPU::RetireChangedFileModules(const FileSpec &file) {
+void DynamicLoaderGDBRemoteGPU::RetireChangedFileModules(
+    const ModuleSpec &module_spec) {
+  const FileSpec &file = module_spec.GetFileSpec();
   ModuleList changed_module_list;
   llvm::erase_if(m_unloaded_file_modules, [&](const UnloadedModule &unloaded) {
-    const Module &module = *unloaded.module_sp;
-    if ((!FileSpec::Match(file, module.GetFileSpec()) &&
-         !FileSpec::Match(file, module.GetPlatformFileSpec())) ||
+    Module &module = *unloaded.module_sp;
+    const bool matches_path =
+        file && (FileSpec::Match(file, module.GetFileSpec()) ||
+                 FileSpec::Match(file, module.GetPlatformFileSpec()));
+    if ((!matches_path && !module.MatchesModuleSpec(module_spec)) ||
         !module.FileHasChanged())
       return false;
     changed_module_list.Append(unloaded.module_sp);

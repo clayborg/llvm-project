@@ -93,7 +93,7 @@ private:
 
   /// Reclaim a previously unloaded file-backed module from
   /// m_unloaded_file_modules so its breakpoint locations are preserved.
-  /// Retires changed modules matching \a module_spec's path first.
+  /// Retires changed modules matching \a module_spec first.
   ///
   /// \param[in] module_spec
   ///     The library to load.
@@ -106,23 +106,24 @@ private:
   lldb::ModuleSP TakeUnloadedModule(const lldb_private::ModuleSpec &module_spec,
                                     std::optional<lldb::addr_t> load_address);
 
-  /// Move unloaded modules matching \a file whose file changed on disk to
-  /// m_never_reloaded_modules and delete their breakpoint locations, since
+  /// Move unloaded modules matching \a module_spec whose file changed on disk
+  /// to m_never_reloaded_modules and delete their breakpoint locations, since
   /// they will never be reloaded.
   ///
-  /// \param[in] file
-  ///     Matched by path alone because the replaced file may have a new UUID.
-  void RetireChangedFileModules(const lldb_private::FileSpec &file);
+  /// \param[in] module_spec
+  ///     Matched by path as well as full spec so a replaced file with a new
+  ///     UUID and a module at another path matched by UUID are both retired.
+  void RetireChangedFileModules(const lldb_private::ModuleSpec &module_spec);
 
   // Values, types, and expression results can point into a Module without
   // owning it, so unloaded modules stay alive here until the process exits.
 
   /// Modules that no load takes back once they are unloaded. Memory-backed
   /// modules are added when this loader creates them, because a new image may
-  /// share an old pathname. UnloadLibraries deletes their breakpoint
-  /// locations. An unloaded file-backed module is added when a later load
-  /// finds that its file changed on disk. RetireChangedFileModules deletes its
-  /// breakpoint locations.
+  /// share an old pathname. File-backed modules whose file changed on disk are
+  /// added on unload or when a later load checks unloaded modules.
+  /// UnloadLibraries or RetireChangedFileModules deletes their breakpoint
+  /// locations.
   llvm::DenseMap<const lldb_private::Module *, lldb::ModuleSP>
       m_never_reloaded_modules;
 
