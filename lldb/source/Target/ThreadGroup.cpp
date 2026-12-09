@@ -12,6 +12,7 @@
 #include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
+#include "lldb/Target/StackFrame.h"
 #include "lldb/Target/StopInfo.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Target/Thread.h"
@@ -77,6 +78,7 @@ std::vector<ThreadGroupBy> ThreadGroupList::GetGenericGroupBys() {
        "Threads at the same line of a function, or in the same function "
        "where there is no line information."},
       {thread_group_by::g_pc.str(), "Threads at the same program counter."},
+      {thread_group_by::g_stack.str(), "Threads with the same call stack."},
   };
 }
 
@@ -116,13 +118,20 @@ Location ResolveLocation(lldb::addr_t pc, Target &target) {
 
 /// The key that the threads of one group share, as a string so that one map
 /// serves every group-by.
-std::string GroupKey(llvm::StringRef group_by, lldb::StopReason stop_reason,
-                     uint64_t stop_value, lldb::addr_t pc,
-                     const Location &location) {
+std::string GroupKey(llvm::StringRef group_by, Thread &thread,
+                     lldb::StopReason stop_reason, uint64_t stop_value,
+                     lldb::addr_t pc, const Location &location) {
   std::string key =
       llvm::formatv("{0}:{1}", (int)stop_reason, stop_value).str();
   if (group_by == thread_group_by::g_stop_reason)
     return key;
+  if (group_by == thread_group_by::g_stack) {
+    const uint32_t num_frames = thread.GetStackFrameCount();
+    for (uint32_t i = 0; i < num_frames; ++i)
+      if (StackFrameSP frame_sp = thread.GetStackFrameAtIndex(i))
+        key += llvm::formatv("|{0:x}", frame_sp->GetStackID().GetPC()).str();
+    return key;
+  }
   if (group_by == thread_group_by::g_location) {
     if (location.line_entry.IsValid())
       return llvm::formatv("{0}|{1}|{2}|{3}", key, location.function,
@@ -144,7 +153,7 @@ llvm::Expected<ThreadGroupListSP>
 ThreadGroupList::Create(Process &process, llvm::StringRef group_by) {
   if (group_by != thread_group_by::g_stop_reason &&
       group_by != thread_group_by::g_location &&
-      group_by != thread_group_by::g_pc)
+      group_by != thread_group_by::g_pc && group_by != thread_group_by::g_stack)
     return llvm::createStringError(
         llvm::formatv("'{0}' is not a generic thread group-by", group_by));
 
@@ -196,7 +205,7 @@ ThreadGroupList::Create(Process &process, llvm::StringRef group_by) {
     }
 
     auto [it, inserted] = group_of_key.try_emplace(
-        GroupKey(group_by, stop_reason, stop_value, pc, *location),
+        GroupKey(group_by, *thread_sp, stop_reason, stop_value, pc, *location),
         list_sp->GetSize());
     if (inserted) {
       ThreadGroup &group = list_sp->AppendGroup();

@@ -443,7 +443,7 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
             .GetStringValue(64)
             for i in range(process.GetNumThreadGroupBys())
         ]
-        self.assertEqual(names, ["stop-reason", "location", "pc"])
+        self.assertEqual(names, ["stop-reason", "location", "pc", "stack"])
 
         error = lldb.SBError()
         groups = process.GetThreadGroups(None, error)
@@ -478,7 +478,7 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
         self.assertEqual(
             error.GetCString(),
             "unknown thread group-by 'block'; this process offers: "
-            "stop-reason, location, pc",
+            "stop-reason, location, pc, stack",
         )
 
     def test_mock_gpu_thread_list_group_by(self):

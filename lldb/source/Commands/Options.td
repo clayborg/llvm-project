@@ -1886,9 +1886,9 @@ let Command = "thread list" in {
         Arg<"Name">,
         Desc<"Show the threads as groups, one row per group, instead of one "
              "row per thread. The argument names what the threads of a group "
-             "have in common, such as 'stop-reason', 'location' or 'pc'. An "
-             "unknown name is an error that lists the names the process "
-             "accepts.">;
+             "have in common, such as 'stop-reason', 'location', 'pc' or "
+             "'stack'. An unknown name is an error that lists the names the "
+             "process accepts.">;
 }
 
 let Command = "thread jump" in {

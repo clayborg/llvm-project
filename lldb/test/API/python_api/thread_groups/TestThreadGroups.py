@@ -48,7 +48,7 @@ class ThreadGroupsTestCase(TestBase):
             for i in range(self.process.GetNumThreadGroupBys())
         ]
         names = [info.GetValueForKey("name").GetStringValue(64) for info in infos]
-        self.assertEqual(names, ["stop-reason", "location", "pc"])
+        self.assertEqual(names, ["stop-reason", "location", "pc", "stack"])
         for info in infos:
             self.assertTrue(info.GetValueForKey("description").GetStringValue(256))
         self.assertFalse(self.process.GetThreadGroupByInfoAtIndex(len(names)).IsValid())
@@ -68,7 +68,7 @@ class ThreadGroupsTestCase(TestBase):
         self.assertEqual(
             error.GetCString(),
             "unknown thread group-by 'block'; this process offers: "
-            "stop-reason, location, pc",
+            "stop-reason, location, pc, stack",
         )
         # An invalid list and an invalid group answer without a process.
         self.assertEqual(groups.GetSize(), 0)
@@ -196,6 +196,24 @@ class ThreadGroupsTestCase(TestBase):
         group = groups.FindGroupOfThread(self.tid)
         self.assertEqual(group.GetStopReason(), lldb.eStopReasonBreakpoint)
 
+    def test_stack(self):
+        """Test the groups by call stack: the threads of a group have the
+        same program counter in every frame."""
+        self.run_to_break()
+        groups = self.get_groups("stack")
+        self.check_all_threads_grouped_once(groups)
+        for group in groups:
+            self.assertTrue(group.HasStopReason())
+            stacks = {tuple(frame.GetPC() for frame in thread) for thread in group}
+            self.assertEqual(len(stacks), 1)
+        # No worker shares the main thread's stack.
+        group = groups.FindGroupOfThread(self.tid)
+        self.assertEqual(len(group), 1)
+        self.assertEqual(group.GetStopReason(), lldb.eStopReasonBreakpoint)
+        self.assertEqual(
+            group.GetAddress(), self.thread.GetFrameAtIndex(0).GetPCAddress()
+        )
+
     def test_list_after_resume(self):
         """Test that a list keeps describing the stop it was built for after
         the process stops again, and that a process that is running or has
@@ -253,7 +271,7 @@ class ThreadGroupsTestCase(TestBase):
                 f"group #1: {NUM_WORKERS} threads, stop reason = none",
             ],
         )
-        for group_by in ("location", "pc"):
+        for group_by in ("location", "pc", "stack"):
             self.expect(
                 f"thread list -g {group_by}",
                 substrs=[
@@ -267,7 +285,7 @@ class ThreadGroupsTestCase(TestBase):
             error=True,
             substrs=[
                 "unknown thread group-by 'block'; this process offers: "
-                "stop-reason, location, pc"
+                "stop-reason, location, pc, stack"
             ],
         )
         # Without the option, there is one row per thread.

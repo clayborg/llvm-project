@@ -258,8 +258,8 @@ public:
 
   /// Get the number of thread group-bys this process offers. A group-by is
   /// a named rule for describing the threads of the process as groups, such
-  /// as "stop-reason" or "location". The platform of the process can add its
-  /// own to the ones every process offers.
+  /// as "stop-reason", "location", "pc" or "stack". The platform of the
+  /// process can offer others.
   uint32_t GetNumThreadGroupBys();
 
   /// Get the name and description of a thread group-by this process offers.

@@ -49,6 +49,10 @@ inline constexpr llvm::StringLiteral g_stop_reason = "stop-reason";
 inline constexpr llvm::StringLiteral g_location = "location";
 /// Same program counter.
 inline constexpr llvm::StringLiteral g_pc = "pc";
+/// Same call stack: the same program counter in every frame, as
+/// `thread backtrace unique` compares stacks. This is the one generic
+/// group-by that unwinds every thread.
+inline constexpr llvm::StringLiteral g_stack = "stack";
 } // namespace thread_group_by
 
 /// One group of the threads of a process at a stop. A group belongs to the
@@ -112,7 +116,8 @@ public:
 
   /// Group the threads of a stopped process by one of the generic group-bys.
   /// Each thread's program counter and stop info are read once, and each
-  /// distinct address is resolved once.
+  /// distinct address is resolved once. Grouping by stack also unwinds each
+  /// thread.
   ///
   /// \param[in] process
   ///     The stopped process.
