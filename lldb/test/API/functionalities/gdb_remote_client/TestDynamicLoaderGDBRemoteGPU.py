@@ -501,10 +501,15 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
     def test_load_reads_a_changed_file_again(self):
         """The file of a library can change between its unload and its next
         load. The load must read the file again instead of taking back the
-        module of the old file."""
+        module of the old file. No load takes that module back, so a breakpoint
+        must keep no location in it. A value that a script kept must still read
+        its type from it."""
         obj_path, _ = self.build_elf("changing.elf")
         self.connect_cpu_and_gpu()
+        bp = self.gpu_target.BreakpointCreateByName("kernel_fn")
         self.dyld_stop(self.load_entry(obj_path, 0x40000))
+        foo = self.gpu_target.EvaluateExpression("(struct Foo *)0x1000")
+        self.assertSuccess(foo.GetError())
         self.dyld_stop(self.unload_entry(obj_path, 0x40000))
 
         # Replace the file rather than write over it, because lldb can map the
@@ -517,6 +522,8 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         os.utime(obj_path, ns=(mtime, mtime))
         self.dyld_stop(self.load_entry(obj_path, 0x40000))
         self.assertTrue(self.module_at(0x40000).FindSymbol("reloaded_fn").IsValid())
+        self.assertLocations(bp, total=1, resolved=1)
+        self.assertEqual(foo.GetType().GetPointeeType().GetByteSize(), 4)
 
     def test_section_loaded_by_later_reply(self):
         """A later reply can load one more section of a module that is already
@@ -944,6 +951,24 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
 
         self.dyld_stop(self.unload_entry(obj_path, 0x50000))
         self.assertEqual(self.gpu_target.GetNumModules(), 0)
+
+    def test_unload_elsewhere_leaves_module_with_nested_section_loaded(self):
+        """A plug-in can load a section nested in a segment without loading
+        the segment. An unload at an address where no copy is loaded removes
+        only a copy with no section loaded, so it must leave this module
+        loaded."""
+        self.add_memory_image("nested.elf", 0x500000)
+        self.connect_cpu_and_gpu()
+        self.dyld_stop(
+            self.load_entry(
+                "nested.elf",
+                image="nested.elf",
+                loaded_sections=[loaded_section(["PT_LOAD[0]", ".text"], 0x60000)],
+            )
+        )
+        self.dyld_stop(self.unload_entry("nested.elf", 0x90000))
+        self.assertEqual(self.gpu_target.GetNumModules(), 1)
+        self.assertModuleAt(0x60000, "nested.elf")
 
     def test_copies_of_a_file_found_through_search_paths(self):
         """A plug-in can name a library by its file name alone, which lldb

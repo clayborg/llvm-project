@@ -80,24 +80,34 @@ static bool HasPathOrUUID(const ModuleSpec &module_spec) {
   return module_spec.GetFileSpec() || module_spec.GetUUID().IsValid();
 }
 
-// The offset that the sections of \a module are loaded at, from its first
-// top-level section that is loaded, or std::nullopt if none is loaded.
-static std::optional<addr_t> GetLoadOffset(Target &target, Module &module) {
-  SectionList *sections = module.GetSectionList();
-  if (!sections)
-    return std::nullopt;
-  for (const SectionSP &section_sp : *sections) {
+// Return the load slide (load address minus file address) of the first loaded
+// section in \a sections, searching nested sections because a plug-in can load
+// a child section without loading its parent segment. Returns std::nullopt if
+// no section is loaded.
+static std::optional<addr_t> GetLoadOffset(Target &target,
+                                           const SectionList &sections) {
+  for (const SectionSP &section_sp : sections) {
     const addr_t load_address = section_sp->GetLoadBaseAddress(&target);
     if (load_address != LLDB_INVALID_ADDRESS)
       return load_address - section_sp->GetFileAddress();
+    if (std::optional<addr_t> load_offset =
+            GetLoadOffset(target, section_sp->GetChildren()))
+      return load_offset;
   }
   return std::nullopt;
 }
 
-// A section has one load address in a target. So each copy of a library, such
-// as the copy that each GPU loads, is a module of its own. A load address names
-// the copy loaded there. If no copy is loaded there, it names a copy that is
-// not loaded at all, such as one whose load addresses a client cleared.
+static std::optional<addr_t> GetLoadOffset(Target &target, Module &module) {
+  SectionList *sections = module.GetSectionList();
+  if (!sections)
+    return std::nullopt;
+  return GetLoadOffset(target, *sections);
+}
+
+// Each loaded copy of a library needs its own Module because a Section can
+// have only one load address in a Target. Return the module in \a copies
+// loaded at \a load_address (slide), or the first module with no loaded
+// sections (for example, after ClearModuleLoadAddress) if none matches.
 static ModuleSP FindCopyAt(Target &target, const ModuleList &copies,
                            addr_t load_address) {
   ModuleSP not_loaded_sp;
@@ -181,9 +191,9 @@ void DynamicLoaderGDBRemoteGPU::LoadLibraries(
       LLDB_LOG(log, "Ignoring a library to load with no path and no UUID");
       continue;
     }
-    // If the target has a module for this copy of the library, reuse it
-    // without reading the image again. This happens when the plug-in loads
-    // more of its sections.
+    // Reuse a matching module already in the target (for example, on a full
+    // report, an incremental section load, or after clearing load addresses)
+    // instead of reading the image again or creating a duplicate module.
     ModuleList matching_module_list;
     target.GetImages().FindModules(module_spec, matching_module_list);
     ModuleSP module_sp =
@@ -362,22 +372,22 @@ void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
     }
     bool removed = false;
     for (const ModuleSP &module_sp : matching_module_list.Modules()) {
-      std::optional<addr_t> load_offset = GetLoadOffset(target, *module_sp);
       // Remove before notifying so eBroadcastBitModulesUnloaded listeners see
       // the updated image list.
       if (!target.GetImages().Remove(module_sp, /*notify=*/false))
         continue;
       removed = true;
-      // A module made from memory never comes back, so delete its breakpoint
-      // locations. The breakpoints resolve again in the module of the next
-      // load.
+      // Memory-backed modules are never reused, so delete their breakpoint
+      // locations. Breakpoints will resolve again in the next loaded module.
       if (m_memory_modules.contains(module_sp.get())) {
         discarded_module_list.Append(module_sp);
         continue;
       }
-      // A later load of the library takes this module back, so keep its
-      // unresolved breakpoint locations and their options.
-      m_unloaded_file_modules.push_back({module_sp, load_offset});
+      // A later load can reuse this file-backed module, so keep its unresolved
+      // breakpoint locations and options. Record the load offset before
+      // ModulesDidUnload below clears the sections.
+      m_unloaded_file_modules.push_back(
+          {module_sp, GetLoadOffset(target, *module_sp)});
       reloadable_module_list.Append(module_sp);
     }
     if (!removed)
@@ -389,8 +399,9 @@ void DynamicLoaderGDBRemoteGPU::UnloadLibraries(
 
 ModuleSP DynamicLoaderGDBRemoteGPU::TakeUnloadedModule(
     const ModuleSpec &module_spec, std::optional<addr_t> load_address) {
-  // Skip a module whose file has changed, as the shared module cache does.
-  // The loader keeps it allocated all the same.
+  RetireChangedFileModules(module_spec.GetFileSpec());
+  // Still check FileHasChanged() here: RetireChangedFileModules only checks
+  // module_spec's path, whereas a module at another path can match by UUID.
   auto matches = [&](const UnloadedModule &unloaded) {
     return unloaded.module_sp->MatchesModuleSpec(module_spec) &&
            !unloaded.module_sp->FileHasChanged();
@@ -408,6 +419,31 @@ ModuleSP DynamicLoaderGDBRemoteGPU::TakeUnloadedModule(
   ModuleSP module_sp = std::move(it->module_sp);
   m_unloaded_file_modules.erase(it);
   return module_sp;
+}
+
+void DynamicLoaderGDBRemoteGPU::RetireChangedFileModules(const FileSpec &file) {
+  ModuleList changed_module_list;
+  llvm::erase_if(m_unloaded_file_modules, [&](const UnloadedModule &unloaded) {
+    const Module &module = *unloaded.module_sp;
+    if ((!FileSpec::Match(file, module.GetFileSpec()) &&
+         !FileSpec::Match(file, module.GetPlatformFileSpec())) ||
+        !module.FileHasChanged())
+      return false;
+    changed_module_list.Append(unloaded.module_sp);
+    return true;
+  });
+  if (changed_module_list.IsEmpty())
+    return;
+  for (const ModuleSP &module_sp : changed_module_list.Modules())
+    m_changed_file_modules.push_back(module_sp);
+  // These modules were already reported as unloaded, so only delete their
+  // breakpoint locations.
+  Target &target = m_process->GetTarget();
+  target.GetBreakpointList().UpdateBreakpoints(
+      changed_module_list, /*load=*/false, /*delete_locations=*/true);
+  target.GetBreakpointList(/*internal=*/true)
+      .UpdateBreakpoints(changed_module_list, /*load=*/false,
+                         /*delete_locations=*/true);
 }
 
 ThreadPlanSP

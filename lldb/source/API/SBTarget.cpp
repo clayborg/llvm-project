@@ -2238,8 +2238,6 @@ SBError SBTarget::ClearModuleLoadAddress(lldb::SBModule module) {
   if (TargetSP target_sp = GetSP()) {
     ModuleSP module_sp(module.GetSP());
     if (module_sp) {
-      // The target unloads the module's sections at every level, so a
-      // section that was loaded by itself is unloaded with the rest.
       if (target_sp->UnloadModuleSections(module_sp) > 0) {
         ModuleList module_list;
         module_list.Append(module_sp);

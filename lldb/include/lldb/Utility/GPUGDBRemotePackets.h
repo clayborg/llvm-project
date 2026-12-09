@@ -321,55 +321,47 @@ struct GPUDynamicLoaderLibraryInfo {
   /// Set to true if this shared library is being loaded, false if the library
   /// is being unloaded.
   ///
-  /// An unload names the library the way its load did. If \a uuid_str is set,
-  /// the client matches modules by UUID alone. Otherwise it matches them by
-  /// \a pathname and, when they are set, by \a file_offset and \a file_size.
-  /// It removes every module in the target that matches, so an entry with only
-  /// a \a pathname removes every slice and every copy of that file. An entry
-  /// with a \a load_address removes only the copy that it names. A \a pathname
-  /// with no directory matches that file name in any directory. Give each
-  /// library its own UUID, \a pathname, or slice of a file. A module made
-  /// from memory records its whole image as its slice, so give in-memory
-  /// images that differ their own UUIDs or names. To tell images apart by
-  /// name, add a suffix or the address of an in-memory image to the name. A
-  /// \a uuid_str must be the image's own UUID, such as its build ID, because
-  /// the client does not load an image whose UUID differs. The client ignores
-  /// an entry that has no \a pathname and no \a uuid_str.
-  ///
-  /// A load matches the modules in the target the way an unload does. If a
-  /// module matches, the client reuses it and does not read the image again.
-  /// It sets the module's addresses as \a load_address describes. An entry
-  /// with neither \a load_address nor \a loaded_sections moves the module to
-  /// its file addresses. An entry with only \a loaded_sections leaves the
-  /// sections it does not name as they are. An entry changes nothing if it
-  /// gives the addresses the module already has. If a section moves, the
-  /// breakpoints already set in it stay at its old address. To load a new
-  /// image of a library or move it, unload it first.
+  /// Load and unload entries match target modules the same way: by \a uuid_str
+  /// alone if set, otherwise by \a pathname (a filename with no directory
+  /// matches in any directory) and, when set, \a file_offset and \a file_size.
+  /// \a native_memory_address and \a native_memory_size are not used for
+  /// matching, so give distinct in-memory images their own UUIDs or names (for
+  /// example, by adding a suffix or address to \a pathname). \a uuid_str must
+  /// be the image's own UUID (such as its build ID), because the client
+  /// rejects an image whose UUID differs. Entries with neither \a pathname nor
+  /// \a uuid_str are ignored.
   ///
   /// A library can be loaded more than once, such as when each GPU loads its
-  /// own copy of a code object. Copies share the name and UUID of the library,
-  /// and only \a load_address tells them apart. An entry with a \a load_address
-  /// names the copy loaded there. If no copy is loaded there, it names a module
-  /// that matches but has no section loaded, such as a copy whose load
-  /// addresses a client cleared. A load that names no module loads another
-  /// copy, as a module of its own. An unload that names no module removes
-  /// nothing. A breakpoint gets a location in each copy. To unload one copy,
-  /// give its \a load_address.
+  /// own copy of a code object at a different \a load_address. Copies share
+  /// the library's name and UUID, and \a load_address tells them apart: an
+  /// entry with \a load_address matches the copy loaded at that slide, or a
+  /// matching module with no sections loaded (such as one whose load addresses
+  /// a client cleared) if none is loaded there. A load with no matching copy
+  /// creates a separate module for it; a breakpoint gets a location in each
+  /// copy. An unload with \a load_address removes only that copy; without
+  /// \a load_address it removes every matching module (all copies, and all
+  /// slices if \a file_offset and \a file_size are unset).
   ///
-  /// The client keeps the module of an unloaded library that it read from a
-  /// file, and a later load of the library takes it back, with its breakpoint
-  /// locations. A load takes back the copy unloaded from its \a load_address
-  /// first. So the client reads a file again only for more copies than were
-  /// ever loaded at once, or when the file changes. Each load of an in-memory
-  /// image makes a new module.
+  /// When a load matches a module already in the target, the client reuses it
+  /// without reading the image again and updates its addresses as described on
+  /// \a load_address. An entry with only \a loaded_sections leaves unnamed
+  /// sections unchanged. If a section moves, breakpoints already set in it
+  /// stay at its old address; unload the library first to replace its image or
+  /// move it.
   ///
-  /// The client applies the entries of one reply in order. A reply can unload
-  /// a library and then load another one at the same addresses.
+  /// Unloaded file-backed modules are kept for reuse by a later load (with
+  /// their breakpoint locations), preferring a copy unloaded from the same
+  /// \a load_address. The client only re-reads a file when more copies are
+  /// loaded at once than before or when the file changes on disk. Each load of
+  /// an in-memory image creates a new module.
+  ///
+  /// Entries in one reply are applied in order, so a reply can unload a
+  /// library and load another at the same addresses.
   bool load = true;
-  /// The address where the object file is loaded. An unload with this value
-  /// unloads only the copy of the library that it names. If this member has a
-  /// value, the client slides every section by it. A section's load address
-  /// is its file address plus this value. If this member doesn't have a
+  /// The address where the object file is loaded. On unload, restricts removal
+  /// to the copy loaded at this slide. On load, if this member has a value,
+  /// the client slides every section by it (load address = file address +
+  /// \a load_address). If this member doesn't have a
   /// value, then section load addresses can be specified in \a loaded_sections.
   /// If this doesn't have a value and the \a loaded_Section is empty, then this
   /// library will be loaded at the file addresses found in the object file by

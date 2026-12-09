@@ -85,51 +85,57 @@ private:
 
   /// Read a library's image from the CPU process's memory.
   ///
-  /// \param[in] info
-  ///     A library that the plug-in reported as loaded.
-  ///
   /// \return
-  ///     The image, or an empty pointer if \a info gives no memory address
-  ///     and size. An error if the image cannot be read.
+  ///     The image, an empty pointer if \a info gives no memory address and
+  ///     size, or an error if the image cannot be read.
   llvm::Expected<lldb::DataBufferSP>
   ReadMemoryImage(const lldb_private::GPUDynamicLoaderLibraryInfo &info) const;
 
-  /// Take back a module read from a file that this loader removed from the
-  /// target. The module keeps its breakpoint locations.
+  /// Reclaim a previously unloaded file-backed module from
+  /// m_unloaded_file_modules so its breakpoint locations are preserved.
+  /// Retires changed modules matching \a module_spec's path first.
   ///
   /// \param[in] module_spec
   ///     The library to load.
   ///
   /// \param[in] load_address
-  ///     The load address of the entry, if it has one. A module unloaded from
-  ///     this address comes first.
+  ///     If set, prefer a module previously unloaded from this load slide.
   ///
   /// \return
-  ///     The module, or an empty pointer if this loader removed no module
-  ///     that matches \a module_spec. A module whose file has changed does
-  ///     not match.
+  ///     A matching unchanged module, or nullptr if none is available.
   lldb::ModuleSP TakeUnloadedModule(const lldb_private::ModuleSpec &module_spec,
                                     std::optional<lldb::addr_t> load_address);
 
-  /// Modules that this loader made from memory images. Values, types and
-  /// expression results can point into a module without owning it, so the
-  /// loader keeps these allocated until the process goes away. A load never
-  /// takes one back, because a new image can have the name of an old one.
+  /// Move unloaded modules matching \a file whose file changed on disk to
+  /// m_changed_file_modules and delete their breakpoint locations, since they
+  /// will never be reused.
+  ///
+  /// \param[in] file
+  ///     Matched by path alone because the replaced file may have a new UUID.
+  void RetireChangedFileModules(const lldb_private::FileSpec &file);
+
+  // Values, types, and expression results can point into a Module without
+  // owning it, so unloaded modules stay alive here until the process exits.
+
+  /// Memory-backed modules created by this loader. Stored in a map so
+  /// UnloadLibraries can distinguish them from file-backed modules. Never
+  /// reused on reload because a new image may share an old pathname.
   llvm::DenseMap<const lldb_private::Module *, lldb::ModuleSP> m_memory_modules;
 
-  /// A module read from a file that this loader removed from the target.
   struct UnloadedModule {
     lldb::ModuleSP module_sp;
-    /// The offset that the module's sections were loaded at.
+    /// Load slide of the module's sections when it was unloaded.
     std::optional<lldb::addr_t> load_offset;
   };
 
-  /// Modules read from files that this loader removed from the target. A
-  /// later load of the library takes one back, so a file has no more modules
-  /// than the most copies of it that were loaded at once. This also keeps
-  /// them allocated when lldb frees the modules that only the shared module
-  /// cache holds.
+  /// Unloaded file-backed modules available for reuse on a later load, keeping
+  /// them alive across orphan-module sweeps and avoiding duplicate modules on
+  /// reload.
   std::vector<UnloadedModule> m_unloaded_file_modules;
+
+  /// Unloaded file-backed modules retired because their file changed on disk.
+  /// Never reused, but kept alive for the same lifetime reason as above.
+  std::vector<lldb::ModuleSP> m_changed_file_modules;
 };
 
 #endif // LLDB_SOURCE_PLUGINS_DYNAMICLOADER_STATIC_DYNAMICLOADERGDBREMOTEGPU_H
