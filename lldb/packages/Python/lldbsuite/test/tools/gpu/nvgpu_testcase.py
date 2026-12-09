@@ -22,6 +22,10 @@ StopMatcher = Callable[[lldb.SBProcess], Optional[Any]]
 # what thread_coords returns.
 ThreadCoords = Tuple[Tuple[int, int, int], Tuple[int, int, int]]
 
+# The launch that a GPU thread belongs to, (context, grid ID): what thread_grid
+# returns.
+ThreadGrid = Tuple[int, int]
+
 # The programs build_shared has built in this run, by test class and EXE.
 _shared_builds: Dict[Tuple[type, str], str] = {}
 
@@ -1749,6 +1753,17 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
             self._thread_info_int(thread, f"cuda.thread_idx.{axis}") for axis in "xyz"
         )
         return block, index
+
+    def thread_grid(self, thread: lldb.SBThread) -> ThreadGrid:
+        """Return the launch that a GPU thread belongs to, as lldb-server
+        reports it: its CUDA context and its grid ID. Block and thread indices
+        repeat across launches, so tell the threads of kernels that run at the
+        same time apart by this too. A grid ID is unique only within a device,
+        so compare it together with the context."""
+        return tuple(
+            self._thread_info_int(thread, f"cuda.{item}")
+            for item in ("context_id", "grid_id")
+        )
 
     def thread_physical_coords(
         self, thread: lldb.SBThread

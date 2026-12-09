@@ -348,6 +348,18 @@ llvm::Expected<size_t> DeviceState::GetMaxNumSupportedRegularRegister() const {
 
 void DeviceState::Dump(Stream &s) {
   s.Format("Device id: {0}\n", m_device_id);
+  s.Format("Resident grids (#{0}):\n", m_resident_grids.size());
+  s.IndentMore();
+  for (const auto &[grid_id, grid_info] : m_resident_grids) {
+    const nvgpu::Dim3u grid_dim = nvgpu::ToDim3u(grid_info.gridDim);
+    const nvgpu::Dim3u block_dim = nvgpu::ToDim3u(grid_info.blockDim);
+    s.Indent();
+    s.Format("grid_id = {0}, context = {1:x}, function entry = {2:x}, "
+             "gridDim = ({3}, {4}, {5}), blockDim = ({6}, {7}, {8})\n",
+             grid_id, grid_info.context, grid_info.functionEntry, grid_dim.x,
+             grid_dim.y, grid_dim.z, block_dim.x, block_dim.y, block_dim.z);
+  }
+  s.IndentLess();
   s.Format("SMs (#{}):\n", m_sms.size());
   s.IndentMore();
   for (uint32_t sm_id = 0; sm_id < m_sms.size(); ++sm_id) {
@@ -366,10 +378,15 @@ void DeviceState::Dump(Stream &s) {
 
 llvm::Expected<const CUDBGGridInfo &>
 DeviceState::GetGridInfo(uint64_t grid_id) const {
-  auto it = m_grid_info.find(grid_id);
-  if (it != m_grid_info.end())
-    return it->second;
+  auto it = m_resident_grids.find(grid_id);
+  if (it == m_resident_grids.end())
+    return createStringErrorFmt("Grid {0} is not resident on device {1}",
+                                grid_id, m_device_id);
+  return it->second;
+}
 
+llvm::Expected<CUDBGGridInfo>
+DeviceState::ReadGridInfo(uint64_t grid_id) const {
   CUDBGGridStatus grid_status = CUDBG_GRID_STATUS_INVALID;
   CUDBGResult res = m_api->getGridStatus(m_device_id, grid_id, &grid_status);
   if (res != CUDBG_SUCCESS)
@@ -378,15 +395,33 @@ DeviceState::GetGridInfo(uint64_t grid_id) const {
   if (grid_status == CUDBG_GRID_STATUS_INVALID)
     return createStringErrorFmt("Grid {0} is invalid", grid_id);
 
-  CUDBGGridInfo grid_info;
-  memset(&grid_info, 0, sizeof(CUDBGGridInfo));
-
+  CUDBGGridInfo grid_info{};
   res = m_api->getGridInfo(m_device_id, grid_id, &grid_info);
   if (res != CUDBG_SUCCESS)
     return createStringErrorFmt("Failed to get the info of grid {0}. {1}",
                                 grid_id, cudbgGetErrorString(res));
+  return grid_info;
+}
 
-  return m_grid_info.insert({grid_id, grid_info}).first->second;
+llvm::Error DeviceState::RefreshResidentGrids() {
+  std::map<uint64_t, CUDBGGridInfo> resident_grids;
+  for (SMState &sm : GetActiveSMs()) {
+    for (WarpState &warp : sm.GetValidWarps()) {
+      const std::optional<uint64_t> &grid_id = warp.GetGridId();
+      if (!grid_id)
+        continue;
+      auto it = resident_grids.find(*grid_id);
+      if (it == resident_grids.end()) {
+        llvm::Expected<CUDBGGridInfo> grid_info = ReadGridInfo(*grid_id);
+        if (!grid_info)
+          return grid_info.takeError();
+        it = resident_grids.try_emplace(*grid_id, *grid_info).first;
+      }
+      warp.ApplyGridInfo(it->second);
+    }
+  }
+  m_resident_grids = std::move(resident_grids);
+  return llvm::Error::success();
 }
 
 size_t DeviceState::GetMaxNumSupportedThreads() const {

@@ -19,10 +19,9 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
-#include <functional>
+#include <map>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace lldb_private::lldb_server {
@@ -64,8 +63,6 @@ public:
   ///     Whether thread attributes are present in the buffer.
   /// \param[in] warp_exception
   ///     Optional exception information from the containing warp.
-  /// \param[in] thread_idx
-  ///     The 3D thread index within the thread block.
   /// \param[in] at_breakpoint
   ///     Whether the parent warp is at a breakpoint.
   /// \param[in] is_active
@@ -78,8 +75,7 @@ public:
                                 const CUDBGDeviceInfoSizes &device_info_sizes,
                                 bool thread_attributes_present,
                                 const ExceptionInfo *warp_exception,
-                                const ThreadIdx &thread_idx, bool at_breakpoint,
-                                bool is_active);
+                                bool at_breakpoint, bool is_active);
 
   /// \return
   ///     True if this thread is valid in the GPU, false otherwise.
@@ -100,6 +96,11 @@ public:
   /// \return
   ///     The 3D thread index, or nullopt if it is unknown.
   const std::optional<ThreadIdx> &GetThreadIdx() const { return m_thread_idx; }
+
+  /// Set the 3D thread index within the thread block.
+  void SetThreadIdx(std::optional<ThreadIdx> thread_idx) {
+    m_thread_idx = thread_idx;
+  }
 
   /// \return
   ///     A snapshot of the currently available CUDA thread coordinates.
@@ -193,21 +194,32 @@ public:
   ///     The offset of the warp's record in \a data.
   /// \param[in] device_info_sizes
   ///     Size information for device data structures.
-  /// \param[in] get_grid_info
-  ///     Function to retrieve grid information by grid ID.
   /// \param[in] at_breakpoint
   ///     Whether the warp is at a breakpoint.
   ///
   /// \return
   ///     The number of bytes consumed from the buffer, or an error if the
-  ///     warp information is inconsistent or its grid information is not
-  ///     available.
-  llvm::Expected<size_t> DecodeWarpInfoBuffer(
-      const DataExtractor &data, lldb::offset_t offset,
-      const CUDBGDeviceInfoSizes &device_info_sizes,
-      std::function<llvm::Expected<const CUDBGGridInfo &>(uint64_t)>
-          get_grid_info,
-      bool at_breakpoint);
+  ///     warp information is inconsistent.
+  llvm::Expected<size_t>
+  DecodeWarpInfoBuffer(const DataExtractor &data, lldb::offset_t offset,
+                       const CUDBGDeviceInfoSizes &device_info_sizes,
+                       bool at_breakpoint);
+
+  /// Derive what the logical coordinates of this warp's threads take from
+  /// their grid: the context, the cluster dimensions when the warp reports
+  /// none, and each valid thread's index, from the warp's base thread index
+  /// and the block dimensions. A grid's information can change whenever the
+  /// GPU resumes, so this runs at every stop, also for a warp that the state
+  /// update reports as unchanged.
+  ///
+  /// \param[in] grid_info
+  ///     The information of the warp's grid at this stop.
+  void ApplyGridInfo(const CUDBGGridInfo &grid_info);
+
+  /// Forget the grid, block and base thread index of the launch that this
+  /// warp ran, and the coordinates derived from them, once the warp stops
+  /// being valid.
+  void ForgetLaunch();
 
   /// \return
   ///     True if the warp is valid in the GPU, false otherwise.
@@ -333,6 +345,14 @@ private:
   /// always disengaged.
   nvgpu::LogicalCoords m_logical_coords;
 
+  /// The index of the warp's first thread in its block, and the cluster index
+  /// and dimensions that the warp's attributes reported, from the last decode
+  /// of the warp. ApplyGridInfo derives the grid-dependent coordinates from
+  /// them.
+  std::optional<nvgpu::Dim3u> m_base_thread_idx;
+  std::optional<nvgpu::Dim3u> m_reported_cluster_idx;
+  std::optional<nvgpu::Dim3u> m_reported_cluster_dim;
+
   /// The immutable physical coordinates of this warp on the device.
   const nvgpu::PhysicalCoords m_physical_coords;
 
@@ -368,17 +388,13 @@ public:
   ///     The offset of the SM's record in \a data.
   /// \param[in] device_info_sizes
   ///     Size information for device data structures.
-  /// \param[in] get_grid_info
-  ///     Function to retrieve grid information by grid ID.
   ///
   /// \return
   ///     The number of bytes consumed from the buffer, or an error if a warp
   ///     cannot be decoded.
-  llvm::Expected<size_t> DecodeSMInfoBuffer(
-      const DataExtractor &data, lldb::offset_t offset,
-      const CUDBGDeviceInfoSizes &device_info_sizes,
-      std::function<llvm::Expected<const CUDBGGridInfo &>(uint64_t)>
-          get_grid_info);
+  llvm::Expected<size_t>
+  DecodeSMInfoBuffer(const DataExtractor &data, lldb::offset_t offset,
+                     const CUDBGDeviceInfoSizes &device_info_sizes);
 
   /// Set the activity status of this SM.
   void SetIsActive(bool is_active);
@@ -481,24 +497,29 @@ public:
   /// This method performs a batch update of all dynamic state information
   /// including SM states, warp states, and thread states. The first update
   /// reads the whole state, and later ones what changed since the previous
-  /// one.
+  /// one. It then applies each grid's information at this stop to the warps
+  /// of the grid, and forgets the grids that no longer have a warp on the
+  /// device.
   ///
   /// \return
-  ///     An error if the debugger API cannot report the state, or the state
-  ///     cannot be decoded. The state is then partially updated.
+  ///     An error if the debugger API cannot report the state or the grid of
+  ///     a valid warp, or the state cannot be decoded. The state is then
+  ///     partially updated.
   llvm::Error BatchUpdate();
 
   /// Output device state information to a stream for debugging.
   void Dump(Stream &s);
 
-  /// Get grid information for the specified grid ID.
+  /// Get the information of a grid on this device, as the debugger API
+  /// reported it at the last update.
   ///
   /// \param[in] grid_id
   ///     The ID of the grid to retrieve information for.
   ///
   /// \return
-  ///     A reference to the grid information structure, or an error if the
-  ///     debugger API cannot report it.
+  ///     A reference to the grid information structure, valid until the next
+  ///     update, or an error if the grid had no valid warp on this device at
+  ///     the last update.
   llvm::Expected<const CUDBGGridInfo &> GetGridInfo(uint64_t grid_id) const;
 
   /// \return
@@ -525,6 +546,16 @@ public:
   uint32_t GetNumThreadsPerWarp() const { return m_num_threads_per_warp; }
 
 private:
+  /// Read a grid's information from the debugger API.
+  ///
+  /// \param[in] grid_id
+  ///     The ID of the grid to read.
+  ///
+  /// \return
+  ///     The grid's information, or an error if the debugger API cannot
+  ///     report it or reports the grid as invalid.
+  llvm::Expected<CUDBGGridInfo> ReadGridInfo(uint64_t grid_id) const;
+
   /// Decode device information from a buffer received from CUDA debugger API.
   ///
   /// \param[in] buffer
@@ -535,6 +566,14 @@ private:
   /// \return
   ///     An error if the buffer cannot be decoded.
   llvm::Error DecodeDeviceInfoBuffer(uint8_t *buffer, size_t size);
+
+  /// Read the information of each grid that has a valid warp on this device,
+  /// once, and apply it to every valid warp of the grid. The grids that have
+  /// no valid warp are forgotten.
+  ///
+  /// \return
+  ///     An error if the debugger API cannot report the grid of a valid warp.
+  llvm::Error RefreshResidentGrids();
 
   /// Reference to the CUDA debugger API structure.
   CUDBGAPI m_api;
@@ -574,8 +613,10 @@ private:
   /// Collection of SM states for all SMs on this device.
   std::vector<SMState> m_sms;
 
-  /// Cached grid information indexed by grid ID.
-  mutable std::unordered_map<uint64_t, CUDBGGridInfo> m_grid_info;
+  /// The information of the grids that had a valid warp on this device at the
+  /// last update, by grid ID, which is unique within a device. Ordered by grid
+  /// ID, so that Dump lists the grids in the same order at every stop.
+  std::map<uint64_t, CUDBGGridInfo> m_resident_grids;
   /// @}
 
   /// Fields that are used to decode the device information from the batch API.

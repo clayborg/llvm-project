@@ -98,7 +98,7 @@ size_t ThreadState::DecodeThreadInfoBuffer(
     const DataExtractor &data, lldb::offset_t offset,
     const CUDBGDeviceInfoSizes &device_info_sizes,
     bool thread_attributes_present, const ExceptionInfo *warp_exception,
-    const ThreadIdx &thread_idx, bool at_breakpoint, bool is_active) {
+    bool at_breakpoint, bool is_active) {
   Log *log = GetLog(GDBRLog::Plugin);
 
   const lldb::offset_t start = offset;
@@ -131,7 +131,6 @@ size_t ThreadState::DecodeThreadInfoBuffer(
   }
 
   m_pc = virtual_pc;
-  m_thread_idx = thread_idx;
   m_thread_nvgpu.GetRegisterContext().InvalidateAllRegisters();
   SetIsActive(is_active);
 
@@ -155,10 +154,7 @@ size_t ThreadState::DecodeThreadInfoBuffer(
 
 llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
     const DataExtractor &data, lldb::offset_t offset,
-    const CUDBGDeviceInfoSizes &device_info_sizes,
-    std::function<llvm::Expected<const CUDBGGridInfo &>(uint64_t)>
-        get_grid_info,
-    bool at_breakpoint) {
+    const CUDBGDeviceInfoSizes &device_info_sizes, bool at_breakpoint) {
   Log *log = GetLog(GDBRLog::Plugin);
   llvm::StringRef log_indent = "    ";
 
@@ -257,21 +253,12 @@ llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
   if (exception != CUDBG_EXCEPTION_NONE)
     m_exception = ExceptionInfo(exception, errorPC);
 
-  llvm::Expected<const CUDBGGridInfo &> grid_info = get_grid_info(grid_id);
-  if (!grid_info)
-    return grid_info.takeError();
-  m_logical_coords.context_id = grid_info->context;
   m_logical_coords.grid_id = grid_id;
-  // The driver omits both cluster attributes for a warp outside a cluster,
-  // whose grid has zero cluster dimensions.
-  m_logical_coords.cluster = nvgpu::ClusterInfo{
-      cluster_idx.value_or(nvgpu::Dim3u{0, 0, 0}),
-      cluster_dim.value_or(nvgpu::ToDim3u(grid_info->clusterDim))};
   m_logical_coords.block_idx = block_idx;
   m_logical_coords.thread_idx.reset();
-
-  nvgpu::Dim3u block_dim = nvgpu::ToDim3u(grid_info->blockDim);
-  uint64_t flat_thread_idx = CalculateFlatThreadIdx(base_thread_idx, block_dim);
+  m_base_thread_idx = base_thread_idx;
+  m_reported_cluster_idx = cluster_idx;
+  m_reported_cluster_dim = cluster_dim;
 
   LLDB_LOGV(log, "{}Updated threads mask: {:x}", log_indent,
             thread_update_mask.GetStorage());
@@ -294,9 +281,8 @@ llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
       if (is_valid) {
         offset += m_threads[thread_id].DecodeThreadInfoBuffer(
             data, offset, device_info_sizes, thread_attributes_present,
-            m_exception ? &m_exception.value() : nullptr,
-            CalculateThreadIdx(flat_thread_idx + thread_id, block_dim),
-            at_breakpoint, is_active);
+            m_exception ? &m_exception.value() : nullptr, at_breakpoint,
+            is_active);
       }
       // An invalid thread in this case means that the thread has exited.
       // We don't do anything because it won't be reported.
@@ -306,11 +292,37 @@ llvm::Expected<size_t> WarpState::DecodeWarpInfoBuffer(
   return offset - start;
 }
 
-llvm::Expected<size_t> SMState::DecodeSMInfoBuffer(
-    const DataExtractor &data, lldb::offset_t offset,
-    const CUDBGDeviceInfoSizes &device_info_sizes,
-    std::function<llvm::Expected<const CUDBGGridInfo &>(uint64_t)>
-        get_grid_info) {
+void WarpState::ForgetLaunch() {
+  m_logical_coords = {};
+  m_base_thread_idx.reset();
+  m_reported_cluster_idx.reset();
+  m_reported_cluster_dim.reset();
+  for (ThreadState &thread : m_threads)
+    thread.SetThreadIdx(std::nullopt);
+}
+
+void WarpState::ApplyGridInfo(const CUDBGGridInfo &grid_info) {
+  m_logical_coords.context_id = grid_info.context;
+  // The driver omits both cluster attributes for a warp outside a cluster,
+  // whose grid has zero cluster dimensions.
+  m_logical_coords.cluster = nvgpu::ClusterInfo{
+      m_reported_cluster_idx.value_or(nvgpu::Dim3u{0, 0, 0}),
+      m_reported_cluster_dim.value_or(nvgpu::ToDim3u(grid_info.clusterDim))};
+
+  if (!m_base_thread_idx)
+    return;
+  const nvgpu::Dim3u block_dim = nvgpu::ToDim3u(grid_info.blockDim);
+  const uint64_t flat_thread_idx =
+      CalculateFlatThreadIdx(*m_base_thread_idx, block_dim);
+  for (uint32_t lane = 0; lane < m_threads.size(); ++lane)
+    if (m_threads[lane].IsValid())
+      m_threads[lane].SetThreadIdx(
+          CalculateThreadIdx(flat_thread_idx + lane, block_dim));
+}
+
+llvm::Expected<size_t>
+SMState::DecodeSMInfoBuffer(const DataExtractor &data, lldb::offset_t offset,
+                            const CUDBGDeviceInfoSizes &device_info_sizes) {
   Log *log = GetLog(GDBRLog::Plugin);
   llvm::StringRef log_indent = "  ";
 
@@ -356,6 +368,9 @@ llvm::Expected<size_t> SMState::DecodeSMInfoBuffer(
 
   for (uint32_t warp_id = 0; warp_id < m_warps.size(); ++warp_id) {
     bool is_valid = valid_warps[warp_id];
+    // A warp that stops being valid has finished the launch it ran.
+    if (m_warps[warp_id].IsValid() && !is_valid)
+      m_warps[warp_id].ForgetLaunch();
     m_warps[warp_id].SetIsValid(is_valid);
     if (!is_valid)
       continue;
@@ -366,8 +381,7 @@ llvm::Expected<size_t> SMState::DecodeSMInfoBuffer(
     if (!is_updated)
       continue;
     llvm::Expected<size_t> consumed = m_warps[warp_id].DecodeWarpInfoBuffer(
-        data, offset, device_info_sizes, get_grid_info,
-        warps_at_breakpoint[warp_id]);
+        data, offset, device_info_sizes, warps_at_breakpoint[warp_id]);
     if (!consumed)
       return consumed.takeError();
     offset += *consumed;
@@ -442,11 +456,8 @@ llvm::Error DeviceState::DecodeDeviceInfoBuffer(uint8_t *buffer, size_t size) {
     LLDB_LOGV(log, "SM {} is updated, active: {}", sm_index, is_active);
     if (!is_active)
       continue;
-    llvm::Expected<size_t> consumed = m_sms[sm_index].DecodeSMInfoBuffer(
-        data, offset, m_device_info_sizes,
-        [this](uint64_t grid_id) -> llvm::Expected<const CUDBGGridInfo &> {
-          return this->GetGridInfo(grid_id);
-        });
+    llvm::Expected<size_t> consumed =
+        m_sms[sm_index].DecodeSMInfoBuffer(data, offset, m_device_info_sizes);
     if (!consumed)
       return consumed.takeError();
     offset += *consumed;
@@ -481,5 +492,9 @@ llvm::Error DeviceState::BatchUpdate() {
         "Failed to decode the state of CUDA device {0}. {1}", m_device_id,
         llvm::toString(std::move(err)));
   m_state_read = true;
+  if (llvm::Error err = RefreshResidentGrids())
+    return createStringErrorFmt(
+        "Failed to decode the state of CUDA device {0}. {1}", m_device_id,
+        llvm::toString(std::move(err)));
   return llvm::Error::success();
 }
