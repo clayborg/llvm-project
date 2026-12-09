@@ -165,3 +165,9 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
 
         # output is stored in private memory and points to global memory.
         self.check_variable(lane_1, "**&output", "*(*(&output)) = 5000")
+
+        # Dereferencing a null pointer is an error, not a read of address 0.
+        self.check_variable(lane_1, "*null_ptr", "*(null_ptr) = <parent is NULL>")
+        self.check_variable(
+            lane_1, "null_struct->y", "null_struct->y = <parent is NULL>"
+        )

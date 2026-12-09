@@ -92,6 +92,9 @@ __global__ void test_variables_kernel(int *output, int num_elements) {
   // Generic pointers into private and shared memory.
   int *thread_ptr = &thread_array[2];
   int *shared_ptr = &shared_array[5];
+  // Null pointers: dereferencing them must be an error, not a read of 0.
+  int *null_ptr = nullptr;
+  Point *null_struct = nullptr;
 
   // ====== COMPUTE OUTPUT ======
   // Combine all variable types for demonstration

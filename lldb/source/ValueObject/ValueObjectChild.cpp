@@ -99,6 +99,25 @@ LazyBool ValueObjectChild::CanUpdateWithInvalidExecutionContext() {
                this->ValueObject::CanUpdateWithInvalidExecutionContext());
 }
 
+/// Whether address 0 in \a address_space is a null pointer. It is in the
+/// default and generic address spaces; in others, such as AMDGPU private and
+/// local memory, 0 is a valid offset.
+static bool IsNullAddressSpace(ValueObject &parent,
+                               lldb::addr_space_t address_space) {
+  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID)
+    return true;
+  lldb::ProcessSP process_sp = parent.GetProcessSP();
+  if (!process_sp)
+    return false;
+  llvm::Expected<AddressSpaceInfo> generic =
+      process_sp->GetAddressSpaceInfo("generic");
+  if (!generic) {
+    llvm::consumeError(generic.takeError());
+    return false;
+  }
+  return generic->value == address_space;
+}
+
 bool ValueObjectChild::UpdateValue() {
   m_error.Clear();
   SetValueIsValid(false);
@@ -152,8 +171,7 @@ bool ValueObjectChild::UpdateValue() {
         lldb::addr_space_t address_space = parent->GetChildAddressSpace();
         if (addr == LLDB_INVALID_ADDRESS) {
           m_error = Status::FromErrorString("parent address is invalid.");
-        } else if (addr == 0 &&
-                   address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID) {
+        } else if (addr == 0 && IsNullAddressSpace(*parent, address_space)) {
           m_error = Status::FromErrorString("parent is NULL");
         } else {
           // If a bitfield doesn't fit into the child_byte_size'd window at
