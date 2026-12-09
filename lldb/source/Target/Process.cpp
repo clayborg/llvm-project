@@ -63,6 +63,7 @@
 #include "lldb/Target/Target.h"
 #include "lldb/Target/TargetList.h"
 #include "lldb/Target/Thread.h"
+#include "lldb/Target/ThreadGroup.h"
 #include "lldb/Target/ThreadPlan.h"
 #include "lldb/Target/ThreadPlanBase.h"
 #include "lldb/Target/ThreadPlanCallFunction.h"
@@ -6067,6 +6068,39 @@ void Process::GetStatus(Stream &strm) {
   } else {
     strm.Printf("Process %" PRIu64 " is running.\n", GetID());
   }
+}
+
+std::vector<ThreadGroupBy> Process::GetThreadGroupBys() {
+  if (PlatformSP platform_sp = GetTarget().GetPlatform())
+    return platform_sp->GetThreadGroupBys(*this);
+  return ThreadGroupList::GetGenericGroupBys();
+}
+
+llvm::Expected<ThreadGroupListSP>
+Process::GetThreadGroups(llvm::StringRef group_by) {
+  if (!StateIsStoppedState(GetState(), /*must_exist=*/true))
+    return llvm::createStringError("process is not stopped");
+  const std::vector<ThreadGroupBy> group_bys = GetThreadGroupBys();
+  if (group_bys.empty())
+    return llvm::createStringError("this process offers no thread group-bys");
+  if (group_by.empty())
+    group_by = group_bys.front().name;
+  else if (llvm::none_of(group_bys, [&](const ThreadGroupBy &offered) {
+             return offered.name == group_by;
+           })) {
+    std::string names;
+    for (const ThreadGroupBy &offered : group_bys) {
+      if (!names.empty())
+        names += ", ";
+      names += offered.name;
+    }
+    return llvm::createStringError(
+        llvm::formatv("unknown thread group-by '{0}'; this process offers: {1}",
+                      group_by, names));
+  }
+  if (PlatformSP platform_sp = GetTarget().GetPlatform())
+    return platform_sp->GetThreadGroups(*this, group_by);
+  return ThreadGroupList::Create(*this, group_by);
 }
 
 size_t Process::GetThreadStatus(Stream &strm,

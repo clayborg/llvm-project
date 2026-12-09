@@ -245,6 +245,9 @@ class TargetGroup;
 class TargetList;
 class TargetProperties;
 class Thread;
+struct ThreadGroup;
+struct ThreadGroupBy;
+class ThreadGroupList;
 class ThreadCollection;
 class ThreadSuite;
 class ThreadList;
@@ -475,6 +478,8 @@ typedef std::shared_ptr<lldb_private::Thread> ThreadSP;
 typedef std::weak_ptr<lldb_private::Thread> ThreadWP;
 typedef std::shared_ptr<lldb_private::ThreadSuite> ThreadSuiteSP;
 typedef std::shared_ptr<lldb_private::ThreadCollection> ThreadCollectionSP;
+typedef std::shared_ptr<lldb_private::ThreadGroup> ThreadGroupSP;
+typedef std::shared_ptr<lldb_private::ThreadGroupList> ThreadGroupListSP;
 typedef std::shared_ptr<lldb_private::ThreadPlan> ThreadPlanSP;
 typedef std::shared_ptr<lldb_private::ThreadPostMortemTrace>
     ThreadPostMortemTraceSP;

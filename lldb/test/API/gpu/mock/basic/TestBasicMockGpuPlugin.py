@@ -407,6 +407,80 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
             )
             self.assertNotIn("inactive:1;", self.res.GetOutput())
 
+    def run_to_multi_thread_gpu_process(self):
+        """Run until the GPU process, with its three threads, exists, and
+        select its target."""
+        self.common_setup(multi_thread=True)
+        lldbutil.continue_to_source_breakpoint(
+            self, self.cpu_process, CPU_AFTER_BREAKPOINT_COMMENT, self.source_spec
+        )
+        self.select_gpu()
+        # The GPU process is stopped for its clients once its stop event has
+        # been taken from the debugger's listener, which nothing does for a
+        # second process in synchronous mode.
+        process = self.gpu_process
+        event = lldb.SBEvent()
+        while process.GetState() != lldb.eStateStopped:
+            self.assertTrue(
+                self.dbg.GetListener().WaitForEventForBroadcaster(
+                    10, process.GetBroadcaster(), event
+                ),
+                "the GPU process reports its stop",
+            )
+        self.assertEqual(process.GetNumThreads(), 3)
+
+    def test_mock_gpu_thread_groups(self):
+        """
+        Test the thread groups of a GPU process whose platform adds no
+        group-bys of its own: it offers and answers the group-bys every
+        process offers.
+        """
+        self.run_to_multi_thread_gpu_process()
+        process = self.gpu_process
+        names = [
+            process.GetThreadGroupByInfoAtIndex(i)
+            .GetValueForKey("name")
+            .GetStringValue(64)
+            for i in range(process.GetNumThreadGroupBys())
+        ]
+        self.assertEqual(names, ["stop-reason", "location", "pc"])
+
+        error = lldb.SBError()
+        groups = process.GetThreadGroups(None, error)
+        self.assertSuccess(error)
+        self.assertEqual(groups.GetGroupBy(), "stop-reason")
+
+        tids = sorted(thread.GetThreadID() for thread in process)
+        for name in names:
+            groups = process.GetThreadGroups(name, error)
+            self.assertSuccess(error)
+            self.assertEqual(groups.GetGroupBy(), name)
+            self.assertEqual(groups.GetStopID(), process.GetStopID())
+            self.assertEqual(
+                sorted(t.GetThreadID() for group in groups for t in group), tids
+            )
+            for group in groups:
+                self.assertTrue(group.HasStopReason())
+                self.assertEqual(
+                    {t.GetStopReason() for t in group}, {group.GetStopReason()}
+                )
+                if name == "pc":
+                    self.assertEqual(group.GetNumLocations(), 1)
+                    self.assertEqual(
+                        len({t.GetFrameAtIndex(0).GetPC() for t in group}), 1
+                    )
+                # The base platform names no group and adds nothing.
+                self.assertIsNone(group.GetName())
+                self.assertFalse(group.GetExtendedInfo().IsValid())
+                self.assertFalse(group.GetThreadExtendedInfoAtIndex(0).IsValid())
+
+        self.assertFalse(process.GetThreadGroups("block", error).IsValid())
+        self.assertEqual(
+            error.GetCString(),
+            "unknown thread group-by 'block'; this process offers: "
+            "stop-reason, location, pc",
+        )
+
     def test_mock_gpu_requested_symbols(self):
         """
         Test that lldb sends the plug-in each symbol it asks for once, with its

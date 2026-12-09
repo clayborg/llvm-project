@@ -931,6 +931,32 @@ public:
     return nullptr;
   }
 
+  /// The thread group-bys that \a process offers, the default first. A
+  /// platform that knows more about its threads than lldb does lists its
+  /// own here and builds their groups in GetThreadGroups.
+  ///
+  /// \param[in] process
+  ///     A process of a target that uses this platform.
+  ///
+  /// \return
+  ///     The group-bys. The default implementation returns the generic ones
+  ///     (see ThreadGroupList::GetGenericGroupBys).
+  virtual std::vector<ThreadGroupBy> GetThreadGroupBys(Process &process);
+
+  /// Describe the threads of a stopped process as groups.
+  ///
+  /// \param[in] process
+  ///     A stopped process of a target that uses this platform.
+  ///
+  /// \param[in] group_by
+  ///     The name of one of the group-bys that GetThreadGroupBys returns.
+  ///
+  /// \return
+  ///     The groups, or an error. The default implementation builds them
+  ///     with ThreadGroupList::Create.
+  virtual llvm::Expected<lldb::ThreadGroupListSP>
+  GetThreadGroups(Process &process, llvm::StringRef group_by);
+
   /// Detect a binary in memory that will determine which Platform and
   /// DynamicLoader should be used in this target/process, and update
   /// the Platform/DynamicLoader.

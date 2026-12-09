@@ -116,6 +116,8 @@ class LLDB_API SBSymbolContextList;
 class LLDB_API SBTarget;
 class LLDB_API SBThread;
 class LLDB_API SBThreadCollection;
+class LLDB_API SBThreadGroup;
+class LLDB_API SBThreadGroupList;
 class LLDB_API SBThreadPlan;
 class LLDB_API SBTrace;
 class LLDB_API SBTraceCursor;

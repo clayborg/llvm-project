@@ -58,6 +58,7 @@ add_lldb_library(lldbTarget
   ThreadSuite.cpp
   ThreadSuiteSIMD.cpp
   ThreadCollection.cpp
+  ThreadGroup.cpp
   ThreadList.cpp
   ThreadPlan.cpp
   ThreadPlanBase.cpp

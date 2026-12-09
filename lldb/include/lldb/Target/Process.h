@@ -1515,6 +1515,24 @@ public:
     return m_mod_id.GetLastNaturalStopID();
   }
 
+  /// The thread group-bys this process offers, the default first: those of
+  /// its target's platform (see Platform::GetThreadGroupBys).
+  std::vector<ThreadGroupBy> GetThreadGroupBys();
+
+  /// Describe the threads of this process, which must be stopped, as
+  /// groups.
+  ///
+  /// \param[in] group_by
+  ///     The name of one of the group-bys that GetThreadGroupBys returns.
+  ///     Empty means the first of them.
+  ///
+  /// \return
+  ///     The groups, or an error: the process is not stopped, or it does
+  ///     not offer \a group_by, in which case the message names the
+  ///     group-bys it does offer.
+  llvm::Expected<lldb::ThreadGroupListSP>
+  GetThreadGroups(llvm::StringRef group_by);
+
   lldb::EventSP GetStopEventForStopID(uint32_t stop_id) const {
     return m_mod_id.GetStopEventForStopID(stop_id);
   }

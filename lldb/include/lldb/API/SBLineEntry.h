@@ -62,6 +62,7 @@ private:
   friend class SBCompileUnit;
   friend class SBFrame;
   friend class SBSymbolContext;
+  friend class SBThreadGroup;
 
   const lldb_private::LineEntry *operator->() const;
 
