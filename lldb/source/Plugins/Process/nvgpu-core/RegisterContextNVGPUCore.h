@@ -24,8 +24,8 @@ public:
   /// Construct a RegisterContext for a `ThreadNVGPUCore`. Decodes the lane,
   /// warp, and device rows and copies the lane's per-class register slices
   /// (R/P/UR/UP) into `m_register_data`, which is laid out exactly like
-  /// `sass::ThreadRegisters`. After construction, `ReadRegister` /
-  /// `ReadAllRegisterValues` are direct memory reads against that buffer.
+  /// `sass::ThreadRegisters`. After construction, `ReadRegister` is a direct
+  /// memory read against that buffer.
   ///
   /// \pre `thread` must be a `ThreadNVGPUCore`.
   ///
@@ -46,12 +46,12 @@ public:
   ///
   /// \param[in] pc_override
   ///     When set, this address is written into `m_register_data.PC` at
-  ///     construction, so it is the value reported by both `ReadRegister`
-  ///     and `ReadAllRegisterValues` for the PC register. Used by
-  ///     `UnwindNVGPUCore` for caller frames when unwinding from the per-lane
-  ///     backtrace table (local memory absent in the corefile). Other
-  ///     registers still come from the single frame-0 snapshot in
-  ///     `m_register_data`. Omit or pass `std::nullopt` for frame 0.
+  ///     construction, so it is the value `ReadRegister` reports for the PC
+  ///     register. Used by `UnwindNVGPUCore` for caller frames when unwinding
+  ///     from the per-lane backtrace table (local memory absent in the
+  ///     corefile). Other registers still come from the single frame-0
+  ///     snapshot in `m_register_data`. Omit or pass `std::nullopt` for
+  ///     frame 0.
   RegisterContextNVGPUCore(Thread &thread, ObjectFile *core,
                            uint32_t concrete_frame_idx = 0,
                            std::optional<lldb::addr_t> pc_override = {});

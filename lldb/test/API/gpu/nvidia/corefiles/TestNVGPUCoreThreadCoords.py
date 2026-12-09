@@ -29,6 +29,7 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
         grid_cluster_dim=(90, 91, 92),
         grid_preferred_cluster_dim=(93, 94, 95),
         cta_entry_size=None,
+        lane_entry_size=None,
         grid_entry_size=None,
         exception=0,
     ):
@@ -79,6 +80,7 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
                 thread_idx=thread_idx,
                 pc=self.PC,
                 exception=exception if lane_id == self.LANE_IDS[0] else 0,
+                table_entry_size=lane_entry_size,
             )
             builder.set_lane_registers(lane, [0])
         return builder
@@ -177,6 +179,30 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
         )
         self.assertNotIn("blockIdx(", output)
         self.assertNotIn("threadIdx(", output)
+
+    def test_incomplete_thread_coordinates_have_neutral_label(self):
+        # A 28-byte lane row keeps the PC and threadIdx.x and .y but not .z,
+        # leaving the thread coordinates incomplete.
+        _, process = self.generate_and_load_artificial_core(
+            self._build_core(lane_entry_size=28),
+            "incomplete-thread-coordinates.nvcudmp",
+        )
+
+        self.assertEqual(process.GetNumThreads(), 2)
+        for thread in process:
+            self.assertNotIn("thread_idx", self._json_info(thread)["cuda"])
+            frame = thread.GetFrameAtIndex(0)
+            self.assertEqual(frame.GetPC(), self.PC)
+            self.assertTrue(frame.FindRegister("threadIdx").GetError().Fail())
+            self.assertEqual(
+                self.read_vec3_register(frame, "blockIdx"), list(self.BLOCK_IDX)
+            )
+
+        self.runCmd("thread list")
+        self.assertIn(
+            "2 thread(s) at pc=0x100000: CUDA thread coordinates unavailable",
+            self.res.GetOutput(),
+        )
 
     def test_thread_format_printf_suffixes(self):
         self.generate_and_load_artificial_core(
@@ -351,6 +377,9 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
         _, process = self.generate_and_load_artificial_core(
             builder, "zero-coordinates.nvcudmp"
         )
+        frame = process.GetThreadAtIndex(0).GetFrameAtIndex(0)
+        self.assertEqual(self.read_vec3_register(frame, "blockIdx"), [0, 0, 0])
+        self.assertEqual(self.read_vec3_register(frame, "threadIdx"), [0, 0, 0])
         self.assertEqual(
             self._json_info(process.GetThreadAtIndex(0)),
             {

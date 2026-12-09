@@ -490,6 +490,7 @@ class _Warp:
     cta: _CTA
     row_index: int
     row_bytes: bytes
+    lane_entry_size: int = LANE_ROW_SIZE
     lanes: dict = field(default_factory=dict)  # lane_id -> _Lane
     uregs: Optional[bytes] = None
     upreds: Optional[bytes] = None
@@ -783,7 +784,22 @@ class NVGPUCoreBuilder:
         pc=0,
         exception=0,
         call_depth=1,
+        table_entry_size=None,
     ):
+        """Add a CudbgThreadTableEntry.
+
+        ``table_entry_size`` is a test-only override for emitting row
+        prefixes. It applies to the warp's complete lane table, whose rows
+        must all have one ELF ``sh_entsize``.
+        """
+        if table_entry_size is not None:
+            if not 0 < table_entry_size <= LANE_ROW_SIZE:
+                raise ValueError(
+                    f"lane table entry size must be in [1, {LANE_ROW_SIZE}]"
+                )
+            if warp.lanes and warp.lane_entry_size != table_entry_size:
+                raise ValueError("all lane rows under a warp must have one entry size")
+            warp.lane_entry_size = table_entry_size
         row = pack_row(
             "CudbgThreadTableEntry",
             virtualPC=pc,
@@ -1092,8 +1108,14 @@ class NVGPUCoreBuilder:
         rows = [warp.lanes[i].row_bytes if i in warp.lanes else b""
                 for i in range(max(warp.lanes) + 1)]
         lntbl = f".cudbg.lntbl.{warp.tag}"
-        emit(lntbl, CUDBG_SHT_LN_TABLE, _table(rows, LANE_ROW_SIZE),
-             link=wptbl, info=warp.row_index, entsize=LANE_ROW_SIZE)
+        emit(
+            lntbl,
+            CUDBG_SHT_LN_TABLE,
+            _table(rows, warp.lane_entry_size),
+            link=wptbl,
+            info=warp.row_index,
+            entsize=warp.lane_entry_size,
+        )
 
         for lane_id, lane in warp.lanes.items():
             self._emit_lane(emit, warp, lane_id, lane, lntbl)

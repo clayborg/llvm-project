@@ -13,7 +13,6 @@
 
 #include "lldb/Core/Section.h"
 #include "lldb/Symbol/ObjectFile.h"
-#include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/DataExtractor.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
@@ -45,8 +44,8 @@ RegisterContextNVGPUCore::RegisterContextNVGPUCore(
   LoadFromCore(static_cast<ThreadNVGPUCore &>(thread), core);
 
   // A caller-frame override is the authoritative PC for this frame and must
-  // win over the frame-0 snapshot, so bake it into the buffer that backs both
-  // ReadRegister and ReadAllRegisterValues.
+  // win over the frame-0 snapshot, so bake it into the buffer that
+  // ReadRegister reads.
   if (pc_override)
     m_register_data.PC = *pc_override;
 }
@@ -252,18 +251,9 @@ bool RegisterContextNVGPUCore::WriteRegister(const RegisterInfo *reg_info,
 
 bool RegisterContextNVGPUCore::ReadAllRegisterValues(
     WritableDataBufferSP &data_sp) {
-  // Caller frames only have a valid PC, so don't snapshot stale frame 0 values.
-  // The SM-exception stand-in has no lane state to snapshot at all, and
-  // handing out a buffer of zeros here would route around the per-register
-  // refusal above.
-  if (!BehavesLikeZerothFrame() || m_pc_only)
-    return false;
-
-  // The canonical layout IS our internal representation, so the snapshot is
-  // a single copy of the whole buffer.
-  data_sp = std::make_shared<DataBufferHeap>(&m_register_data,
-                                             sizeof(m_register_data));
-  return true;
+  // Returning the buffer would expose registers that ReadRegister refuses, and
+  // a core never needs a snapshot: it cannot run an expression's function call.
+  return false;
 }
 
 bool RegisterContextNVGPUCore::WriteAllRegisterValues(
