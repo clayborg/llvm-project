@@ -15,6 +15,7 @@ add_lldb_unittest(TargetTests
   SummaryStatisticsTest.cpp
   TargetGroupTest.cpp
   TargetModuleUnloadTest.cpp
+  ThreadPlanStackTest.cpp
   FindFileTest.cpp
 
   LINK_COMPONENTS
