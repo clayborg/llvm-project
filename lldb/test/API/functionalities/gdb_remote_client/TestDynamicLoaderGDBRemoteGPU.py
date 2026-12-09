@@ -13,6 +13,7 @@ import re
 
 import lldb
 from lldbsuite.support import seven
+from lldbsuite.test.decorators import skipIfRemote
 from lldbsuite.test.gdbclientutils import (
     MockGDBServer,
     MockGDBServerResponder,
@@ -298,6 +299,7 @@ class GPUDyldResponder(MockGDBServerResponder):
         return super().other(packet)
 
 
+@skipIfRemote
 class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
     def setUp(self):
         super().setUp()
@@ -794,10 +796,10 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         obj_path, data = self.build_elf("disk_fallback.elf")
         self.connect_cpu_and_gpu()
 
-        entry = self.load_entry(obj_path, 0x10000)
-        entry["native_memory_address"] = 0x900000
-        entry["native_memory_size"] = len(data)
+        self.memory_images["unreadable.elf"] = (0x900000, len(data))
+        entry = self.load_entry(obj_path, 0x10000, image="unreadable.elf")
         self.dyld_stop(entry)
+        self.assertNotEqual(self.image_reads("unreadable.elf"), [])
         self.assertEqual(self.gpu_target.GetNumModules(), 0)
         self.assertNothingAt(0x10000)
 
@@ -1030,10 +1032,10 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         """A plug-in can name a library by its file name alone, which lldb
         finds through target.exec-search-paths. Each copy must be made from the
         file that lldb found."""
-        obj_path, _ = self.build_elf("shared.elf")
+        obj_path, _ = self.build_elf("search_path_only.elf")
         # Targets copy this setting when they are created.
         self.runCmd(
-            f'settings set target.exec-search-paths "{os.path.dirname(obj_path)}"'
+            f"settings set target.exec-search-paths '{os.path.dirname(obj_path)}'"
         )
         self.addTearDownHook(
             lambda: self.runCmd("settings clear target.exec-search-paths")
@@ -1041,12 +1043,12 @@ class TestDynamicLoaderGDBRemoteGPU(GDBRemoteTestBase):
         self.connect_cpu_and_gpu()
 
         self.dyld_stop(
-            self.load_entry("shared.elf", 0x40000),
-            self.load_entry("shared.elf", 0x50000),
+            self.load_entry("search_path_only.elf", 0x40000),
+            self.load_entry("search_path_only.elf", 0x50000),
         )
         self.assertEqual(self.gpu_target.GetNumModules(), 2)
-        self.assertModuleAt(0x40000, "shared.elf")
-        self.assertModuleAt(0x50000, "shared.elf")
+        self.assertEqual(self.module_at(0x40000).GetFileSpec().fullpath, obj_path)
+        self.assertEqual(self.module_at(0x50000).GetFileSpec().fullpath, obj_path)
 
     def test_unload_retires_module_whose_file_changed_before_unload(self):
         """If a library's file changed on disk before it is unloaded, no later

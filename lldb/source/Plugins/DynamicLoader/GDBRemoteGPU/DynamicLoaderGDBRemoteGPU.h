@@ -86,8 +86,8 @@ private:
   /// Read a library's image from the CPU process's memory.
   ///
   /// \return
-  ///     The image, an empty pointer if \a info gives no memory address and
-  ///     size, or an error if the image cannot be read.
+  ///     The image, an empty pointer if \a info does not give both a memory
+  ///     address and size, or an error if the image cannot be read.
   llvm::Expected<lldb::DataBufferSP>
   ReadMemoryImage(const lldb_private::GPUDynamicLoaderLibraryInfo &info) const;
 
@@ -116,7 +116,8 @@ private:
   void RetireChangedFileModules(const lldb_private::ModuleSpec &module_spec);
 
   // Values, types, and expression results can point into a Module without
-  // owning it, so unloaded modules stay alive here until the process exits.
+  // owning it, so unloaded modules stay alive here until the process is
+  // finalized.
 
   /// Modules that no load takes back once they are unloaded. Memory-backed
   /// modules are added when this loader creates them, because a new image may
