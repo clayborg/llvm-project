@@ -305,7 +305,7 @@ bool RegisterContext::ClearHardwareWatchpoint(uint32_t hw_index) {
 bool RegisterContext::HardwareSingleStep(bool enable) { return false; }
 
 Status RegisterContext::ReadRegisterValueFromMemory(
-    const RegisterInfo *reg_info, lldb::addr_t src_addr, uint32_t src_len,
+    const RegisterInfo *reg_info, const AddressSpec &src_addr, uint32_t src_len,
     RegisterValue &reg_value) {
   Status error;
   if (!reg_info)
@@ -343,11 +343,13 @@ Status RegisterContext::ReadRegisterValueFromMemory(
     // Check if the ABI specifies a default address space for saved registers
     size_t bytes_read = 0;
     if (ABI *abi = process_sp->GetABI().get()) {
-      if (std::optional<uint64_t> default_addr_space =
-              abi->GetDefaultAddressSpaceForSavedRegisters()) {
+      std::optional<uint64_t> default_addr_space =
+          abi->GetDefaultAddressSpaceForSavedRegisters();
+      if (default_addr_space && src_addr.IsInDefaultAddressSpace()) {
         // Use the ABI-specified address space
         ThreadSP thread_sp = m_thread.shared_from_this();
-        AddressSpec addr_spec(src_addr, *default_addr_space, thread_sp);
+        AddressSpec addr_spec(src_addr.GetValue(), *default_addr_space,
+                              thread_sp);
         bytes_read =
             process_sp->ReadMemory(addr_spec, src.data(), src_len, error);
       } else {
@@ -384,7 +386,7 @@ Status RegisterContext::ReadRegisterValueFromMemory(
 }
 
 Status RegisterContext::WriteRegisterValueToMemory(
-    const RegisterInfo *reg_info, lldb::addr_t dst_addr, uint32_t dst_len,
+    const RegisterInfo *reg_info, const AddressSpec &dst_addr, uint32_t dst_len,
     const RegisterValue &reg_value) {
   Status error;
   ProcessSP process_sp(m_thread.GetProcess());
@@ -410,8 +412,13 @@ Status RegisterContext::WriteRegisterValueToMemory(
     if (bytes_copied == 0) {
       return Status::FromErrorString("byte copy failed.");
     } else {
+      // The process can only write memory in the default address space.
+      llvm::Expected<lldb::addr_t> load_addr =
+          dst_addr.ResolveAddressInDefaultAddressSpace(*process_sp);
+      if (!load_addr)
+        return Status::FromError(load_addr.takeError());
       const uint32_t bytes_written =
-          process_sp->WriteMemory(dst_addr, dst.data(), bytes_copied, error);
+          process_sp->WriteMemory(*load_addr, dst.data(), bytes_copied, error);
       if (bytes_written != bytes_copied) {
         if (error.Success()) {
           // This might happen if we read _some_ bytes but not all

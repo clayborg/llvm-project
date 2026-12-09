@@ -99,7 +99,6 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
             lane_0, "shared_struct", ["shared_struct.x = 100", "shared_struct.y = 200"]
         )
 
-    @expectedFailureAll("Read of global variables is not working yet.")
     def test_global(self):
         """Test reading from the device global variables."""
         # Note that the kernel is launched with NUM_THREADS threads and one block.
