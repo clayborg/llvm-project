@@ -1637,15 +1637,9 @@ lldb::addr_space_t ValueObject::GetChildAddressSpace() {
   if (!GetCompilerType().ShouldTreatScalarValueAsAddress())
     return GetAddressSpace();
   lldb::ProcessSP process_sp = GetProcessSP();
-  if (!process_sp || process_sp->GetAddressSpaces().empty())
+  if (!process_sp)
     return LLDB_DEFAULT_ADDRESS_SPACE_ID;
-  llvm::Expected<AddressSpaceInfo> info =
-      process_sp->GetAddressSpaceInfo("generic");
-  if (!info) {
-    llvm::consumeError(info.takeError());
-    return LLDB_DEFAULT_ADDRESS_SPACE_ID;
-  }
-  return info->value;
+  return process_sp->GetPointeeAddressSpace();
 }
 
 ValueObject::AddrAndType ValueObject::GetPointerValue() {

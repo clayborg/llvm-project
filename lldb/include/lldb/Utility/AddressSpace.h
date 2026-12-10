@@ -21,6 +21,11 @@ struct AddressSpaceInfo {
   std::string name; ///< The name of the address space.
   uint64_t value; ///< The integer identifier of the address space.
   bool is_thread_specific; ///< True if the address space is thread specific.
+  /// True if pointers point into this address space: a pointer value whose
+  /// type names no address space, such as a generic pointer on AMDGPU, is an
+  /// address in it. Addresses in the default address space name the same
+  /// memory in it. At most one address space of a process sets this.
+  bool is_pointee_default = false;
 };
 
 bool fromJSON(const llvm::json::Value &value, AddressSpaceInfo &data,

@@ -22,14 +22,18 @@ bool fromJSON(const json::Value &value, AddressSpaceInfo &data, Path path) {
   return o && 
       o.map("name", data.name) && 
       o.map("value", data.value) && 
-      o.map("is_thread_specific", data.is_thread_specific);
+      o.map("is_thread_specific", data.is_thread_specific) &&
+      o.mapOptional("is_pointee_default", data.is_pointee_default);
 }
 
 json::Value toJSON(const AddressSpaceInfo &data) {
-  return json::Value(Object{
-      {"name", data.name}, 
-      {"value", data.value}, 
-      {"is_thread_specific", data.is_thread_specific}});
+  Object object{{"name", data.name},
+                {"value", data.value},
+                {"is_thread_specific", data.is_thread_specific}};
+  // Only sent when set, so other servers' replies stay the same.
+  if (data.is_pointee_default)
+    object.try_emplace("is_pointee_default", true);
+  return json::Value(std::move(object));
 }
 
 

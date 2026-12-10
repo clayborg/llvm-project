@@ -7089,6 +7089,13 @@ Process::GetAddressSpaceInfo(uint64_t address_space_id) {
   return llvm::createStringError("invalid address space id");
 }
 
+lldb::addr_space_t Process::GetPointeeAddressSpace() {
+  for (const AddressSpaceInfo &address_space_info : m_address_spaces)
+    if (address_space_info.is_pointee_default)
+      return address_space_info.value;
+  return LLDB_DEFAULT_ADDRESS_SPACE_ID;
+}
+
 lldb::ThreadGroupSP Process::GetSIMDThreadGroup(lldb::tid_t simd_id) {
   std::lock_guard<std::mutex> guard(m_simd_thread_group_map_mutex);
   auto pos = m_simd_thread_group_map.find(simd_id);

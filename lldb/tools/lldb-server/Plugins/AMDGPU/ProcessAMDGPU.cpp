@@ -290,8 +290,10 @@ Status ProcessAMDGPU::WriteMemory(lldb::addr_t addr, const void *buf,
 std::vector<AddressSpaceInfo> ProcessAMDGPU::GetAddressSpaces() {
   std::vector<AddressSpaceInfo> address_spaces;
 
+  // Pointers without an address space hold generic (flat) addresses.
   address_spaces.push_back({"generic", (uint64_t)DW_ASPACE_AMDGPU::generic,
-                            /*is_thread_specific=*/true});
+                            /*is_thread_specific=*/true,
+                            /*is_pointee_default=*/true});
   address_spaces.push_back({"region", (uint64_t)DW_ASPACE_AMDGPU::region,
                             /*is_thread_specific=*/false});
   address_spaces.push_back({"local", (uint64_t)DW_ASPACE_AMDGPU::local,

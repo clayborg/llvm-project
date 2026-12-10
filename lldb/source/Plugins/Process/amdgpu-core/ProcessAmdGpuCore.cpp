@@ -375,8 +375,10 @@ bool ProcessAmdGpuCore::initRocm() {
   }
   m_architecture_id = *architecture_id;
 
+  // Pointers without an address space hold generic (flat) addresses.
   m_address_spaces.push_back({"generic", (uint64_t)DW_ASPACE_AMDGPU::generic,
-                              /*is_thread_specific=*/true});
+                              /*is_thread_specific=*/true,
+                              /*is_pointee_default=*/true});
   m_address_spaces.push_back({"region", (uint64_t)DW_ASPACE_AMDGPU::region,
                               /*is_thread_specific=*/false});
   m_address_spaces.push_back({"local", (uint64_t)DW_ASPACE_AMDGPU::local,

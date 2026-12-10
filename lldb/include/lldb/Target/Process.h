@@ -2875,6 +2875,11 @@ void PruneThreadPlans();
   llvm::Expected<AddressSpaceInfo> 
   GetAddressSpaceInfo(uint64_t address_space_id);
 
+  /// The address space pointers point into: the one the process marks with
+  /// AddressSpaceInfo::is_pointee_default, such as AMDGPU's generic address
+  /// space, else the default address space.
+  lldb::addr_space_t GetPointeeAddressSpace();
+
 protected:
   friend class Trace;
 

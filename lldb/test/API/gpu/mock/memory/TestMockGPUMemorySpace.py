@@ -76,6 +76,18 @@ class TestMockGPUMemorySpace(GpuTestCaseBase):
         self.assertFalse(error.Success(), "Invalid address space should fail")
         self.assertIn('invalid address space "Invalid"', error.GetCString())
 
+    def test_pointee_address_space_is_reported(self):
+        """Test that the server marks the address space pointers point into."""
+        self.select_gpu()
+        self.expect(
+            "process plugin packet send jAddressSpacesInfo",
+            substrs=[
+                '{"is_pointee_default":true,"is_thread_specific":false,'
+                '"name":"Global","value":1}',
+                '{"is_thread_specific":true,"name":"Thread","value":2}',
+            ],
+        )
+
     def test_cpu_process_rejects_gpu_memory_space_operations(self):
         """Test that CPU processes reject GPU memory space API calls."""
         addr_spec = lldb.SBAddressSpec(0x1000, "Global")

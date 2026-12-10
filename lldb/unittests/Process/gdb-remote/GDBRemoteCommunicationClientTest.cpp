@@ -737,6 +737,28 @@ TEST_F(GDBRemoteCommunicationClientTest, CalculateMD5) {
 }
 #endif
 
+// The client reads which address space pointers point into from
+// jAddressSpacesInfo.
+TEST_F(GDBRemoteCommunicationClientTest, GetAddressSpacesPointeeDefault) {
+  std::future<std::vector<AddressSpaceInfo>> async_result =
+      std::async(std::launch::async, [&] {
+        client.GetRemoteQSupported();
+        return client.GetAddressSpaces();
+      });
+  HandlePacket(server, testing::StartsWith("qSupported"), "address-spaces+;");
+  // '}' is escaped as "}]" in a packet.
+  HandlePacket(server, "jAddressSpacesInfo",
+               R"([{"name":"generic","value":1,"is_thread_specific":true,)"
+               R"("is_pointee_default":true}],{"name":"local","value":3,)"
+               R"("is_thread_specific":true}]])");
+  std::vector<AddressSpaceInfo> spaces = async_result.get();
+  ASSERT_EQ(2u, spaces.size());
+  EXPECT_EQ("generic", spaces[0].name);
+  EXPECT_TRUE(spaces[0].is_pointee_default);
+  EXPECT_EQ("local", spaces[1].name);
+  EXPECT_FALSE(spaces[1].is_pointee_default);
+}
+
 TEST_F(GDBRemoteCommunicationClientTest, MultiMemReadSupported) {
   std::future<bool> async_result = std::async(std::launch::async, [&] {
     StringExtractorGDBRemote qSupported_packet_request;
