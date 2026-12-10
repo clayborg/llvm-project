@@ -789,4 +789,53 @@ ProcessAmdGpuCore::DoReadMemory(const lldb_private::AddressSpec &addr_spec,
   return size;
 }
 
+// Converts with dbgapi in the wave and lane DoReadMemory reads in: the thread
+// the address belongs to, else the selected thread, and lane 0.
+llvm::Expected<lldb::addr_t> ProcessAmdGpuCore::ConvertAddressSpace(
+    const lldb_private::AddressSpec &addr_spec, lldb::addr_space_t to_space) {
+  llvm::Expected<AddressSpaceInfo> from_info =
+      addr_spec.GetAddressSpaceInfo(*this);
+  if (!from_info)
+    return from_info.takeError();
+  amd_dbgapi_address_space_id_t from_id;
+  amd_dbgapi_address_space_id_t to_id;
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_dwarf_address_space_to_address_space(
+            m_architecture_id, from_info->value, &from_id);
+      }))
+    return std::move(err);
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_dwarf_address_space_to_address_space(
+            m_architecture_id, to_space, &to_id);
+      }))
+    return std::move(err);
+
+  ThreadSP thread_sp;
+  if (llvm::Expected<ThreadSP> addr_thread = addr_spec.GetThread())
+    thread_sp = *addr_thread;
+  else
+    llvm::consumeError(addr_thread.takeError());
+  if (!thread_sp)
+    thread_sp = Process::m_thread_list_real.GetSelectedThread();
+  amd_dbgapi_wave_id_t wave_id = AMD_DBGAPI_WAVE_NONE;
+  amd_dbgapi_lane_id_t lane_id = AMD_DBGAPI_LANE_NONE;
+  if (thread_sp) {
+    wave_id = static_cast<ThreadAMDGPU *>(thread_sp.get())
+                  ->GetWaveId()
+                  .value_or(AMD_DBGAPI_WAVE_NONE);
+    if (wave_id.handle != AMD_DBGAPI_WAVE_NONE.handle)
+      lane_id = 0; // DoReadMemory reads lane 0 too.
+  }
+
+  amd_dbgapi_segment_address_t converted = 0;
+  amd_dbgapi_size_t contiguous_bytes = 0;
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_convert_address_space(wave_id, lane_id, from_id,
+                                                addr_spec.GetValue(), to_id,
+                                                &converted, &contiguous_bytes);
+      }))
+    return std::move(err);
+  return converted;
+}
+
 void ProcessAmdGpuCore::AddThread(amd_dbgapi_wave_id_t wave_id) {}

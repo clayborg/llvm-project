@@ -137,6 +137,26 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
         )
 
     @skipIfRemote
+    def test_wave0_address_of(self):
+        """&x is a generic address that reads x back, as a pointer to x does."""
+        gpu_target, gpu_process = self.load_core()
+        wave = self.get_wave(gpu_process, 0)
+        gpu_process.SetSelectedThread(wave)
+        frame = wave.GetFrameAtIndex(0)
+        for array, index, expected in [("thread_array", 2, 2), ("shared_array", 5, 5)]:
+            address = frame.FindVariable(array).GetChildAtIndex(index).AddressOf()
+            self.assertSuccess(address.GetError(), f"&{array}[{index}]")
+            self.assertEqual(address.Dereference().GetValueAsSigned(), expected)
+            error = lldb.SBError()
+            data = gpu_process.ReadMemoryFromSpec(
+                lldb.SBAddressSpec(address.GetValueAsUnsigned(), "generic", wave),
+                4,
+                error,
+            )
+            self.assertSuccess(error, f"read &{array}[{index}] as generic")
+            self.assertEqual(int.from_bytes(data, "little"), expected)
+
+    @skipIfRemote
     def test_wave0_shared_struct(self):
         """Wave 0 shared struct: shared_struct = {100, 200}."""
         gpu_target, gpu_process = self.load_core()

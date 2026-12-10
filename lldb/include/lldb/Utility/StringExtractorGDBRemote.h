@@ -197,6 +197,7 @@ public:
     eServerPacketType_jLLDBSettings,
 
     eServerPacketType_qMemRead, // Read memory with address space.
+    eServerPacketType_qConvertAddressSpace,
 
   };
 

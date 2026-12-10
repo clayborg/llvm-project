@@ -759,6 +759,33 @@ TEST_F(GDBRemoteCommunicationClientTest, GetAddressSpacesPointeeDefault) {
   EXPECT_FALSE(spaces[1].is_pointee_default);
 }
 
+TEST_F(GDBRemoteCommunicationClientTest, ConvertAddressSpace) {
+  std::future<llvm::Expected<lldb::addr_t>> async_result =
+      std::async(std::launch::async, [&] {
+        client.GetRemoteQSupported();
+        return client.ConvertAddressSpace(0x48, 5, 1, lldb::tid_t(3));
+      });
+  HandlePacket(server, testing::StartsWith("qSupported"), "address-spaces+;");
+  HandlePacket(server,
+               "qConvertAddressSpace:addr:0000000000000048;"
+               "from:0000000000000005;to:0000000000000001;"
+               "tid:0000000000000003;",
+               "0002000000000048");
+  llvm::Expected<lldb::addr_t> converted = async_result.get();
+  ASSERT_THAT_EXPECTED(converted, llvm::Succeeded());
+  EXPECT_EQ(0x0002000000000048u, *converted);
+
+  // Without a thread, and when the server can't convert.
+  async_result = std::async(std::launch::async, [&] {
+    return client.ConvertAddressSpace(0x48, 5, 1, std::nullopt);
+  });
+  HandlePacket(server,
+               "qConvertAddressSpace:addr:0000000000000048;"
+               "from:0000000000000005;to:0000000000000001;",
+               "E01");
+  EXPECT_THAT_EXPECTED(async_result.get(), llvm::Failed());
+}
+
 TEST_F(GDBRemoteCommunicationClientTest, MultiMemReadSupported) {
   std::future<bool> async_result = std::async(std::launch::async, [&] {
     StringExtractorGDBRemote qSupported_packet_request;

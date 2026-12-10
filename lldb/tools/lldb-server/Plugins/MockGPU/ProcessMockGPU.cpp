@@ -16,6 +16,7 @@
 #include "lldb/Utility/Status.h"
 #include "lldb/Utility/UnimplementedError.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/Process.h"
 #include <csignal>
 #include <mutex>
@@ -177,6 +178,28 @@ std::vector<AddressSpaceInfo> ProcessMockGPU::GetAddressSpaces() {
                     /*is_pointee_default=*/true});
   result.push_back({"Thread", ADDR_SPACE_2, true});
   return result;
+}
+
+// "Thread" memory appears in "Global" memory at kThreadWindow, like a GPU's
+// private memory appears in its generic address space.
+static constexpr lldb::addr_t kThreadWindow = 0x2000000000000000;
+
+llvm::Expected<lldb::addr_t>
+ProcessMockGPU::ConvertAddressSpace(lldb::addr_t addr, uint64_t from_space,
+                                    uint64_t to_space,
+                                    NativeThreadProtocol *thread) {
+  if (from_space == to_space)
+    return addr;
+  if (from_space == ADDR_SPACE_2 && to_space == ADDR_SPACE_1) {
+    if (thread == nullptr)
+      return llvm::createStringError("converting from address space "
+                                     "\"Thread\" requires a thread");
+    return addr | kThreadWindow;
+  }
+  return llvm::createStringError(
+      llvm::formatv("can't convert address space {0} to {1}", from_space,
+                    to_space)
+          .str());
 }
 
 Status ProcessMockGPU::ReadMemoryWithSpace(lldb::addr_t addr, 

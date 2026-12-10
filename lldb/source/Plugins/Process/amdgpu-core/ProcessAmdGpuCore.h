@@ -67,6 +67,10 @@ protected:
   // Bring base class DoReadMemory overloads into scope
   // so that it won't be hidden by the DoReadMemory() override below
   using ProcessElfEmbeddedCore::DoReadMemory;
+  llvm::Expected<lldb::addr_t>
+  ConvertAddressSpace(const lldb_private::AddressSpec &addr_spec,
+                      lldb::addr_space_t to_space) override;
+
   size_t DoReadMemory(const lldb_private::AddressSpec &addr_spec,
                       const lldb_private::AddressSpaceInfo &info, void *buf,
                       size_t size, lldb_private::Status &error) override;

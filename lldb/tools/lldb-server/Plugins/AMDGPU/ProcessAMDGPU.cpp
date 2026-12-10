@@ -340,6 +340,44 @@ Status ProcessAMDGPU::ReadMemoryWithSpace(lldb::addr_t addr,
   return Status();
 }
 
+// Converts a DWARF address space address with dbgapi, in the wave and lane
+// of \a thread when the address spaces depend on them.
+llvm::Expected<lldb::addr_t>
+ProcessAMDGPU::ConvertAddressSpace(lldb::addr_t addr, uint64_t from_space,
+                                   uint64_t to_space,
+                                   NativeThreadProtocol *thread) {
+  amd_dbgapi_address_space_id_t from_id;
+  amd_dbgapi_address_space_id_t to_id;
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_dwarf_address_space_to_address_space(
+            m_architecture_id, from_space, &from_id);
+      }))
+    return std::move(err);
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_dwarf_address_space_to_address_space(
+            m_architecture_id, to_space, &to_id);
+      }))
+    return std::move(err);
+
+  ThreadAMDGPU *amd_thread = static_cast<ThreadAMDGPU *>(thread);
+  amd_dbgapi_wave_id_t wave_id = AMD_DBGAPI_WAVE_NONE;
+  amd_dbgapi_lane_id_t lane_id = AMD_DBGAPI_LANE_NONE;
+  if (amd_thread && !amd_thread->IsShadowThread()) {
+    wave_id = amd_thread->GetDbgApiWaveID();
+    lane_id = amd_thread->GetDbgApiLaneID();
+  }
+
+  amd_dbgapi_segment_address_t converted = 0;
+  amd_dbgapi_size_t contiguous_bytes = 0;
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_convert_address_space(wave_id, lane_id, from_id, addr,
+                                                to_id, &converted,
+                                                &contiguous_bytes);
+      }))
+    return std::move(err);
+  return converted;
+}
+
 lldb::addr_t ProcessAMDGPU::GetSharedLibraryInfoAddress() {
   return LLDB_INVALID_ADDRESS;
 }

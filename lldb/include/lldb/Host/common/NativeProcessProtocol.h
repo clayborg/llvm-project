@@ -122,6 +122,15 @@ public:
 
   virtual std::vector<AddressSpaceInfo> GetAddressSpaces() { return {}; }
 
+  /// Convert \a addr in address space \a from_space to the address of the
+  /// same memory in \a to_space. A thread-specific space is converted as
+  /// \a thread sees it.
+  virtual llvm::Expected<lldb::addr_t>
+  ConvertAddressSpace(lldb::addr_t addr, uint64_t from_space, uint64_t to_space,
+                      NativeThreadProtocol *thread) {
+    return llvm::createStringError("address space conversion not supported");
+  }
+
   virtual Status ReadMemoryWithSpace(lldb::addr_t addr, uint64_t addr_space,
                                      NativeThreadProtocol *thread,
                                      void *buf, size_t size,

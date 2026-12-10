@@ -198,6 +198,10 @@ public:
                       const AddressSpaceInfo &info, void *buf, size_t size, 
                       Status &error) override;
 
+  llvm::Expected<lldb::addr_t>
+  ConvertAddressSpace(const AddressSpec &addr_spec,
+                      lldb::addr_space_t to_space) override;
+
   Status
   WriteObjectFile(std::vector<ObjectFile::LoadableData> entries) override;
 

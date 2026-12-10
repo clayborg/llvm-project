@@ -2892,15 +2892,41 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
         name.append(m_name.AsCString(""));
         ExecutionContext exe_ctx(GetExecutionContextRef());
 
+        // A pointer holds an address in the space pointers point into, such
+        // as a generic address on AMDGPU. Convert the address of a value in
+        // another space, such as private or local memory, so that &x is the
+        // value a pointer to x holds.
+        lldb::addr_space_t address_space = GetAddressSpace();
+        bool pointee_in_own_space = false;
+        if (lldb::ProcessSP process_sp = exe_ctx.GetProcessSP()) {
+          lldb::addr_space_t pointee_space =
+              process_sp->GetPointeeAddressSpace();
+          if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID &&
+              address_space != pointee_space) {
+            llvm::Expected<lldb::addr_t> converted =
+                process_sp->ConvertAddressSpace(
+                    AddressSpec(addr, address_space, exe_ctx.GetThreadSP()),
+                    pointee_space);
+            if (converted) {
+              addr = *converted;
+            } else {
+              // Keep the address in its own space and read the pointee there.
+              LLDB_LOG_ERROR(GetLog(LLDBLog::Types), converted.takeError(),
+                             "can't convert the address of {1}: {0}",
+                             GetName());
+              pointee_in_own_space = true;
+            }
+          }
+        }
+
         lldb::DataBufferSP buffer(
             new lldb_private::DataBufferHeap(&addr, sizeof(lldb::addr_t)));
         m_addr_of_valobj_sp = ValueObjectConstResult::Create(
             exe_ctx.GetBestExecutionContextScope(),
             compiler_type.GetPointerType(), ConstString(name.c_str()), buffer,
             endian::InlHostByteOrder(), exe_ctx.GetAddressByteSize());
-        // The address is in this value's address space, such as private or
-        // local memory on AMDGPU, so read the pointee there.
-        m_addr_of_valobj_sp->SetChildAddressSpace(GetAddressSpace());
+        if (pointee_in_own_space)
+          m_addr_of_valobj_sp->SetChildAddressSpace(address_space);
       }
     } break;
     default:

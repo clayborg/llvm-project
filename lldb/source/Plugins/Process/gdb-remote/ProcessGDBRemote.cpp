@@ -3578,6 +3578,23 @@ size_t ProcessGDBRemote::DoReadMemory(const AddressSpec &addr_spec,
 }
 
 
+// Converts on the server, which knows how the address spaces map.
+llvm::Expected<lldb::addr_t>
+ProcessGDBRemote::ConvertAddressSpace(const AddressSpec &addr_spec,
+                                      lldb::addr_space_t to_space) {
+  llvm::Expected<AddressSpaceInfo> info = addr_spec.GetAddressSpaceInfo(*this);
+  if (!info)
+    return info.takeError();
+  std::optional<lldb::tid_t> tid;
+  llvm::Expected<lldb::ThreadSP> thread = addr_spec.GetThread();
+  if (!thread)
+    return thread.takeError();
+  if (*thread)
+    tid = (*thread)->GetID();
+  return m_gdb_comm.ConvertAddressSpace(addr_spec.GetValue(), info->value,
+                                        to_space, tid);
+}
+
 bool ProcessGDBRemote::SupportsMemoryTagging() {
   return m_gdb_comm.GetMemoryTaggingSupported();
 }

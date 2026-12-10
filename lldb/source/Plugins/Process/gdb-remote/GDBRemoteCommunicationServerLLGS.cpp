@@ -110,6 +110,9 @@ void GDBRemoteCommunicationServerLLGS::RegisterPacketHandlers() {
   RegisterMemberFunctionHandler(
     StringExtractorGDBRemote::eServerPacketType_jAddressSpacesInfo,
     &GDBRemoteCommunicationServerLLGS::Handle_jAddressSpacesInfo);
+  RegisterMemberFunctionHandler(
+      StringExtractorGDBRemote::eServerPacketType_qConvertAddressSpace,
+      &GDBRemoteCommunicationServerLLGS::Handle_qConvertAddressSpace);
                                 
   RegisterMemberFunctionHandler(StringExtractorGDBRemote::eServerPacketType_p,
                                 &GDBRemoteCommunicationServerLLGS::Handle_p);
@@ -4474,6 +4477,52 @@ GDBRemoteCommunicationServerLLGS::Handle_qMemRead(
     return SendErrorResponse(error);
 
   response.PutBytesAsRawHex8(buf.data(), bytes_read);
+  return SendPacketNoLock(response.GetString());
+}
+
+// qConvertAddressSpace:addr:<hex>;from:<hex>;to:<hex>;[tid:<hex>;]
+// Replies with the address, in hex, of the same memory in address space "to".
+GDBRemoteCommunication::PacketResult
+GDBRemoteCommunicationServerLLGS::Handle_qConvertAddressSpace(
+    StringExtractorGDBRemote &packet) {
+  if (!m_current_process ||
+      (m_current_process->GetID() == LLDB_INVALID_PROCESS_ID))
+    return SendErrorResponse(Status::FromErrorString("invalid process"));
+
+  std::optional<lldb::addr_t> addr;
+  std::optional<uint64_t> from_space;
+  std::optional<uint64_t> to_space;
+  NativeThreadProtocol *thread = nullptr;
+  llvm::StringRef key;
+  llvm::StringRef value;
+  uint64_t uval64;
+  packet.SetFilePos(::strlen("qConvertAddressSpace:"));
+  while (packet.GetNameColonValue(key, value)) {
+    if (value.getAsInteger(16, uval64))
+      return SendIllFormedResponse(packet, "invalid hex value");
+    if (key == "addr") {
+      addr = uval64;
+    } else if (key == "from") {
+      from_space = uval64;
+    } else if (key == "to") {
+      to_space = uval64;
+    } else if (key == "tid") {
+      thread = m_current_process->GetThreadByID(uval64);
+      if (!thread)
+        return SendErrorResponse(Status::FromErrorString("invalid thread ID"));
+    }
+  }
+  if (!addr || !from_space || !to_space)
+    return SendIllFormedResponse(
+        packet, "qConvertAddressSpace needs addr, from and to");
+
+  llvm::Expected<lldb::addr_t> converted =
+      m_current_process->ConvertAddressSpace(*addr, *from_space, *to_space,
+                                             thread);
+  if (!converted)
+    return SendErrorResponse(converted.takeError());
+  StreamGDBRemote response;
+  response.PutHex64(*converted);
   return SendPacketNoLock(response.GetString());
 }
 

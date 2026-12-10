@@ -2880,6 +2880,17 @@ void PruneThreadPlans();
   /// space, else the default address space.
   lldb::addr_space_t GetPointeeAddressSpace();
 
+  /// Convert \a addr_spec, an address in a non-default address space, to the
+  /// address of the same memory in address space \a to_space, such as a GPU
+  /// variable's offset in private memory to the generic address a pointer to
+  /// it holds. A thread-specific space is converted as the AddressSpec's
+  /// thread sees it.
+  virtual llvm::Expected<lldb::addr_t>
+  ConvertAddressSpace(const AddressSpec &addr_spec,
+                      lldb::addr_space_t to_space) {
+    return llvm::createStringError("address space conversion not supported");
+  }
+
 protected:
   friend class Trace;
 
