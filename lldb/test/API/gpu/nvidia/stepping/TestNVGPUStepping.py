@@ -265,6 +265,7 @@ class TestNVGPUStepping(SteppingTestCase):
         thread to report that the step completed. The GPU stops with SIGSTOP
         instead, and the program runs on from there."""
         thread = self.run_to_kernel_line("count", "// counted instructions")
+        before_exit = self.break_before_host_exit()
         for _ in range(MAX_KERNEL_STEPS):
             self.start_gpu_instruction_step(thread)
             self.wait_for_gpu_to_stop()
@@ -276,7 +277,7 @@ class TestNVGPUStepping(SteppingTestCase):
             self.gpu_process.GetNumThreads(), 1, self._describe_gpu_threads()
         )
         self.assert_stopped_by_signal(self.gpu_process.GetSelectedThread(), "SIGSTOP")
-        self.continue_gpu_to_exit()
+        self.continue_past_kernel_exit(before_exit)
 
     @skipUnlessNVGPU(WARP_STEPPING)
     def test_interrupt_ends_a_step_that_waits_at_a_barrier(self):

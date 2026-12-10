@@ -93,6 +93,7 @@ class TestNVGPUSourceStepping(SteppingTestCase):
         """`next` from the last source line of a kernel stops with SIGSTOP when
         the kernel's last warp exits, and the program runs on from there."""
         thread = self.run_to_kernel_line("diverge", "// divergent reconvergence")
+        before_exit = self.break_before_host_exit()
         self.start_gpu_step_over(thread)
         self.wait_for_gpu_to_stop()
         # Either `next` stops at the closing brace first and a second `next`
@@ -104,7 +105,7 @@ class TestNVGPUSourceStepping(SteppingTestCase):
             self.gpu_process.GetNumThreads(), 1, self._describe_gpu_threads()
         )
         self.assert_stopped_by_signal(self.gpu_process.GetSelectedThread(), "SIGSTOP")
-        self.continue_gpu_to_exit()
+        self.continue_past_kernel_exit(before_exit)
 
     @skipUnlessNVGPU(WARP_STEPPING)
     def test_exception_interrupts_next(self):

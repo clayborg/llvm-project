@@ -136,5 +136,5 @@ int main(int argc, char **argv) {
     return 1;
   if (cudaDeviceSynchronize() != cudaSuccess)
     return 1;
-  return cudaFree(output) == cudaSuccess ? 0 : 1;
+  return cudaFree(output) == cudaSuccess ? 0 : 1; // before host exit
 }
