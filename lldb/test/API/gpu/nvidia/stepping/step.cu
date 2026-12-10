@@ -60,12 +60,49 @@ __global__ void Trapped(unsigned *output, volatile unsigned *release) {
   output[threadIdx.x] += 1; // after trapped barrier
 }
 
-__device__ __noinline__ unsigned Called(unsigned value) { return value + 1; }
+__device__ __noinline__ unsigned Called(unsigned value) { // enter device call
+  return value + 1;
+}
 
 // Two warps, so that a step of one has another to leave where it is.
 __global__ void Calls(unsigned *output) {
   unsigned value = Called(threadIdx.x); // device call
   output[threadIdx.x] = value;          // after device call
+}
+
+// One warp whose odd and even lanes run separate multi-line branches before
+// reconverging, with a device call first in the even branch.
+__global__ void DivergentLines(unsigned *output) {
+  unsigned value = threadIdx.x;
+  if ((threadIdx.x & 1) != 0) {
+    value += 1; // odd branch first
+    value *= 3; // odd branch second
+  } else {
+    value = Called(value); // even branch call
+    value += 10;           // even branch second
+  }
+  output[threadIdx.x] = value; // divergent reconvergence
+}
+
+// Two warps that diverge within each warp and reconverge at __syncthreads().
+__global__ void DivergentBarrier(unsigned *output) {
+  unsigned value = threadIdx.x;
+  if ((threadIdx.x & 1) != 0)
+    value += 1; // odd before barrier
+  else
+    value += 2;
+  __syncthreads();             // divergent barrier
+  output[threadIdx.x] = value; // after divergent barrier
+}
+
+// One thread faults once stepped into the branch.
+__global__ void Fault(unsigned *output) {
+  output[threadIdx.x] = 1; // before fault
+  if (threadIdx.x == 5) {  // fault branch
+    volatile unsigned *null_ptr = nullptr;
+    *null_ptr = 1; // faulting store
+  }
+  output[threadIdx.x] = 2;
 }
 
 // Run the kernel that the argument names.
@@ -81,7 +118,15 @@ int main(int argc, char **argv) {
     Counted<<<1, 32>>>(output);
   else if (argv[1][0] == 'c')
     Calls<<<1, 64>>>(output);
-  else if (argv[1][0] == 'w')
+  else if (argv[1][0] == 'd' && argv[1][1] == 'b')
+    DivergentBarrier<<<1, 64>>>(output);
+  else if (argv[1][0] == 'd')
+    DivergentLines<<<1, 32>>>(output);
+  else if (argv[1][0] == 'f') {
+    Fault<<<1, 32>>>(output);
+    cudaDeviceSynchronize();
+    return 0;
+  } else if (argv[1][0] == 'w')
     WarpSync<<<1, 32>>>(output);
   else if (argv[1][0] == 'h')
     Held<<<1, 64>>>(output, output + 64);

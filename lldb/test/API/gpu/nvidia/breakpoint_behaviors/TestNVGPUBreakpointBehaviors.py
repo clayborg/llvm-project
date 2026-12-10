@@ -306,14 +306,10 @@ class TestNVGPUBreakpointBehaviors(BreakpointBehaviorsTestCase):
         single-step and reinsert. The debugger API itself steps a warp that
         stopped at a breakpoint past it on resume."""
         breakpoint, _ = self.run_to_loop()
-        before = self.packet_history(self.gpu_process)
-        self.continue_gpu_until_breakpoint(breakpoint)
-        self.assert_iteration(self.one_thread_at(breakpoint), 1)
-        after = self.packet_history(self.gpu_process)
-        self.assertEqual(
-            after[: len(before)], before, "the packet history must not have wrapped"
+        sent = self.gpu_packets_sent_during(
+            lambda: self.continue_gpu_until_breakpoint(breakpoint)
         )
-        sent = [line for line in after[len(before) :] if "send packet:" in line]
+        self.assert_iteration(self.one_thread_at(breakpoint), 1)
         self.assertTrue(
             any("$c#" in line or "$vCont;c" in line for line in sent),
             f"a continue packet among:\n{sent}",

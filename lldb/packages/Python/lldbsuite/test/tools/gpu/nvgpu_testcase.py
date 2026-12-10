@@ -1208,14 +1208,7 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         """Step `thread` over its source line, as `next` does, and wait for
         the GPU to stop. The step must complete with `thread` at
         `expected_line`."""
-        step = f"{thread.GetName()} stepping over line "
-        step += str(thread.frame[0].GetLineEntry().GetLine())
-        # A step in synchronous mode would wait for the stop and take its
-        # event, which the wait below expects.
-        self.setAsync(True)
-        error = lldb.SBError()
-        thread.StepOver(lldb.eOnlyDuringStepping, error)
-        self.assertSuccess(error, step)
+        step = self.start_gpu_step_over(thread)
         try:
             self.wait_for_gpu_to_stop(timeout_seconds)
         except self.failureException as failure:
@@ -1230,6 +1223,57 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
             expected_line,
             f"line of {step}",
         )
+
+    def start_gpu_step_over(self, thread: lldb.SBThread) -> str:
+        """Start a step of `thread` over its source line, as
+        step_over_gpu_thread does, without waiting for the GPU to stop: for a
+        step that ends some other way than by completing. Return a
+        description of the step for failure messages."""
+        step = f"{thread.GetName()} stepping over line "
+        step += str(thread.frame[0].GetLineEntry().GetLine())
+        # A step in synchronous mode would wait for the stop and take its
+        # event, which the caller's wait expects.
+        self.setAsync(True)
+        error = lldb.SBError()
+        thread.StepOver(lldb.eOnlyDuringStepping, error)
+        self.assertSuccess(error, step)
+        return step
+
+    def step_into_gpu_thread(
+        self, thread: lldb.SBThread, expected_line: int, timeout_seconds: int = 30
+    ) -> None:
+        """Step `thread` into the call on its source line, as `step` does, and
+        wait for the GPU to stop. The step must complete with `thread` at
+        `expected_line`."""
+        step = self.start_gpu_step_into(thread)
+        try:
+            self.wait_for_gpu_to_stop(timeout_seconds)
+        except self.failureException as failure:
+            raise self.failureException(f"{step}: {failure}") from None
+        self.assertStopReason(
+            thread.GetStopReason(),
+            lldb.eStopReasonPlanComplete,
+            f"stop reason of {step}",
+        )
+        self.assertEqual(
+            thread.frame[0].GetLineEntry().GetLine(),
+            expected_line,
+            f"line of {step}",
+        )
+
+    def start_gpu_step_into(self, thread: lldb.SBThread) -> str:
+        """Start a step of `thread` into its source line, as
+        step_into_gpu_thread does, without waiting for the GPU to stop. Return
+        a description of the step for failure messages."""
+        step = f"{thread.GetName()} stepping into line "
+        step += str(thread.frame[0].GetLineEntry().GetLine())
+        self.setAsync(True)
+        error = lldb.SBError()
+        thread.StepInto(
+            None, lldb.LLDB_INVALID_LINE_NUMBER, error, lldb.eOnlyDuringStepping
+        )
+        self.assertSuccess(error, step)
+        return step
 
     def step_gpu_instruction(
         self,
@@ -1500,6 +1544,17 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         finally:
             self.dbg.SetSelectedTarget(selected)
         return self.res.GetOutput().splitlines()
+
+    def gpu_packets_sent_during(self, action: Callable[[], Any]) -> List[str]:
+        """Run `action` and return the `send packet:` lines added to the GPU
+        process's packet history while it ran, oldest first."""
+        before = self.packet_history(self.gpu_process)
+        action()
+        after = self.packet_history(self.gpu_process)
+        self.assertEqual(
+            after[: len(before)], before, "the packet history must not have wrapped"
+        )
+        return [line for line in after[len(before) :] if "send packet:" in line]
 
     def send_gpu_packet(self, packet: str) -> str:
         """Send the GDB remote packet `packet` to the GPU's lldb-server, as

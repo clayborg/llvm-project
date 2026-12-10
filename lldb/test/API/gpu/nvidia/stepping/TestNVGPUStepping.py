@@ -4,13 +4,14 @@ warp until the selected lane can run, and leave unrelated warps where they are.
 At a call, `nexti` continues the GPU to the return and runs every warp.
 """
 
+import re
+
 import lldb
 from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_decorators import WARP_STEPPING, skipUnlessNVGPU
-from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
-SOURCE = "step.cu"
-EXE = "step"
+from stepping import SOURCE, SteppingTestCase
+
 # The size of a GPU instruction.
 INSTRUCTION_SIZE = 16
 # More instructions than a line of the program has.
@@ -19,20 +20,7 @@ MAX_STEPS = 32
 MAX_KERNEL_STEPS = 256
 
 
-class TestNVGPUStepping(NVGPUTestCaseBase):
-    def run_to_kernel_line(self, kernel: str, marker: str) -> lldb.SBThread:
-        """Run the kernel that the program's argument `kernel` names to the
-        line marked `marker`, and return a thread that stopped there. The
-        breakpoint is disabled, so that the steps that follow stop for
-        nothing else."""
-        target = self.make_shared_target(EXE, args=[kernel])
-        self.run_to_cpu_line(SOURCE, "// before kernel launch", target=target)
-        breakpoint = self.gpu_breakpoint(SOURCE, marker)
-        self.continue_cpu_and_wait_for_gpu_to_stop()
-        thread = self.assert_gpu_stop_at_breakpoint(breakpoint)[0]
-        breakpoint.SetEnabled(False)
-        return thread
-
+class TestNVGPUStepping(SteppingTestCase):
     def step_to_barrier(self, thread: lldb.SBThread, marker: str) -> None:
         """Step `thread` by instruction to the barrier that ends the line
         before the one marked `marker`."""
@@ -357,3 +345,64 @@ class TestNVGPUStepping(NVGPUTestCaseBase):
         )
         self.continue_gpu_to_exit(keep_breakpoints=True)
         self.assertEqual(breakpoint.GetHitCount(), 32)
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_stepi_keeps_selected_thread(self):
+        """`stepi` advances the PC of the selected thread and keeps that thread
+        selected at the stop."""
+        self.run_to_kernel_line("count", "// counted instructions")
+        first_tid = self.gpu_process.GetThreadAtIndex(0).GetThreadID()
+        thread = self.select_gpu_thread(threadidx=(7,))
+        self.assertNotEqual(thread.GetThreadID(), first_tid)
+        self.assertTrue(thread.IsActive())
+        pc = thread.frame[0].GetPC()
+
+        self.step_gpu_instruction(thread)
+        self.assertEqual(thread.frame[0].GetPC(), pc + INSTRUCTION_SIZE)
+        self.assertEqual(
+            self.gpu_process.GetSelectedThread().GetThreadID(),
+            thread.GetThreadID(),
+        )
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_stepi_off_breakpoint_sends_no_breakpoint_packets(self):
+        """`stepi` from an enabled breakpoint steps the warp directly through
+        the debugger API without sending `z0` or `Z0` packets."""
+        breakpoint, thread = self.run_to_kernel_breakpoint(
+            "count", "// counted instructions", keep_breakpoint=True
+        )
+        pc = thread.frame[0].GetPC()
+        hits = breakpoint.GetHitCount()
+
+        sent = self.gpu_packets_sent_during(lambda: self.step_gpu_instruction(thread))
+        self.assertEqual(thread.frame[0].GetPC(), pc + INSTRUCTION_SIZE)
+        self.assertEqual(breakpoint.GetHitCount(), hits)
+        step_packet = re.compile(r"\$([sS][0-9a-f]*#|vCont[^#]*;[sS])")
+        self.assertTrue(
+            any(step_packet.search(line) for line in sent),
+            f"a step packet among:\n{sent}",
+        )
+        mutations = [line for line in sent if re.search(r"\$[zZ]0,", line)]
+        self.assertEqual(mutations, [], "breakpoint packets during stepi")
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_exception_interrupts_stepi(self):
+        """An exception raised on a stepped instruction ends `stepi` with the
+        faulting thread stopped for the exception."""
+        self.run_to_kernel_line("fault", "// before fault")
+        thread = self.select_gpu_thread(threadidx=(5,))
+        for _ in range(MAX_STEPS):
+            self.start_gpu_instruction_step(thread)
+            self.wait_for_gpu_to_stop()
+            if thread.GetStopReason() != lldb.eStopReasonPlanComplete:
+                break
+        else:
+            self.fail(f"{MAX_STEPS} instruction steps did not fault")
+        self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonException)
+        self.assertEqual(
+            self.gpu_process.GetSelectedThread().GetThreadID(),
+            thread.GetThreadID(),
+        )
+        self.continue_gpu_to_exit()
