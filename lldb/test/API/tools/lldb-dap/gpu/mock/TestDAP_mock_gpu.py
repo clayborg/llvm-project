@@ -9,10 +9,10 @@ from lldbsuite.test.lldbtest import *
 
 
 class TestDAP_mock_gpu(lldbdap_testcase.DAPTestCaseBase):
-    def test_both_sessions_end_when_program_exits(self):
-        """Each of the two sessions that share a debugger sends exited and
-        terminated events when the program exits, whichever of the two
-        processes exits first."""
+    def run_to_gpu_session(self):
+        """Launch the program from an lldb-dap server and run it to the
+        breakpoint, by which the client has started the GPU session. Return
+        that session."""
         self.build()
         _, connection = self.start_server(connection="listen://localhost:0")
         self.dap_server = dap_server.DebugAdapterServer(
@@ -25,7 +25,13 @@ class TestDAP_mock_gpu(lldbdap_testcase.DAPTestCaseBase):
 
         gpu_sessions = list(self.dap_server.get_child_sessions().values())
         self.assertEqual(len(gpu_sessions), 1, "expected one GPU session")
-        gpu_session = gpu_sessions[0]
+        return gpu_sessions[0]
+
+    def test_both_sessions_end_when_program_exits(self):
+        """Each of the two sessions that share a debugger sends exited and
+        terminated events when the program exits, whichever of the two
+        processes exits first."""
+        gpu_session = self.run_to_gpu_session()
 
         # The GPU process exits when lldb-server does, which is when the
         # program exits, but only a running process notices.
@@ -38,3 +44,24 @@ class TestDAP_mock_gpu(lldbdap_testcase.DAPTestCaseBase):
 
         gpu_session.request_disconnect()
         self.dap_server.request_disconnect()
+
+    def test_gpu_session_ends_when_cpu_session_kills_the_program(self):
+        """Ending the CPU session with the program detaches lldb from the GPU
+        process, which leaves the GPU session nothing to debug, so it sends a
+        terminated event."""
+        gpu_session = self.run_to_gpu_session()
+
+        self.dap_server.request_disconnect(terminateDebuggee=True)
+        gpu_session.wait_for_terminated()
+
+        gpu_session.request_disconnect()
+
+    def test_gpu_session_ends_when_cpu_session_detaches(self):
+        """Detaching the CPU session from the program detaches lldb from the
+        GPU process too, so the GPU session sends a terminated event."""
+        gpu_session = self.run_to_gpu_session()
+
+        self.dap_server.request_disconnect(terminateDebuggee=False)
+        gpu_session.wait_for_terminated()
+
+        gpu_session.request_disconnect()

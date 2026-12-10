@@ -341,9 +341,15 @@ void HandleProcessEvent(const lldb::SBEvent &event, Log *log) {
     auto state = lldb::SBProcess::GetStateFromEvent(event);
     switch (state) {
     case lldb::eStateConnected:
-    case lldb::eStateDetached:
     case lldb::eStateInvalid:
     case lldb::eStateUnloaded:
+      break;
+    case lldb::eStateDetached:
+      // The session has no process left to debug. A disconnect request has
+      // sent the terminated event already, and this does nothing. Any other
+      // detach, such as one by a debugger command or the one a GPU process
+      // gets when its CPU process is detached or killed, has not.
+      dap->SendTerminatedEvent();
       break;
     case lldb::eStateAttaching:
     case lldb::eStateCrashed:
