@@ -301,8 +301,13 @@ static amd_dbgapi_status_t amd_dbgapi_xfer_global_memory_callback(
   }
   size_t ret = cpu_process_sp->ReadMemory(global_address, read_buffer,
                                           *value_size, error);
-  if (error.Fail() || ret != *value_size)
-    return AMD_DBGAPI_STATUS_ERROR_NOT_AVAILABLE;
+  // dbgapi expects MEMORY_ACCESS when no bytes were read. It answers other
+  // error statuses with AMD_DBGAPI_STATUS_FATAL.
+  if (ret == 0 && *value_size > 0) {
+    *value_size = 0;
+    return AMD_DBGAPI_STATUS_ERROR_MEMORY_ACCESS;
+  }
+  *value_size = ret;
   return AMD_DBGAPI_STATUS_SUCCESS;
 }
 
@@ -732,23 +737,24 @@ ProcessAmdGpuCore::DoReadMemory(const lldb_private::AddressSpec &addr_spec,
                                 void *buf, size_t size,
                                 lldb_private::Status &error) {
   Log *log = GetLog(LLDBLog::Process);
+  // Use the resolved space: an AddressSpec made from a space name, as
+  // `memory read --space` makes, has no space ID.
   LLDB_LOGF(log,
             "ProcessAmdGpuCore::DoReadMemory(addr=0x%" PRIx64
             ", space_id=%" PRIu64 ", size=%zu)",
-            addr_spec.GetValue(), addr_spec.GetSpaceId().value_or(0), size);
+            addr_spec.GetValue(), info.value, size);
 
   amd_dbgapi_address_space_id_t address_space_id;
   llvm::Error err = RunAmdDbgApiCommand([&] {
     return amd_dbgapi_dwarf_address_space_to_address_space(
-        m_architecture_id, addr_spec.GetSpaceId().value_or(0),
-        &address_space_id);
+        m_architecture_id, info.value, &address_space_id);
   });
   if (err) {
     std::string err_str = llvm::toString(std::move(err));
     LLDB_LOGF(log,
               "ProcessAmdGpuCore::DoReadMemory failed to convert DWARF address "
               "space %" PRIu64 ": %s",
-              addr_spec.GetSpaceId().value_or(0), err_str.c_str());
+              info.value, err_str.c_str());
     error = Status::FromErrorString(err_str.c_str());
     return 0;
   }

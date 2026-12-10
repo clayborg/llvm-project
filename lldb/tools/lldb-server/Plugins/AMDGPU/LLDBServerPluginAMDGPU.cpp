@@ -116,14 +116,40 @@ static amd_dbgapi_status_t amd_dbgapi_remove_breakpoint_callback(
   return AMD_DBGAPI_STATUS_SUCCESS;
 }
 
-/* xfer_global_memory callback.  */
-
+// Reads or writes host process memory for dbgapi. Returning success without
+// transferring any bytes would make dbgapi report the unchanged buffer as the
+// memory's contents.
 static amd_dbgapi_status_t amd_dbgapi_xfer_global_memory_callback(
     amd_dbgapi_client_process_id_t client_process_id,
     amd_dbgapi_global_address_t global_address, amd_dbgapi_size_t *value_size,
     void *read_buffer, const void *write_buffer) {
-  LLDB_LOGF(GetLog(GDBRLog::Plugin), "xfer_global_memory callback");
+  Log *log = GetLog(GDBRLog::Plugin);
+  if (!value_size || (read_buffer == nullptr) == (write_buffer == nullptr))
+    return AMD_DBGAPI_STATUS_ERROR_INVALID_ARGUMENT_COMPATIBILITY;
 
+  LLDBServerPluginAMDGPU *debugger =
+      reinterpret_cast<LLDBServerPluginAMDGPU *>(client_process_id);
+  NativeProcessProtocol *process = debugger->GetNativeProcess();
+  if (!process)
+    return AMD_DBGAPI_STATUS_ERROR_PROCESS_EXITED;
+
+  size_t bytes_transferred = 0;
+  Status error = read_buffer
+                     ? process->ReadMemory(global_address, read_buffer,
+                                           *value_size, bytes_transferred)
+                     : process->WriteMemory(global_address, write_buffer,
+                                            *value_size, bytes_transferred);
+  LLDB_LOGF(log,
+            "xfer_global_memory callback: %s 0x%" PRIx64 ", %" PRIu64
+            " of %" PRIu64 " bytes%s%s",
+            read_buffer ? "read" : "write", global_address,
+            (uint64_t)bytes_transferred, (uint64_t)*value_size,
+            error.Fail() ? ": " : "", error.AsCString(""));
+  if (bytes_transferred == 0 && *value_size > 0) {
+    *value_size = 0;
+    return AMD_DBGAPI_STATUS_ERROR_MEMORY_ACCESS;
+  }
+  *value_size = bytes_transferred;
   return AMD_DBGAPI_STATUS_SUCCESS;
 }
 
