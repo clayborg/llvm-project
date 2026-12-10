@@ -282,14 +282,14 @@ Id DAP::Send(const Message &message) {
 
   if (const protocol::Event *event = std::get_if<protocol::Event>(&msg)) {
     if (llvm::Error err = transport.Send(*event))
-      DAP_LOG_ERROR(log, std::move(err), "({0}) sending event failed",
+      DAP_LOG_ERROR(log, std::move(err), "({1}) sending event failed: {0}",
                     m_client_name);
     return event->seq;
   }
 
   if (const Request *req = std::get_if<Request>(&msg)) {
     if (llvm::Error err = transport.Send(*req))
-      DAP_LOG_ERROR(log, std::move(err), "({0}) sending request failed",
+      DAP_LOG_ERROR(log, std::move(err), "({1}) sending request failed: {0}",
                     m_client_name);
     return req->seq;
   }
@@ -310,7 +310,7 @@ Id DAP::Send(const Message &message) {
                             })
                           : transport.Send(*resp);
     if (err)
-      DAP_LOG_ERROR(log, std::move(err), "({0}) sending response failed",
+      DAP_LOG_ERROR(log, std::move(err), "({1}) sending response failed: {0}",
                     m_client_name);
     return resp->seq;
   }
