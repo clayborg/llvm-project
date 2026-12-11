@@ -74,11 +74,9 @@ class TestNVGPUSampleSimpleCooperativeGroups(NVGPUTestCaseBase):
         breakpoint is set before the run (see run_to_gpu_line).
 
         The breakpoint stops a thread once each time it runs the line, in
-        sumReduction's own code, so frame 0 is sumReduction and frame 1 the
-        kernel. On some GPUs and toolkits a line of sumReduction has more
-        locations than that one, such as one inside a cooperative groups
-        function that the line calls and nvcc inlines, so all but one are
-        disabled (see keep_one_location)."""
+        the function that contains it. On some GPUs and toolkits the line
+        has additional locations inside cooperative groups functions that
+        nvcc inlines, so keep_one_location disables those."""
         breakpoint = self.run_to_gpu_line(
             SOURCE, marker, target=self.make_shared_target(EXE), condition=condition
         )
@@ -296,6 +294,20 @@ class TestNVGPUSampleSimpleCooperativeGroups(NVGPUTestCaseBase):
             frame = thread.GetSelectedFrame()
             self.assert_int_variable(frame, "lane", index)
             self.assert_int_variable(frame, "val", index)
+        self.finish()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_next_over_block_reduction(self):
+        """One `next` runs sumReduction, including its two-warp barriers,
+        and stops on the next line of the calling kernel."""
+        call = "// reduce the block"
+        after_call = "// after block reduction"
+        breakpoint = self.run_to_marker(call)
+        thread = self.assert_gpu_stop_at_breakpoint(breakpoint)[0]
+        self.assert_frame_at(thread.frame[0], "cgkernel()", SOURCE, call)
+        breakpoint.SetEnabled(False)
+        self.step_over_gpu_thread(thread, line_number(SOURCE, after_call))
+        self.assert_frame_at(thread.frame[0], "cgkernel()", SOURCE, after_call)
         self.finish()
 
     @skipUnlessNVGPU(WARP_STEPPING)

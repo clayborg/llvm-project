@@ -110,7 +110,8 @@ class TestNVGPUSourceStepping(SteppingTestCase):
     @skipUnlessNVGPU(WARP_STEPPING)
     def test_exception_interrupts_next(self):
         """An exception raised while `next` steps a line stops the faulting
-        thread with `eStopReasonException` instead of completing the step."""
+        lane with `eStopReasonException`. The other lanes of its warp stay
+        parked at their own PCs."""
         self.run_to_kernel_line("fault", "// before fault")
         thread = self.select_gpu_thread(threadidx=(5,))
         self.step_over_gpu_thread(thread, line_number(SOURCE, "// fault branch"))
@@ -124,12 +125,32 @@ class TestNVGPUSourceStepping(SteppingTestCase):
         else:
             self.fail("stepping did not reach the faulting store line")
 
+        self.assertTrue(thread.IsActive())
+        parked_pcs = {
+            lane.GetThreadID(): lane.frame[0].GetPC()
+            for lane in self.warp_threads(thread)
+            if not lane.IsActive()
+        }
+        self.assertEqual(len(parked_pcs), 31)
+        self.assertNotIn(lldb.LLDB_INVALID_ADDRESS, parked_pcs.values())
+        self.assertNotIn(thread.frame[0].GetPC(), parked_pcs.values())
+
         self.start_gpu_step_over(thread)
         self.wait_for_gpu_to_stop()
         self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonException)
         self.assertEqual(
             self.gpu_process.GetSelectedThread().GetThreadID(),
             thread.GetThreadID(),
+        )
+        self.assertTrue(thread.IsActive())
+        self.assertEqual(
+            {
+                lane.GetThreadID(): lane.frame[0].GetPC()
+                for lane in self.warp_threads(thread)
+                if not lane.IsActive()
+            },
+            parked_pcs,
+            "parked lanes and their PCs at the exception stop",
         )
 
     @skipUnlessNVGPU(WARP_STEPPING)

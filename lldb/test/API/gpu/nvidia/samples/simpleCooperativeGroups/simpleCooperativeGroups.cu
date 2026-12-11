@@ -110,8 +110,9 @@ __global__ void cgkernel()
     // perform reduction
     output = sumReduction(threadBlockGroup, workspace, input); // reduce the block
 
-    // master thread in group prints out result
-    if (threadBlockGroup.thread_rank() == 0) {
+    // Use the saved rank so the next source line is in the kernel instead
+    // of the inlined thread_rank() in the cooperative groups header.
+    if (input == 0) { // after block reduction
         printf(" Sum of all ranks 0..%d in threadBlockGroup is %d (expected %d)\n\n",
                (int)threadBlockGroup.size() - 1,
                output,
