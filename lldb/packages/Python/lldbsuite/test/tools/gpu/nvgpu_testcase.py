@@ -1206,74 +1206,89 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         self, thread: lldb.SBThread, expected_line: int, timeout_seconds: int = 30
     ) -> None:
         """Step `thread` over its source line, as `next` does, and wait for
-        the GPU to stop. The step must complete with `thread` at
-        `expected_line`."""
+        the GPU to stop. The step must complete as assert_gpu_step_complete
+        checks."""
         step = self.start_gpu_step_over(thread)
-        try:
-            self.wait_for_gpu_to_stop(timeout_seconds)
-        except self.failureException as failure:
-            raise self.failureException(f"{step}: {failure}") from None
-        self.assertStopReason(
-            thread.GetStopReason(),
-            lldb.eStopReasonPlanComplete,
-            f"stop reason of {step}",
-        )
-        self.assertEqual(
-            thread.frame[0].GetLineEntry().GetLine(),
-            expected_line,
-            f"line of {step}",
-        )
+        self.wait_for_gpu_step(step, timeout_seconds)
+        self.assert_gpu_step_complete(thread, step, expected_line)
+
+    def step_into_gpu_thread(
+        self, thread: lldb.SBThread, expected_line: int, timeout_seconds: int = 30
+    ) -> None:
+        """Step `thread` through its source line and into the functions it
+        calls, as `step` does, and wait for the GPU to stop. The step must
+        complete as assert_gpu_step_complete checks."""
+        step = self.start_gpu_step_into(thread)
+        self.wait_for_gpu_step(step, timeout_seconds)
+        self.assert_gpu_step_complete(thread, step, expected_line)
 
     def start_gpu_step_over(self, thread: lldb.SBThread) -> str:
         """Start a step of `thread` over its source line, as
         step_over_gpu_thread does, without waiting for the GPU to stop: for a
-        step that ends some other way than by completing. Return a
-        description of the step for failure messages."""
-        step = f"{thread.GetName()} stepping over line "
-        step += str(thread.frame[0].GetLineEntry().GetLine())
-        # A step in synchronous mode would wait for the stop and take its
-        # event, which the caller's wait expects.
-        self.setAsync(True)
+        step that ends some other way than by completing, or that the caller
+        checks in its own way. Return a description of the step for failure
+        messages."""
+        step = self._start_gpu_line_step(thread, "stepping over")
         error = lldb.SBError()
         thread.StepOver(lldb.eOnlyDuringStepping, error)
         self.assertSuccess(error, step)
         return step
 
-    def step_into_gpu_thread(
-        self, thread: lldb.SBThread, expected_line: int, timeout_seconds: int = 30
-    ) -> None:
-        """Step `thread` into the call on its source line, as `step` does, and
-        wait for the GPU to stop. The step must complete with `thread` at
-        `expected_line`."""
-        step = self.start_gpu_step_into(thread)
-        try:
-            self.wait_for_gpu_to_stop(timeout_seconds)
-        except self.failureException as failure:
-            raise self.failureException(f"{step}: {failure}") from None
-        self.assertStopReason(
-            thread.GetStopReason(),
-            lldb.eStopReasonPlanComplete,
-            f"stop reason of {step}",
-        )
-        self.assertEqual(
-            thread.frame[0].GetLineEntry().GetLine(),
-            expected_line,
-            f"line of {step}",
-        )
-
     def start_gpu_step_into(self, thread: lldb.SBThread) -> str:
         """Start a step of `thread` into its source line, as
-        step_into_gpu_thread does, without waiting for the GPU to stop. Return
-        a description of the step for failure messages."""
-        step = f"{thread.GetName()} stepping into line "
-        step += str(thread.frame[0].GetLineEntry().GetLine())
-        self.setAsync(True)
+        step_into_gpu_thread does, without waiting for the GPU to stop, as
+        start_gpu_step_over does."""
+        step = self._start_gpu_line_step(thread, "stepping into")
         error = lldb.SBError()
         thread.StepInto(
             None, lldb.LLDB_INVALID_LINE_NUMBER, error, lldb.eOnlyDuringStepping
         )
         self.assertSuccess(error, step)
         return step
+
+    def _start_gpu_line_step(self, thread: lldb.SBThread, how: str) -> str:
+        """Return a description of a step that `thread` starts `how`, for
+        failure messages."""
+        step = f"{thread.GetName()} {how} line "
+        step += str(thread.frame[0].GetLineEntry().GetLine())
+        # A step in synchronous mode would wait for the stop and take its
+        # event, which the caller's wait expects.
+        self.setAsync(True)
+        return step
+
+    def wait_for_gpu_step(self, step: str, timeout_seconds: int = 30) -> None:
+        """Wait for the GPU to stop after the step that `step` describes, as
+        start_gpu_step_over and start_gpu_step_into return it."""
+        try:
+            self.wait_for_gpu_to_stop(timeout_seconds)
+        except self.failureException as failure:
+            raise self.failureException(f"{step}: {failure}") from None
+
+    def assert_gpu_step_complete(
+        self, thread: lldb.SBThread, step: str, expected_line: int
+    ) -> None:
+        """The source-level step of `thread` that `step` describes must have
+        completed with `thread` at `expected_line`."""
+        self.assertStopReason(
+            thread.GetStopReason(),
+            lldb.eStopReasonPlanComplete,
+            f"stop reason of {step}",
+        )
+        self.assertEqual(
+            thread.frame[0].GetLineEntry().GetLine(),
+            expected_line,
+            f"line of {step}",
+        )
+
+    def assert_selected_gpu_thread(self, thread: lldb.SBThread, when: str) -> None:
+        """`thread` must be the selected thread of the GPU process `when`."""
+        selected = self.gpu_process.GetSelectedThread()
+        self.assertTrue(selected.IsValid(), f"a selected GPU thread {when}")
+        self.assertEqual(
+            self.thread_coords(selected),
+            self.thread_coords(thread),
+            f"the selected GPU thread {when} is {selected.GetName()}",
+        )
 
     def step_gpu_instruction(
         self,
@@ -1334,6 +1349,21 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
             line_entry.GetLine(),
             line_number(source, marker),
             f"line of {frame}, which should be the line marked {marker!r}",
+        )
+
+    def assert_after_prologue(self, frame: lldb.SBFrame) -> None:
+        """`frame` must be at the first instruction after the prologue of its
+        function, where a `step` into the function stops."""
+        function = frame.GetFunction()
+        self.assertTrue(function.IsValid(), f"function of {frame}")
+        start = function.GetStartAddress().GetLoadAddress(self.gpu_target)
+        prologue = function.GetPrologueByteSize()
+        self.assertGreater(prologue, 0, f"prologue of {function.GetName()}")
+        self.assertEqual(
+            frame.GetPC(),
+            start + prologue,
+            f"PC of {frame}, which should be {prologue:#x} bytes into "
+            f"{function.GetName()} at {start:#x}",
         )
 
     def read_vec3_register(self, frame: lldb.SBFrame, name: str) -> List[int]:

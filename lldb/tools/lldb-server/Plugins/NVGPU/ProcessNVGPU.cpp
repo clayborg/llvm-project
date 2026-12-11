@@ -63,6 +63,8 @@ Status ProcessNVGPU::Resume(const ResumeActionList &resume_actions) {
   LLDB_LOG(log, "NVGPU::Resume(). Pre-resume state: {}",
            StateToString(GetState()));
 
+  m_held_tids.clear();
+
   // Find the warp to step while the threads still have this stop's state. The
   // devices run during a dyld stop, so they cannot step.
   std::optional<WarpStep> step;
@@ -88,6 +90,10 @@ Status ProcessNVGPU::Resume(const ResumeActionList &resume_actions) {
 
   if (m_is_faking_a_stop_for_dyld) {
     m_is_faking_a_stop_for_dyld = false;
+    // The devices go on running, except while a step is pending: then only
+    // its warp runs, and the step's stop reports the threads that ran with it.
+    if (!m_pending_step)
+      RecordHeldThreads(resume_actions);
     // Ack'ing here is fine because the next call to OnDebuggerAPIEvent will
     // be triggered after the Resume packet has been fully processed.
     CUDBGResult res = api->acknowledgeSyncEvents();
@@ -110,12 +116,8 @@ Status ProcessNVGPU::Resume(const ResumeActionList &resume_actions) {
       // later resume.
       LLDB_LOG(log, "NVGPU::Resume(). Stepping a warp needs CUDA Debugger API "
                     "13.2.171 or newer, so the devices continue instead");
-      // Every warp runs, including those that the client held for the step,
-      // and the client ignores a held thread's stop unless the stop says that
-      // the thread ran.
-      for (ThreadNVGPU &thread : GPUThreads())
-        thread.SetImplicitlyResumed(true);
     }
+    RecordHeldThreads(resume_actions);
     if (llvm::Error err = ResumeDevices(*api)) {
       QueueDebuggerAPIFault(llvm::toString(std::move(err)));
       return Status();
@@ -148,6 +150,15 @@ llvm::Error ProcessNVGPU::ResumeDevices(const CUDBGAPI_st &api) {
                                   cudbgGetErrorString(res));
   }
   return llvm::Error::success();
+}
+
+void ProcessNVGPU::RecordHeldThreads(const ResumeActionList &resume_actions) {
+  for (ThreadNVGPU &thread : GPUThreads()) {
+    const ResumeAction *action =
+        resume_actions.GetActionForThread(thread.GetID(), /*default_ok=*/true);
+    if (!action || !StateIsRunningState(action->state))
+      m_held_tids.insert(thread.GetID());
+  }
 }
 
 std::optional<ProcessNVGPU::WarpStep>
@@ -299,10 +310,15 @@ Status ProcessNVGPU::Halt() {
   LLDB_LOG(log, "NVGPU::Halt(). Pre-stop state: {0}",
            StateToString(GetState()));
 
+  // A held thread that this stop no longer publishes, as one whose warp has
+  // exited, is gone from the client's thread list too.
   for (ThreadNVGPU &thread : GPUThreads()) {
     if (StateIsRunningState(thread.GetState()))
       thread.SetStopped();
+    if (m_held_tids.contains(thread.GetID()))
+      thread.SetImplicitlyResumed(true);
   }
+  m_held_tids.clear();
 
   SetState(StateType::eStateStopped, true);
   return Status();

@@ -40,6 +40,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace lldb;
 using namespace lldb_private;
@@ -86,6 +88,15 @@ CUDBGEvent MakeSuspendedEvent(uint64_t broken_devices_mask) {
   event.kind = CUDBG_EVENT_ALL_DEVICES_SUSPENDED;
   event.cases.allDevicesSuspended.brokenDevicesMask = broken_devices_mask;
   return event;
+}
+
+// The threads that the stop reply \p stop lists as implicitly resumed.
+std::vector<std::string> ImplicitlyResumedThreads(llvm::StringRef stop) {
+  llvm::SmallVector<llvm::StringRef, 3> tids;
+  stop.split(";implicitly_resumed_threads:")
+      .second.split(';')
+      .first.split(tids, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+  return {tids.begin(), tids.end()};
 }
 
 // Stand in for the inferior's memory during the late-attach handshake.
@@ -190,6 +201,22 @@ protected:
               GDBRemoteCommunication::PacketResult::Success);
   }
 
+  // Continue thread \p tid alone, as the client runs a stepped thread to the
+  // temporary breakpoint of a source-level step.
+  void ContinueThread(llvm::StringRef tid) {
+    ASSERT_EQ(m_client.SendPacketNoLock("vCont;c:" + tid.str()),
+              GDBRemoteCommunication::PacketResult::Success);
+  }
+
+  // The threads that the GPU process publishes, in the order of their lanes.
+  std::vector<std::string> ListThreads() {
+    const std::string reply = Request("qfThreadInfo");
+    EXPECT_THAT(reply, StartsWith("m"));
+    llvm::SmallVector<llvm::StringRef, 3> tids;
+    llvm::StringRef(reply).drop_front().split(tids, ',');
+    return {tids.begin(), tids.end()};
+  }
+
   // Set a breakpoint at \p address, as the client does before a resume.
   void SetBreakpoint(lldb::addr_t address) {
     ASSERT_EQ(Request(llvm::formatv("Z0,{0:x-},1", address).str()), "OK");
@@ -279,6 +306,8 @@ protected:
   std::optional<CUDBGBreakpointHandle> m_warp_handle;
   // When present, a second device has one live lane in a held warp.
   std::optional<lldb::addr_t> m_held_warp_pc;
+  // Whether a module loads before the devices next stop at a breakpoint.
+  bool m_module_load_on_resume = false;
 
 private:
   static CUDBGAPI_st MakeDebuggerAPI();
@@ -440,6 +469,8 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
       test.m_warp_at_breakpoint =
           !(test.m_step_end == StepEnd::CompletesAfterDyldStop &&
             test.m_resumes == 2);
+      if (std::exchange(test.m_module_load_on_resume, false))
+        test.m_events.push_back(MakeElfLoadedEvent(1));
       test.m_events.push_back(MakeSuspendedEvent(test.m_warp_at_breakpoint));
     }
     return CUDBG_SUCCESS;
@@ -885,6 +916,71 @@ TEST_F(NVGPUEventDrainTest, ContinuesWhenDriverCannotStep) {
   ASSERT_THAT(next_stop, StartsWith("T"));
   EXPECT_THAT(next_stop, HasSubstr("implicitly_resumed_threads:"));
   EXPECT_EQ(m_steps.load(), 0u);
+  EXPECT_EQ(m_resumes.load(), 2u);
+}
+
+TEST_F(NVGPUEventDrainTest, ContinueReportsHeldThreadsAsResumed) {
+  m_held_warp_pc = 0x2000;
+  ASSERT_THAT(ConnectAndStopAtWarp(), StartsWith("T"));
+  // The two lanes of the first device's warp, then the second device's lane.
+  const std::vector<std::string> tids = ListThreads();
+  ASSERT_EQ(tids.size(), 3u);
+  ASSERT_NO_FATAL_FAILURE(SetBreakpoint(0x1000));
+
+  // Every device runs, and the first device's active lane, which the client
+  // held, hits the breakpoint. The client takes that stop only if the stop
+  // lists the lane as implicitly resumed.
+  ASSERT_NO_FATAL_FAILURE(ContinueThread(tids[2]));
+  const std::string stop = ReadPacket();
+  ASSERT_THAT(stop, StartsWith("T"));
+  EXPECT_THAT(stop, HasSubstr("thread:" + tids[1] + ";"));
+  EXPECT_THAT(stop, HasSubstr("reason:breakpoint;"));
+  EXPECT_THAT(ImplicitlyResumedThreads(stop),
+              testing::UnorderedElementsAre(tids[0], tids[1]));
+  EXPECT_EQ(m_steps.load(), 0u);
+  EXPECT_EQ(m_resumes.load(), 2u);
+}
+
+TEST_F(NVGPUEventDrainTest, ContinueOfEveryThreadReportsNoneAsResumed) {
+  m_held_warp_pc = 0x2000;
+  ASSERT_THAT(ConnectAndStopAtWarp(), StartsWith("T"));
+  const std::vector<std::string> tids = ListThreads();
+  ASSERT_EQ(tids.size(), 3u);
+  ASSERT_NO_FATAL_FAILURE(ContinueThread(tids[2]));
+  ASSERT_THAT(ImplicitlyResumedThreads(ReadPacket()), testing::SizeIs(2));
+
+  // A continue of every thread holds none, so its stop lists none, not even
+  // the threads that the last continue held.
+  const std::string stop = Request("vCont;c");
+  ASSERT_THAT(stop, StartsWith("T"));
+  EXPECT_THAT(stop, Not(HasSubstr("implicitly_resumed_threads:")));
+  EXPECT_EQ(m_resumes.load(), 3u);
+}
+
+TEST_F(NVGPUEventDrainTest, ContinueReportsHeldThreadsAsResumedOverDyldStop) {
+  m_held_warp_pc = 0x2000;
+  ASSERT_THAT(ConnectAndStopAtWarp(), StartsWith("T"));
+  const std::vector<std::string> tids = ListThreads();
+  ASSERT_EQ(tids.size(), 3u);
+  ASSERT_NO_FATAL_FAILURE(SetBreakpoint(0x1000));
+
+  // The dyld stop leaves the devices running. The first published thread,
+  // which the client held, reports the module load.
+  m_module_load_on_resume = true;
+  ASSERT_NO_FATAL_FAILURE(ContinueThread(tids[2]));
+  const std::string dyld_stop = ReadPacket();
+  ASSERT_THAT(dyld_stop, StartsWith("T"));
+  ASSERT_THAT(Request("qThreadStopInfo" + tids[0]), HasSubstr("reason:dyld;"));
+  EXPECT_THAT(ImplicitlyResumedThreads(dyld_stop),
+              testing::UnorderedElementsAre(tids[0], tids[1]));
+
+  // Continuing from the dyld stop holds the same threads while the devices
+  // run on to the breakpoint.
+  ASSERT_NO_FATAL_FAILURE(ContinueThread(tids[2]));
+  const std::string stop = ReadPacket();
+  ASSERT_THAT(stop, HasSubstr("reason:breakpoint;"));
+  EXPECT_THAT(ImplicitlyResumedThreads(stop),
+              testing::UnorderedElementsAre(tids[0], tids[1]));
   EXPECT_EQ(m_resumes.load(), 2u);
 }
 

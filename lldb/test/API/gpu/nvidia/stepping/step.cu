@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <cstring>
 #include <cuda_runtime.h>
 
 // The odd threads of the warp run eight instructions in a row while the even
@@ -105,33 +107,115 @@ __global__ void Fault(unsigned *output) {
   output[threadIdx.x] = 2;
 }
 
+// A device function with a stack frame of its own: it indexes `local` with a
+// value known only at run time, so `local` lives in local memory.
+__device__ __noinline__ void Framed(unsigned *output, unsigned index) {
+  unsigned local[2] = {index, index + 1}; // first line of framed callee
+  output[index] = local[index & 1];       // last line of framed callee
+} // end of framed callee
+
+// The source-level steps of one warp. The kernel has a stack frame of its
+// own, for the same reason as Framed, so each function it calls has a CFA
+// below the kernel's. Each call is a statement of its own, so that a return
+// lands on the line after it.
+__global__ void SourceSteps(unsigned *output) {
+  unsigned local[2] = {threadIdx.x, threadIdx.x};
+  local[threadIdx.x & 1] += 1;                   // line without call
+  Framed(output, local[threadIdx.x & 1]);        // framed call
+  printf("thread %u\n", threadIdx.x);            // device printf
+  output[threadIdx.x] += local[threadIdx.x & 1]; // after device printf
+}
+
+// A device function without locals that calls nothing, so that it needs no
+// stack frame.
+__device__ __noinline__ void Leaf(unsigned *output) {
+  output[threadIdx.x] += 1; // first line of leaf callee
+  output[threadIdx.x] += 2; // last line of leaf callee
+} // end of leaf callee
+
+// A kernel without locals, so that it has no stack frame either. A call
+// leaves R1 as it was, so this kernel and Leaf have the same CFA.
+__global__ void CallsLeaf(unsigned *output) {
+  Leaf(output);             // leaf call
+  output[threadIdx.x] += 4; // after leaf call
+}
+
+// Spins until `*flag` is at least `value`.
+__device__ __noinline__ void WaitFor(volatile unsigned *flag, unsigned value) {
+  while (*flag < value) {
+  }
+}
+
+// The first warp steps over the line that waits for the other warp, and the
+// second warp waits until `*release` is 1. Once released, the second warp runs
+// the line that the first warp steps over, a line for a breakpoint, and a trap
+// if `trap` is set, before it releases the first warp. The line that the first
+// warp steps over calls nothing, so that a step of it resumes only the stepped
+// thread while it runs to the branch of its loop. The other warp runs then too.
+template <bool WaitAfterFault = false>
+__global__ void OtherWarp(unsigned *output, volatile unsigned *release,
+                          bool trap) {
+  unsigned until = 2 - threadIdx.x / 32;
+  if (threadIdx.x >= 32)
+    WaitFor(release, 1);
+  // clang-format off
+  while (*release < until) {} // wait for the other warp
+  // clang-format on
+  if (threadIdx.x >= 32) {             // after the wait
+    output[threadIdx.x] = threadIdx.x; // other warp released
+    if (WaitAfterFault) {
+      // Fault reporting can lag the store. Keep this warp active and leave
+      // the first warp waiting for a release value that neither warp writes.
+      WaitFor(release, 2);
+      return;
+    }
+    if (trap)
+      __trap(); // other warp trap
+    *release = 2;
+  }
+  output[threadIdx.x] += 1; // after waiting for the other warp
+}
+
 // Run the kernel that the argument names.
 int main(int argc, char **argv) {
   unsigned *output = nullptr;
-  // An element for each thread, and one for the flag that releases Held or
-  // Trapped.
+  // An element for each thread, and one for the flag that releases Held,
+  // Trapped or OtherWarp.
   const size_t size = 65 * sizeof(*output);
   if (argc != 2 || cudaMalloc(&output, size) != cudaSuccess ||
       cudaMemset(output, 0, size) != cudaSuccess)
     return 1;
-  if (argv[1][0] == 'c' && argv[1][1] == 'o') // before kernel launch
+  const char *kernel = argv[1]; // before kernel launch
+  if (strcmp(kernel, "count") == 0)
     Counted<<<1, 32>>>(output);
-  else if (argv[1][0] == 'c')
+  else if (strcmp(kernel, "call") == 0)
     Calls<<<1, 64>>>(output);
-  else if (argv[1][0] == 'd' && argv[1][1] == 'b')
+  else if (strcmp(kernel, "dbarrier") == 0)
     DivergentBarrier<<<1, 64>>>(output);
-  else if (argv[1][0] == 'd')
+  else if (strcmp(kernel, "diverge") == 0)
     DivergentLines<<<1, 32>>>(output);
-  else if (argv[1][0] == 'f') {
+  else if (strcmp(kernel, "fault") == 0) {
     Fault<<<1, 32>>>(output);
     cudaDeviceSynchronize();
     return 0;
-  } else if (argv[1][0] == 'w')
+  } else if (strcmp(kernel, "warp") == 0)
     WarpSync<<<1, 32>>>(output);
-  else if (argv[1][0] == 'h')
+  else if (strcmp(kernel, "held") == 0)
     Held<<<1, 64>>>(output, output + 64);
-  else if (argv[1][0] == 't')
+  else if (strcmp(kernel, "trap") == 0)
     Trapped<<<1, 64>>>(output, output + 64);
+  else if (strcmp(kernel, "source") == 0)
+    SourceSteps<<<1, 32>>>(output);
+  else if (strcmp(kernel, "leaf") == 0)
+    CallsLeaf<<<1, 32>>>(output);
+  else if (strcmp(kernel, "other") == 0)
+    OtherWarp<<<1, 64>>>(output, output + 64, false);
+  else if (strcmp(kernel, "other-trap") == 0)
+    OtherWarp<<<1, 64>>>(output, output + 64, true);
+  else if (strcmp(kernel, "other-warp-mmu-fault") == 0)
+    // The null output makes the second warp fault. The release flag stays
+    // in valid device memory so the first warp can keep waiting.
+    OtherWarp<true><<<1, 64>>>(nullptr, output + 64, false);
   else
     return 1;
   if (cudaDeviceSynchronize() != cudaSuccess)

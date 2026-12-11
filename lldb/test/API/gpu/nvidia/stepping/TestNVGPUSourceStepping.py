@@ -2,16 +2,25 @@
 Test source-level steps (`next` and `step`) of a GPU thread: divergent active
 and parked lanes, reconvergence across `__syncthreads()`, stepping off the end
 of a kernel, an exception raised during a step, and leaving user breakpoints in
-place while stepping off them.
+place while stepping off them. Also cover device calls, thread selection, and
+steps interrupted by another warp.
 """
 
 import re
+from typing import List, Tuple
 
 import lldb
+from lldbsuite.test.decorators import expectedFailureAll
 from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_decorators import WARP_STEPPING, skipUnlessNVGPU
 
 from stepping import SOURCE, SteppingTestCase
+
+# The functions that the source-level steps go through.
+SOURCE_STEPS = "SourceSteps(unsigned int*)"
+FRAMED = "Framed(unsigned int*, unsigned int)"
+CALLS_LEAF = "CallsLeaf(unsigned int*)"
+LEAF = "Leaf(unsigned int*)"
 
 
 class TestNVGPUSourceStepping(SteppingTestCase):
@@ -175,4 +184,241 @@ class TestNVGPUSourceStepping(SteppingTestCase):
         self.assertEqual(
             mutations, [], f"packets touching user breakpoint 0x{bp_addr:x}"
         )
+        self.continue_gpu_to_exit()
+
+    def run_to_other_warp_wait(self, kernel: str) -> Tuple[lldb.SBThread, int]:
+        """Run OtherWarp, as the program's argument `kernel` launches it, to
+        the line where its first warp waits for the second, and release the
+        second warp. Return a thread of the first warp, which stopped there,
+        and the address of the flag that releases the warps."""
+        thread = self.run_to_kernel_line(kernel, "// wait for the other warp")
+        self.assertLess(self.thread_coords(thread)[1][0], 32, thread.GetName())
+        release = self.read_int_variable(thread.frame[0], "release")
+        self.memory_roundtrip(release, "global", 0, 1, thread)
+        return thread, release
+
+    def other_warp(self) -> List[lldb.SBThread]:
+        """Return the threads of OtherWarp's second warp."""
+        return [
+            t for t in self.gpu_process.threads if self.thread_coords(t)[1][0] >= 32
+        ]
+
+    def assert_step_interrupted(self, thread: lldb.SBThread, step: str) -> None:
+        """The GPU must have stopped before the step of `thread` that `step`
+        describes, as start_gpu_step_over returns it, completed."""
+        self.assertNotEqual(
+            thread.GetStopReason(),
+            lldb.eStopReasonPlanComplete,
+            f"stop reason of {thread.GetName()}: {step} completed",
+        )
+
+    def complete_interrupted_step(self, thread: lldb.SBThread, step: str) -> None:
+        """Continue the GPU once, which must complete the step of `thread`
+        that `step` describes, as start_gpu_step_over returns it. The step
+        was over the line where OtherWarp's first warp waits."""
+        self.continue_gpu_until_stop_reason(
+            lldb.eStopReasonPlanComplete, max_continues=1
+        )
+        self.assert_gpu_step_complete(
+            thread, step, line_number(SOURCE, "// after the wait")
+        )
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_next_over_device_call(self):
+        """`next` on a line that calls a device function runs the call, and
+        stops at the next line of the kernel. The stepped thread is not the
+        first of its warp, which lldb-server names when the warp stops."""
+        first = self.run_to_kernel_line("source", "// framed call")
+        thread = next(
+            t for t in self.warp_threads(first) if self.thread_coords(t)[1][0] == 5
+        )
+        self.step_over_gpu_thread(thread, line_number(SOURCE, "// device printf"))
+        self.assert_frame_at(thread.frame[0], SOURCE_STEPS, SOURCE, "// device printf")
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    @expectedFailureAll(
+        "in asynchronous mode, a step that ends at its temporary breakpoint "
+        "leaves the process's selected thread at the first thread that "
+        "lldb-server reports at that breakpoint, which need not be the "
+        "stepped thread; only the command line's handling of the stop event "
+        "selects the thread whose step completed"
+    )
+    def test_next_selects_the_stepped_thread(self):
+        """After `thread select` picks a thread that is not the first of its
+        warp, a `next` of a line without a call leaves that thread as the
+        process's selected thread, which an SB API client in asynchronous
+        mode reads without handling the stop event as the command line
+        does."""
+        self.run_to_kernel_line("source", "// line without call")
+        thread = self.select_gpu_thread(blockidx=[0], threadidx=[5])
+        self.step_over_gpu_thread(thread, line_number(SOURCE, "// framed call"))
+        self.assert_selected_gpu_thread(thread, "after `next`")
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_step_into_noinline_function(self):
+        """`step` on a line that calls a device function stops at the first
+        line of the function, after its prologue, with the kernel as the
+        caller. The function has a stack frame, so its CFA is below the
+        kernel's."""
+        thread = self.run_to_kernel_line("source", "// framed call")
+        self.step_into_gpu_thread(
+            thread, line_number(SOURCE, "// first line of framed callee")
+        )
+        callee, caller = thread.frame[0], thread.frame[1]
+        self.assert_frame_at(callee, FRAMED, SOURCE, "// first line of framed callee")
+        self.assert_after_prologue(callee)
+        self.assert_frame_at(caller, SOURCE_STEPS, SOURCE, "// framed call")
+        self.assertLess(callee.GetCFA(), caller.GetCFA(), "CFAs of Framed and caller")
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    @expectedFailureAll(
+        "lldb cannot order a callee and caller frame that have the same CFA, "
+        "so `step` into such a callee stops at its entry before the prologue"
+    )
+    def test_step_into_callee_with_caller_cfa(self):
+        """A kernel without a stack frame and a function it calls that has
+        none either have the same CFA, because a call leaves the stack pointer
+        as it was. `step` still stops at the first line of the function, after
+        its prologue, and a `step` past the function's last line stops in the
+        kernel."""
+        thread = self.run_to_kernel_line("leaf", "// leaf call")
+        kernel_cfa = thread.frame[0].GetCFA()
+        step = self.start_gpu_step_into(thread)
+        self.wait_for_gpu_step(step)
+        # The frame shape that the test is for, before what the step did.
+        callee, caller = thread.frame[0], thread.frame[1]
+        self.assertEqual(callee.GetFunctionName(), LEAF, f"function after {step}")
+        self.assertEqual(caller.GetFunctionName(), CALLS_LEAF, f"caller after {step}")
+        self.assertEqual(callee.GetCFA(), caller.GetCFA(), "CFAs of Leaf and caller")
+        self.assertEqual(caller.GetCFA(), kernel_cfa, "CFA of CallsLeaf")
+
+        self.assert_gpu_step_complete(
+            thread, step, line_number(SOURCE, "// first line of leaf callee")
+        )
+        self.assert_after_prologue(thread.frame[0])
+        for marker in ("// last line of leaf callee", "// end of leaf callee"):
+            self.step_into_gpu_thread(thread, line_number(SOURCE, marker))
+            self.assert_frame_at(thread.frame[0], LEAF, SOURCE, marker)
+        self.step_into_gpu_thread(thread, line_number(SOURCE, "// after leaf call"))
+        self.assert_frame_at(thread.frame[0], CALLS_LEAF, SOURCE, "// after leaf call")
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_step_on_line_without_call(self):
+        """`step` on a line that calls nothing stops where `next` stops: at
+        the first instruction of the next line."""
+        thread = self.run_to_kernel_line("source", "// line without call")
+        self.step_into_gpu_thread(thread, line_number(SOURCE, "// framed call"))
+        frame = thread.frame[0]
+        self.assert_frame_at(frame, SOURCE_STEPS, SOURCE, "// framed call")
+        self.assertEqual(
+            frame.GetPC(),
+            frame.GetLineEntry().GetStartAddress().GetLoadAddress(self.gpu_target),
+            "PC at the start of the line",
+        )
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_step_over_function_without_debug_info(self):
+        """`step` on a line that calls a function without debug information,
+        such as device printf, runs the call and stops at the next line of
+        the kernel."""
+        thread = self.run_to_kernel_line("source", "// device printf")
+        self.step_into_gpu_thread(thread, line_number(SOURCE, "// after device printf"))
+        self.assert_frame_at(
+            thread.frame[0], SOURCE_STEPS, SOURCE, "// after device printf"
+        )
+        self.continue_gpu_to_exit()
+        self.assert_stdout_contains("thread 0", "thread 31")
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_step_past_function_end(self):
+        """`step` on the last line of a device function returns from it, and
+        stops at the next line of the caller."""
+        thread = self.run_to_kernel_line("source", "// end of framed callee")
+        self.step_into_gpu_thread(thread, line_number(SOURCE, "// device printf"))
+        self.assert_frame_at(thread.frame[0], SOURCE_STEPS, SOURCE, "// device printf")
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_breakpoint_in_other_warp_stops_next(self):
+        """While a `next` runs the GPU, another warp that hits a breakpoint
+        stops the step, and the stop reports the breakpoint. A `continue` then
+        completes the step."""
+        thread, _ = self.run_to_other_warp_wait("other")
+        breakpoint = self.gpu_breakpoint(SOURCE, "// other warp released")
+        step = self.start_gpu_step_over(thread)
+        self.wait_for_gpu_step(step)
+        self.assert_step_interrupted(thread, step)
+        stopped = self.assert_gpu_stop_at_breakpoint(breakpoint)
+        self.assertEqual(
+            {self.thread_coords(t) for t in stopped},
+            {self.thread_coords(t) for t in self.other_warp()},
+            f"threads at {breakpoint}",
+        )
+        self.complete_interrupted_step(thread, step)
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_trap_in_other_warp_stops_next(self):
+        """While a `next` runs the GPU, another warp that runs into a trap
+        stops the step with SIGTRAP. A `continue` then completes the step."""
+        thread, _ = self.run_to_other_warp_wait("other-trap")
+        step = self.start_gpu_step_over(thread)
+        self.wait_for_gpu_step(step)
+        self.assert_step_interrupted(thread, step)
+        others = self.other_warp()
+        self.assertEqual(len(others), 32, self._describe_gpu_threads())
+        trap_line = line_number(SOURCE, "// other warp trap")
+        for other in others:
+            self.assert_stopped_by_signal(other, "SIGTRAP")
+            self.assertIn(
+                trap_line,
+                [frame.GetLineEntry().GetLine() for frame in other.frames],
+                f"lines of the frames of {other.GetName()}",
+            )
+        self.complete_interrupted_step(thread, step)
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_memory_fault_in_other_warp_stops_next(self):
+        """A memory fault in the second warp interrupts the first warp's
+        `next` before the stepped thread leaves its wait loop."""
+        thread, _ = self.run_to_other_warp_wait("other-warp-mmu-fault")
+        step = self.start_gpu_step_over(thread)
+        self.wait_for_gpu_step(step)
+
+        faulting = self.gpu_process.GetSelectedThread()
+        self.assertStopReason(faulting.GetStopReason(), lldb.eStopReasonException)
+        self.assertIn(self.thread_coords(faulting)[1][0], range(32, 64))
+        self.assertRegex(faulting.GetStopDescription(256), "Illegal Address|MMU Fault")
+        self.assert_step_interrupted(thread, step)
+        self.assertEqual(
+            thread.frame[0].GetLineEntry().GetLine(),
+            line_number(SOURCE, "// wait for the other warp"),
+        )
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_temporary_breakpoint_ignored_for_other_warps(self):
+        """The breakpoint that a `next` sets at the branch of the line's loop
+        stops only the stepped thread. The other warp runs the line, and so
+        passes the breakpoint, before it lets the stepped warp leave the loop.
+        The step stops once, on the stepped thread."""
+        thread, release = self.run_to_other_warp_wait("other")
+        self.step_over_gpu_thread(thread, line_number(SOURCE, "// after the wait"))
+        # The other warp stores 2 after it runs the line.
+        self.assertEqual(
+            int.from_bytes(self.read_gpu_memory(release, "global", 4), "little"), 2
+        )
+        coords = self.thread_coords(thread)
+        stopped = [
+            f"{t.GetName()}: {t.GetStopDescription(256)}"
+            for t in self.gpu_process.threads
+            if self.thread_coords(t) != coords
+            and t.GetStopReason() not in (lldb.eStopReasonNone, lldb.eStopReasonInvalid)
+        ]
+        self.assertEqual(stopped, [], f"threads with a stop reason other than {thread}")
         self.continue_gpu_to_exit()

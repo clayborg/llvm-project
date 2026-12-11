@@ -95,10 +95,6 @@ class TestNVGPUSampleMatrixMulStepWarps(MatrixMulTestCase):
         )
         self.finish()
 
-    @expectedFailureAll(
-        "threads that ran during a step keep the breakpoint stop reason of "
-        "the stop before it"
-    )
     def test_moved_threads_lose_breakpoint_stop_reason(self):
         """After one thread steps over a source line, no thread that is no
         longer at the breakpoint reports that it stopped there."""

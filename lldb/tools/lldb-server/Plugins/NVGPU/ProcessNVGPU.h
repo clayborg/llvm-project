@@ -86,6 +86,16 @@ namespace lldb_private::lldb_server {
 /// meanwhile, so a module load is still reported, and the step stays pending
 /// over its dyld stop.
 ///
+/// A resume that steps no warp runs every device, and with them the threads
+/// that the client holds, as it holds all threads but one to run that one to
+/// the temporary breakpoint of a source-level step. The client takes no stop
+/// from a thread that it held, and keeps the stop reason that the thread had
+/// before, unless the stop lists the thread as implicitly resumed. So the next
+/// stop lists each held thread that it still publishes, including the thread
+/// that reports the stop, as when a held thread hits a breakpoint. A resume
+/// from a dyld stop leaves the devices running, so the threads that it holds
+/// are listed too, unless a step is pending over the dyld stop.
+///
 /// Halt reports a stop, as in the other GPU plug-ins, and never suspends the
 /// devices.
 class ProcessNVGPU : public NativeProcessProtocol {
@@ -187,6 +197,8 @@ public:
   /// Mark the GPU process and its threads running, notify the delegate, then
   /// resume GPU execution: step the warp of the first thread that
   /// \a resume_actions steps, if any, and resume every device otherwise.
+  /// A resume that runs every device records the threads that
+  /// \a resume_actions holds, for the next stop to list as implicitly resumed.
   /// Without a debugger API, report a stop on the fallback thread again
   /// instead of resuming. If a call into the API fails,
   /// report the failure through the handler from SetDebuggerAPIFaultHandler
@@ -200,7 +212,9 @@ public:
   Status Resume(const ResumeActionList &resume_actions) override;
 
   /// Report that the GPU stopped: mark the threads that still run as stopped,
-  /// and change the state of the process to stopped, which tells the client.
+  /// list as implicitly resumed the published threads that the last resume
+  /// held while every device ran, and change the state of the process to
+  /// stopped, which tells the client.
   /// As in the other GPU plug-ins, this does not suspend the devices, which the
   /// driver or Interrupt must already have done.
   ///
@@ -609,6 +623,10 @@ private:
   ///     An error if the debugger API fails to resume a device.
   llvm::Error ResumeDevices(const CUDBGAPI_st &api);
 
+  /// Add to m_held_tids each published thread that \a resume_actions neither
+  /// runs nor steps, for a resume that runs every device.
+  void RecordHeldThreads(const ResumeActionList &resume_actions);
+
   /// A step of one warp, from the resume that submits it to the event that
   /// ends it.
   struct WarpStep {
@@ -753,6 +771,11 @@ private:
 
   /// The step that StepWarp submitted, until the event that ends it.
   std::optional<WarpStep> m_pending_step;
+
+  /// The threads that the last resume held while every device ran, until
+  /// Halt lists them as implicitly resumed. Empty after a resume that steps a
+  /// warp, whose stop lists the threads that ran with the step instead.
+  llvm::DenseSet<lldb::tid_t> m_held_tids;
 
   lldb::tid_t m_next_warp_id = 1;
 

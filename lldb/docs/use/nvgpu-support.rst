@@ -496,6 +496,40 @@ A step ends early when it has no thread to complete for:
 If the driver refuses to start a step, the GPU stops with an exception that
 says which warp could not be stepped. The GPU stays stopped and usable.
 
+Stepping GPU threads by source line
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``thread step-over`` and ``thread step-in`` (``next`` and ``step``) step the
+selected GPU thread over its source line, to the next line that it runs.
+``next`` runs the device functions that the line calls. ``step`` stops in a
+called function that has debug information, at its first line after the
+prologue, and runs a function without debug information, such as device
+``printf``, as ``next`` does. A step past the last line of a device function
+stops at the next line of its caller. A step past the last line of a kernel's
+last warp stops the GPU with signal ``SIGSTOP``, as a step of its last
+instruction does.
+
+LLDB runs the stepped thread to the line's next branch, or to its end, with a
+temporary breakpoint that stops only that thread, and steps the branch by
+instruction. While it runs to that breakpoint, lldb-server resumes all
+devices, so the other warps run too. If another thread hits a breakpoint or
+raises an exception, LLDB reports the stop on that thread. After a recoverable
+stop, such as a breakpoint or a compiled-in trap (``__trap()``), use
+``continue`` to finish the interrupted step. A GPU memory fault or other GPU
+error can prevent the step from completing. Source-line steps need CUDA
+debugger API 13.2.171 or newer, as instruction steps do.
+
+For asynchronous SB API clients, when a source-line step completes at its
+temporary breakpoint, ``process.GetSelectedThread()`` can return the first
+thread lldb-server reports there. For example, after stepping lane 5, lane 0
+may be selected. Keep the ``SBThread`` for the stepped lane and reselect it
+with ``process.SetSelectedThread(thread)`` before using the selected thread
+for the next step.
+
+``step`` into a function that has the same CFA as its caller, such as a
+function without a stack frame called from a kernel without one, stops at the
+function's entry, before its prologue.
+
 Running the tests
 ^^^^^^^^^^^^^^^^^
 
