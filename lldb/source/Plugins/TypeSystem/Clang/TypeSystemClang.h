@@ -69,13 +69,14 @@ public:
 
 /// The implementation of lldb::Type's m_payload field for TypeSystemClang.
 class TypePayloadClang {
-  /// The payload is used for typedefs and ptrauth types.
+  /// The payload is used for typedefs, ptrauth types, and pointer types.
   /// For typedefs, the Layout is as follows:
   /// \verbatim
   /// bit 0..30 ... Owning Module ID.
   /// bit 31 ...... IsCompleteObjCClass.
   /// \endverbatim
   /// For ptrauth types, we store the PointerAuthQualifier as an opaque value.
+  /// For pointer types, we store the target address space ID of the pointee.
   Type::Payload m_payload = 0;
 
 public:
@@ -673,6 +674,8 @@ public:
 
   bool IsMemberFunctionPointerType(lldb::opaque_compiler_type_t type) override;
 
+  bool IsMemberDataPointerType(lldb::opaque_compiler_type_t type) override;
+
   bool IsBlockPointerType(lldb::opaque_compiler_type_t type,
                           CompilerType *function_pointer_type_ptr) override;
 
@@ -717,6 +720,11 @@ public:
   bool IsTypedefType(lldb::opaque_compiler_type_t type) override;
 
   bool IsVoidType(lldb::opaque_compiler_type_t type) override;
+
+  bool HasPointerAuthQualifier(lldb::opaque_compiler_type_t type) override;
+
+  std::optional<lldb::addr_space_t>
+  GetTargetAddressSpace(lldb::opaque_compiler_type_t type) const override;
 
   bool CanPassInRegisters(const CompilerType &type) override;
 
@@ -797,6 +805,10 @@ public:
 
   CompilerType AddPtrAuthModifier(lldb::opaque_compiler_type_t type,
                                   uint32_t payload) override;
+
+  llvm::Expected<CompilerType>
+  AddAddressSpaceModifier(lldb::opaque_compiler_type_t type,
+                          lldb::addr_space_t address_space) override;
 
   CompilerType AddVolatileModifier(lldb::opaque_compiler_type_t type) override;
 

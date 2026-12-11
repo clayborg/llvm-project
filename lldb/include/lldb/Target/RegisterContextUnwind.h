@@ -13,10 +13,10 @@
 
 #include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Symbol/UnwindPlan.h"
-#include "lldb/Target/AddressSpec.h"
 #include "lldb/Target/RegisterContext.h"
 #include "lldb/Target/RegisterNumber.h"
 #include "lldb/Target/UnwindLLDB.h"
+#include "lldb/Utility/ProcessAddress.h"
 #include "lldb/lldb-private.h"
 
 namespace lldb_private {
@@ -198,7 +198,7 @@ private:
   // Get the Frame Address register, and its address space, for a given frame.
   bool ReadFrameAddress(lldb::RegisterKind register_kind,
                         const UnwindPlan::Row::FAValue &fa,
-                        AddressSpec &address);
+                        ProcessAddress &address);
 
   std::shared_ptr<const UnwindPlan> GetFastUnwindPlanForFrame();
 
@@ -232,8 +232,8 @@ private:
                                   // nonvolatile regs?
   int m_frame_type;               // enum FrameType
 
-  AddressSpec m_cfa;
-  AddressSpec m_afa;
+  ProcessAddress m_cfa;
+  ProcessAddress m_afa;
   lldb_private::Address m_start_pc;
   lldb_private::Address m_current_pc;
 

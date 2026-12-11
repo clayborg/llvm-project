@@ -148,8 +148,10 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
             self.assertSuccess(address.GetError(), f"&{array}[{index}]")
             self.assertEqual(address.Dereference().GetValueAsSigned(), expected)
             error = lldb.SBError()
-            data = gpu_process.ReadMemoryFromSpec(
-                lldb.SBAddressSpec(address.GetValueAsUnsigned(), "generic", wave),
+            generic = gpu_process.GetAddressSpaceID("generic", error)
+            self.assertSuccess(error, "generic address space")
+            data = gpu_process.ReadMemory(
+                lldb.SBProcessAddress(address.GetValueAsUnsigned(), generic, wave),
                 4,
                 error,
             )

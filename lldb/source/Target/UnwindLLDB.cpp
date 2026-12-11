@@ -38,15 +38,14 @@ UnwindLLDB::UnwindLLDB(Thread &thread)
   }
 }
 
-AddressSpec
+ProcessAddress
 UnwindLLDB::ConcreteRegisterLocation::GetAddress(Thread &thread) const {
   if (type != eRegisterSavedAtMemoryLocation)
     return LLDB_INVALID_ADDRESS;
   if (location.target_memory.address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID)
     return location.target_memory.addr;
-  return AddressSpec(location.target_memory.addr,
-                     location.target_memory.address_space,
-                     thread.shared_from_this());
+  return ProcessAddress(location.target_memory.addr,
+                        location.target_memory.address_space, thread.GetID());
 }
 
 uint32_t UnwindLLDB::DoGetFrameCount() {

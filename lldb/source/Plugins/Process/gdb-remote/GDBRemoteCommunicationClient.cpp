@@ -1301,6 +1301,34 @@ GDBRemoteCommunicationClient::GetProcessStandaloneBinaries() {
   return m_binary_addresses;
 }
 
+std::vector<AddressSpaceInfo> GDBRemoteCommunicationClient::GetAddressSpaces() {
+  if (!m_supports_address_spaces)
+    return {};
+
+  StringExtractorGDBRemote response;
+  response.SetResponseValidatorToJSON();
+  if (SendPacketAndWaitForResponse("jAddressSpacesInfo", response) !=
+      PacketResult::Success)
+    return {};
+
+  if (response.IsUnsupportedResponse() || response.IsErrorResponse()) {
+    m_supports_address_spaces = false;
+    return {};
+  }
+
+  llvm::Expected<std::vector<AddressSpaceInfo>> info =
+      llvm::json::parse<std::vector<AddressSpaceInfo>>(response.Peek(),
+                                                       "AddressSpaceInfo");
+  if (info)
+    return std::move(*info);
+
+  Log *log = GetLog(GDBRLog::Process);
+  LLDB_LOG_ERROR(log, info.takeError(),
+                 "malformed jAddressSpacesInfo response '{1}': {0}",
+                 response.GetStringRef());
+  return {};
+}
+
 bool GDBRemoteCommunicationClient::GetGDBServerVersion() {
   if (m_qGDBServerVersion_is_valid == eLazyBoolCalculate) {
     m_gdb_server_name.clear();
@@ -4615,43 +4643,6 @@ llvm::Expected<int> GDBRemoteCommunicationClient::KillProcess(lldb::pid_t pid) {
 
 void GDBRemoteCommunicationClient::SetFilePassingFD(int fd) {}
 
-
-std::vector<AddressSpaceInfo> 
-GDBRemoteCommunicationClient::GetAddressSpaces() {
-  // Get JSON information containing information about the process address 
-  // spaces.
-  if (!m_supports_address_spaces)
-    return {};
-
-  StringExtractorGDBRemote response;
-  response.SetResponseValidatorToJSON();
-  if (SendPacketAndWaitForResponse("jAddressSpacesInfo", response) ==
-      PacketResult::Success) {
-    if (response.IsUnsupportedResponse()) {
-      m_supports_address_spaces = false;
-      return {};
-    }
-    if (response.IsErrorResponse()) {
-      Debugger::ReportError(response.GetStatus().AsCString());
-      return {};
-    }
-    if (llvm::Expected<std::vector<AddressSpaceInfo>> info =
-            llvm::json::parse<std::vector<AddressSpaceInfo>>(response.Peek(),
-                                                             "AddressSpaceInfo")) {
-      return std::move(*info);
-    } else {
-      // We don't show JSON parsing errors to the user because they won't
-      // make sense to them.
-      llvm::consumeError(info.takeError());
-      Debugger::ReportError(
-          llvm::formatv("malformed jAddressSpacesInfo response packet. {0}",
-                        response.GetStringRef()));
-    }
-  }
-  return {};
-}
-
-
 llvm::Expected<lldb::addr_t> GDBRemoteCommunicationClient::ConvertAddressSpace(
     lldb::addr_t addr, uint64_t from_space, uint64_t to_space,
     std::optional<lldb::tid_t> tid) {
@@ -4683,56 +4674,4 @@ llvm::Expected<lldb::addr_t> GDBRemoteCommunicationClient::ConvertAddressSpace(
   if (converted == LLDB_INVALID_ADDRESS || response.GetBytesLeft())
     return llvm::createStringError("malformed qConvertAddressSpace response");
   return converted;
-}
-
-size_t GDBRemoteCommunicationClient::ReadMemory(
-    ProcessGDBRemote *process, const AddressSpec &addr_spec, 
-    const AddressSpaceInfo &info, void *buf, size_t size, Status &error) {
-  // Make sure this packet is supported.
-  if (!m_supports_address_spaces) {
-    error = Status::FromErrorString("address spaces are not supported");
-    return 0;
-  }
-  StreamString packet;
-  packet.PutCString("qMemRead:");
-  packet.PutCString("addr:");
-  packet.PutHex64(addr_spec.GetValue());
-  packet.PutChar(';');
-  packet.PutCString("space:");
-  packet.PutHex64(info.value);
-  packet.PutChar(';');
-  packet.PutCString("length:");
-  packet.PutHex64(size);
-  packet.PutChar(';');
-  if (info.is_thread_specific) {
-    llvm::Expected<lldb::ThreadSP> thread = addr_spec.GetThread();
-    if (!thread) {
-      error = Status::FromError(thread.takeError());
-      return 0;
-    }
-    // An AddressSpec without a thread is not an error. Leave out the tid and
-    // let the server decide whether it can read the space without one.
-    if (*thread) {
-      packet.PutCString("tid:");
-      packet.PutHex64((*thread)->GetID());
-      packet.PutChar(';');
-    }
-  }
-
-  StringExtractorGDBRemote response;
-  if (SendPacketAndWaitForResponse(packet.GetString(), response) ==
-      PacketResult::Success) {
-    if (response.IsUnsupportedResponse()) {
-      m_supports_address_spaces = false;
-      error = Status::FromErrorString("address spaces are not supported");
-    } else if (response.IsErrorResponse()) {
-      error = response.GetStatus();
-    } else {
-      return response.GetHexBytes(
-          llvm::MutableArrayRef<uint8_t>((uint8_t *)buf, size), '\xdd');
-    }
-  } else {
-    error = Status::FromErrorString("failed to send qMemRead packet");
-  }
-  return 0;
 }

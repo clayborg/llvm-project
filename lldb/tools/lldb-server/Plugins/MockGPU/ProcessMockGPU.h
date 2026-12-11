@@ -79,7 +79,7 @@ class Manager : public NativeProcessProtocol::Manager {
 
   Status Kill() override;
 
-  Status ReadMemory(lldb::addr_t addr, void *buf, size_t size,
+  Status ReadMemory(const ProcessAddress &process_addr, void *buf, size_t size,
                     size_t &bytes_read) override;
 
   std::vector<AddressSpaceInfo> GetAddressSpaces() override;
@@ -87,10 +87,6 @@ class Manager : public NativeProcessProtocol::Manager {
   llvm::Expected<lldb::addr_t>
   ConvertAddressSpace(lldb::addr_t addr, uint64_t from_space, uint64_t to_space,
                       NativeThreadProtocol *thread) override;
-
-  Status ReadMemoryWithSpace(lldb::addr_t addr, uint64_t addr_space, 
-                             NativeThreadProtocol *thread, void *buf, 
-                             size_t size, size_t &bytes_read) override;
 
   Status WriteMemory(lldb::addr_t addr, const void *buf, size_t size,
                      size_t &bytes_written) override;

@@ -109,6 +109,7 @@ public:
 
     eServerPacketType_jThreadsInfo,
     eServerPacketType_jThreadExtendedInfo,
+    eServerPacketType_jAddressSpacesInfo,
     eServerPacketType_qsThreadInfo,
     eServerPacketType_qfThreadInfo,
     eServerPacketType_qGetPid,
@@ -133,7 +134,6 @@ public:
 
     eServerPacketType_jSignalsInfo,
     eServerPacketType_jModulesInfo,
-    eServerPacketType_jAddressSpacesInfo,
 
     eServerPacketType_vAttach,
     eServerPacketType_vAttachWait,
@@ -196,7 +196,6 @@ public:
     // LLDB extension packets
     eServerPacketType_jLLDBSettings,
 
-    eServerPacketType_qMemRead, // Read memory with address space.
     eServerPacketType_qConvertAddressSpace,
 
   };

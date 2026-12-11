@@ -105,15 +105,8 @@ void GDBRemoteCommunicationServerLLGS::RegisterPacketHandlers() {
   RegisterMemberFunctionHandler(StringExtractorGDBRemote::eServerPacketType__m,
                                 &GDBRemoteCommunicationServerLLGS::Handle__m);
   RegisterMemberFunctionHandler(
-    StringExtractorGDBRemote::eServerPacketType_qMemRead,
-    &GDBRemoteCommunicationServerLLGS::Handle_qMemRead);
-  RegisterMemberFunctionHandler(
-    StringExtractorGDBRemote::eServerPacketType_jAddressSpacesInfo,
-    &GDBRemoteCommunicationServerLLGS::Handle_jAddressSpacesInfo);
-  RegisterMemberFunctionHandler(
       StringExtractorGDBRemote::eServerPacketType_qConvertAddressSpace,
       &GDBRemoteCommunicationServerLLGS::Handle_qConvertAddressSpace);
-                                
   RegisterMemberFunctionHandler(StringExtractorGDBRemote::eServerPacketType_p,
                                 &GDBRemoteCommunicationServerLLGS::Handle_p);
   RegisterMemberFunctionHandler(StringExtractorGDBRemote::eServerPacketType_P,
@@ -176,6 +169,9 @@ void GDBRemoteCommunicationServerLLGS::RegisterPacketHandlers() {
   RegisterMemberFunctionHandler(
       StringExtractorGDBRemote::eServerPacketType_jThreadExtendedInfo,
       &GDBRemoteCommunicationServerLLGS::Handle_jThreadExtendedInfo);
+  RegisterMemberFunctionHandler(
+      StringExtractorGDBRemote::eServerPacketType_jAddressSpacesInfo,
+      &GDBRemoteCommunicationServerLLGS::Handle_jAddressSpacesInfo);
   RegisterMemberFunctionHandler(
       StringExtractorGDBRemote::eServerPacketType_qWatchpointSupportInfo,
       &GDBRemoteCommunicationServerLLGS::Handle_qWatchpointSupportInfo);
@@ -2786,6 +2782,25 @@ GDBRemoteCommunicationServerLLGS::Handle_memory_read(
     return SendOKResponse();
   }
 
+  // Optional "address_space:<hex-id>;" suffix, with "thread:<hex-tid>;" for a
+  // thread specific address space (see the "address-spaces" feature).
+  lldb::addr_space_t address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
+  std::optional<lldb::tid_t> tid;
+  if (m_address_space_suffix_supported && packet.GetBytesLeft() > 0 &&
+      packet.GetChar() == ';') {
+    llvm::StringRef name, value;
+    while (packet.GetNameColonValue(name, value)) {
+      if (name == "address_space" && value.getAsInteger(16, address_space))
+        return SendIllFormedResponse(packet, "invalid address_space suffix");
+      if (name == "thread") {
+        lldb::tid_t parsed_tid = LLDB_INVALID_THREAD_ID;
+        if (value.getAsInteger(16, parsed_tid))
+          return SendIllFormedResponse(packet, "invalid thread suffix");
+        tid = parsed_tid;
+      }
+    }
+  }
+
   // Allocate the response buffer.
   std::string buf(byte_count, '\0');
   if (buf.empty())
@@ -2794,11 +2809,13 @@ GDBRemoteCommunicationServerLLGS::Handle_memory_read(
   // Retrieve the process memory.
   size_t bytes_read = 0;
   Status error = m_current_process->ReadMemoryWithoutTrap(
-      read_addr, &buf[0], byte_count, bytes_read);
-  LLDB_LOG(
-      log,
-      "ReadMemoryWithoutTrap({0}) read {1} of {2} requested bytes (error: {3})",
-      read_addr, byte_count, bytes_read, error);
+      ProcessAddress(read_addr, address_space, tid), &buf[0], byte_count,
+      bytes_read);
+  LLDB_LOG(log,
+           "read {2} of {1} requested bytes at {0:x} in address_space {4} "
+           "thread {5} (error: {3})",
+           read_addr, byte_count, bytes_read, error, address_space,
+           tid ? *tid : LLDB_INVALID_THREAD_ID);
   if (bytes_read == 0)
     return SendErrorResponse(0x08);
 
@@ -4405,81 +4422,6 @@ GDBRemoteCommunicationServerLLGS::Handle_jAddressSpacesInfo(
   return SendPacketNoLock(response.GetString());
 }
 
-GDBRemoteCommunication::PacketResult
-GDBRemoteCommunicationServerLLGS::Handle_qMemRead(
-    StringExtractorGDBRemote &packet) {
-
-  // Ensure we have a process.
-  if (!m_current_process ||
-      (m_current_process->GetID() == LLDB_INVALID_PROCESS_ID)) {
-    Log *log = GetLog(LLDBLog::Process);
-    LLDB_LOGF(
-        log,
-        "GDBRemoteCommunicationServerLLGS::%s failed, no process available",
-        __FUNCTION__);
-    return SendErrorResponse(Status::FromErrorString("invalid process"));        
-  }
-
-  // We are expecting
-  // qMemRead:<key>:<value>;<key>:<value>;...[;<key>:<value>;]
-
-  llvm::StringRef key;
-  llvm::StringRef value;
-  std::optional<lldb::addr_t> addr;
-  std::optional<uint64_t> space;
-  std::optional<uint64_t> length;
-  NativeThreadProtocol *thread = nullptr;
-
-  Log *log = GetLog(GDBRLog::Plugin);
-
-  packet.SetFilePos(::strlen("qMemRead:"));
-  uint64_t uval64;
-  while (packet.GetNameColonValue(key, value)) {
-    LLDB_LOG(log, "qMemRead key = \"{0}\", value = \"{1}\"", key, value);
-    if (key == "addr") {
-      if (value.getAsInteger(16, uval64))
-        return SendIllFormedResponse(packet, "invalid address value");
-      addr = uval64;
-    } else if (key == "length") {
-      if (value.getAsInteger(16, uval64))
-        return SendIllFormedResponse(packet, "invalid length value");
-      length = uval64;
-    } else if (key == "space") {
-      if (value.getAsInteger(16, uval64))
-        return SendIllFormedResponse(packet, "invalid address space value");
-      space = uval64;
-    } else if (key == "tid") {
-      if (value.getAsInteger(16, uval64))
-        return SendIllFormedResponse(packet, "invalid tid value");
-      thread = m_current_process->GetThreadByID(uval64);
-      if (!thread)
-        return SendErrorResponse(
-            Status::FromErrorString("Invalid thread ID"));
-    }
-  }
-
-  if (!addr)
-    return SendErrorResponse(
-        Status::FromErrorString("missing required \"addr\" key/value pair"));
-  if (!length)
-    return SendErrorResponse(
-        Status::FromErrorString("missing required \"length\" key/value pair"));
-
-  StreamGDBRemote response;
-  size_t bytes_read = 0;
-  std::string buf(*length, '\0');
-
-  Status error = m_current_process->ReadMemoryWithSpace(*addr, 
-                                                        space.value_or(0), 
-                                                        thread, buf.data(), 
-                                                        *length, bytes_read);
-  if (error.Fail())
-    return SendErrorResponse(error);
-
-  response.PutBytesAsRawHex8(buf.data(), bytes_read);
-  return SendPacketNoLock(response.GetString());
-}
-
 // qConvertAddressSpace:addr:<hex>;from:<hex>;to:<hex>;[tid:<hex>;]
 // Replies with the address, in hex, of the same memory in address space "to".
 GDBRemoteCommunication::PacketResult
@@ -4851,8 +4793,10 @@ std::vector<std::string> GDBRemoteCommunicationServerLLGS::HandleFeatures(
     ret.push_back("gpu-plugins+");
   if (bool(plugin_features & Extension::lldb_settings))
     ret.push_back("lldb-settings+");
-  if (bool(plugin_features & Extension::address_spaces))
+  if (bool(plugin_features & Extension::address_spaces)) {
     ret.push_back("address-spaces+");
+    m_address_space_suffix_supported = true;
+  }
 
   // check for client features
   m_extensions_supported = {};

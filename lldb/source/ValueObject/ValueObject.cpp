@@ -25,6 +25,7 @@
 #include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Symbol/Type.h"
 #include "lldb/Symbol/Variable.h"
+#include "lldb/Target/ABI.h"
 #include "lldb/Target/ExecutionContext.h"
 #include "lldb/Target/Language.h"
 #include "lldb/Target/LanguageRuntime.h"
@@ -737,6 +738,19 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
         size_t bytes_read =
             target->ReadMemory(target_addr, heap_buf_ptr->GetBytes(), bytes,
                                error, /*force_live_memory=*/true);
+        if (!error.Success()) {
+          // The live read failed. Fall back to the object file's read-only
+          // sections, but keep the live-memory error to report if the fallback
+          // fails too.
+          Status file_error;
+          size_t file_bytes_read =
+              target->ReadMemory(target_addr, heap_buf_ptr->GetBytes(), bytes,
+                                 file_error, /*force_live_memory=*/false);
+          if (file_error.Success() || file_bytes_read > 0) {
+            bytes_read = file_bytes_read;
+            error = std::move(file_error);
+          }
+        }
         if (error.Success() || bytes_read > 0) {
           data.SetData(data_sp);
           return bytes_read;
@@ -1625,6 +1639,51 @@ ValueObject::GetAddressOf(bool scalar_is_load_address) {
   llvm_unreachable("Unhandled value type!");
 }
 
+std::optional<addr_t> ValueObject::GetStrippedPointerValue(addr_t address) {
+  if (GetCompilerType().HasPointerAuthQualifier()) {
+    ExecutionContext exe_ctx(GetExecutionContextRef());
+    if (Process *process = exe_ctx.GetProcessPtr())
+      if (ABISP abi_sp = process->GetABI())
+        return abi_sp->FixCodeAddress(address);
+  }
+  return std::nullopt;
+}
+
+static lldb::addr_space_t GetPointeeAddressSpace(const CompilerType &type) {
+  CompilerType pointee;
+  if (!type.IsPointerOrReferenceType(&pointee))
+    return LLDB_DEFAULT_ADDRESS_SPACE_ID;
+  return pointee.GetTargetAddressSpace().value_or(
+      LLDB_DEFAULT_ADDRESS_SPACE_ID);
+}
+
+ValueObject::AddrAndType
+ValueObject::MapPointerToLoadAddress(AddrAndType pointer) {
+  if (pointer.address == LLDB_INVALID_ADDRESS ||
+      pointer.type != eAddressTypeLoad)
+    return pointer;
+  CompilerType type = GetCompilerType();
+  if (!type.IsPointerOrReferenceType())
+    return pointer;
+  ExecutionContext exe_ctx(GetExecutionContextRef());
+  if (Process *process = exe_ctx.GetProcessPtr()) {
+    llvm::Expected<ProcessAddress> load_addr = process->PointerToLoadAddress(
+        pointer.address, GetPointeeAddressSpace(type));
+    if (load_addr) {
+      // AddrAndType only represents default-space load addresses; reject
+      // addresses in non-default spaces without a flat aperture.
+      pointer.address = load_addr->IsInDefaultAddressSpace()
+                            ? load_addr->GetValue()
+                            : LLDB_INVALID_ADDRESS;
+    } else {
+      LLDB_LOG_ERROR(GetLog(LLDBLog::Types), load_addr.takeError(),
+                     "Unable to map pointer to load address: {0}");
+      pointer.address = LLDB_INVALID_ADDRESS;
+    }
+  }
+  return pointer;
+}
+
 lldb::addr_space_t ValueObject::GetAddressSpace() {
   return m_value.GetAddressSpaceId().value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID);
 }
@@ -1650,14 +1709,18 @@ ValueObject::AddrAndType ValueObject::GetPointerValue() {
   case Value::ValueType::Invalid:
     return {};
   case Value::ValueType::Scalar:
-    return {m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS),
-            GetAddressTypeOfChildren()};
+    return MapPointerToLoadAddress(
+        {m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS),
+         GetAddressTypeOfChildren()});
 
   case Value::ValueType::HostAddress:
   case Value::ValueType::LoadAddress:
   case Value::ValueType::FileAddress: {
     lldb::offset_t data_offset = 0;
-    return {m_data.GetAddress(&data_offset), GetAddressTypeOfChildren()};
+    addr_t address = m_data.GetAddress(&data_offset);
+    if (auto stripped = GetStrippedPointerValue(address))
+      address = *stripped;
+    return MapPointerToLoadAddress({address, GetAddressTypeOfChildren()});
   }
   }
 
@@ -2903,10 +2966,12 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
               process_sp->GetPointeeAddressSpace();
           if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID &&
               address_space != pointee_space) {
+            std::optional<lldb::tid_t> tid;
+            if (Thread *thread = exe_ctx.GetThreadPtr())
+              tid = thread->GetID();
             llvm::Expected<lldb::addr_t> converted =
                 process_sp->ConvertAddressSpace(
-                    AddressSpec(addr, address_space, exe_ctx.GetThreadSP()),
-                    pointee_space);
+                    ProcessAddress(addr, address_space, tid), pointee_space);
             if (converted) {
               addr = *converted;
             } else {
@@ -2915,6 +2980,22 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
                              "can't convert the address of {1}: {0}",
                              GetName());
               pointee_in_own_space = true;
+            }
+          }
+        }
+
+        // The resulting pointer holds the target's pointer encoding of addr.
+        if (address_type == eAddressTypeLoad && !pointee_in_own_space) {
+          if (Process *process = exe_ctx.GetProcessPtr()) {
+            llvm::Expected<ProcessAddress> ptr_addr =
+                process->LoadAddressToPointer(
+                    addr, GetCompilerType().GetTargetAddressSpace().value_or(
+                              LLDB_DEFAULT_ADDRESS_SPACE_ID));
+            if (ptr_addr)
+              addr = ptr_addr->GetValue();
+            else {
+              error = Status::FromError(ptr_addr.takeError());
+              return ValueObjectSP();
             }
           }
         }
@@ -3581,6 +3662,9 @@ lldb::ValueObjectSP ValueObject::CreateValueObjectFromExpression(
 lldb::ValueObjectSP ValueObject::CreateValueObjectFromAddress(
     llvm::StringRef name, uint64_t address, const ExecutionContext &exe_ctx,
     CompilerType type, bool do_deref) {
+  if (do_deref)
+    if (Process *process = exe_ctx.GetProcessPtr())
+      address = process->FixAnyAddress(address);
   if (type) {
     CompilerType pointer_type(type.GetPointerType());
     if (!do_deref)

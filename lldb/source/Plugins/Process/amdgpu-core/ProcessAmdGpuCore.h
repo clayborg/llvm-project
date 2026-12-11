@@ -64,16 +64,13 @@ protected:
   bool DoUpdateThreadList(lldb_private::ThreadList &old_thread_list,
                           lldb_private::ThreadList &new_thread_list) override;
 
-  // Bring base class DoReadMemory overloads into scope
-  // so that it won't be hidden by the DoReadMemory() override below
-  using ProcessElfEmbeddedCore::DoReadMemory;
   llvm::Expected<lldb::addr_t>
-  ConvertAddressSpace(const lldb_private::AddressSpec &addr_spec,
+  ConvertAddressSpace(const lldb_private::ProcessAddress &addr,
                       lldb::addr_space_t to_space) override;
 
-  size_t DoReadMemory(const lldb_private::AddressSpec &addr_spec,
-                      const lldb_private::AddressSpaceInfo &info, void *buf,
-                      size_t size, lldb_private::Status &error) override;
+  size_t DoReadMemory(const lldb_private::ProcessAddress &process_addr,
+                      void *buf, size_t size,
+                      lldb_private::Status &error) override;
 
 private:
   bool initRocm();

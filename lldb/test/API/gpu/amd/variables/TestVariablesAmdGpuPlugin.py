@@ -174,8 +174,10 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
                 f"&{array}[{index}] == {pointer}",
             )
             error = lldb.SBError()
-            data = self.gpu_process.ReadMemoryFromSpec(
-                lldb.SBAddressSpec(address, "generic", lane_1), 4, error
+            generic = self.gpu_process.GetAddressSpaceID("generic", error)
+            self.assertSuccess(error, "generic address space")
+            data = self.gpu_process.ReadMemory(
+                lldb.SBProcessAddress(address, generic, lane_1), 4, error
             )
             self.assertSuccess(error, f"read &{array}[{index}] as generic")
             self.assertEqual(int.from_bytes(data, "little"), expected)

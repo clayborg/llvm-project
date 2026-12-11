@@ -383,6 +383,7 @@ bool ProcessAmdGpuCore::initRocm() {
   // Pointers without an address space hold generic (flat) addresses.
   m_address_spaces.push_back({"generic", (uint64_t)DW_ASPACE_AMDGPU::generic,
                               /*is_thread_specific=*/true,
+                              /*flat_aperture=*/std::nullopt,
                               /*is_pointee_default=*/true});
   m_address_spaces.push_back({"region", (uint64_t)DW_ASPACE_AMDGPU::region,
                               /*is_thread_specific=*/false});
@@ -731,35 +732,51 @@ bool ProcessAmdGpuCore::DoUpdateThreadList(ThreadList &,
   return ret;
 }
 
-size_t
-ProcessAmdGpuCore::DoReadMemory(const lldb_private::AddressSpec &addr_spec,
-                                const lldb_private::AddressSpaceInfo &info,
-                                void *buf, size_t size,
-                                lldb_private::Status &error) {
+size_t ProcessAmdGpuCore::DoReadMemory(const ProcessAddress &process_addr,
+                                       void *buf, size_t size, Status &error) {
+  if (process_addr.IsInDefaultAddressSpace())
+    return ProcessElfEmbeddedCore::DoReadMemory(process_addr, buf, size, error);
+
   Log *log = GetLog(LLDBLog::Process);
-  // Use the resolved space: an AddressSpec made from a space name, as
-  // `memory read --space` makes, has no space ID.
+  const lldb::addr_t addr = process_addr.GetValue();
+  const lldb::addr_space_t addr_space = process_addr.GetAddressSpace();
   LLDB_LOGF(log,
             "ProcessAmdGpuCore::DoReadMemory(addr=0x%" PRIx64
             ", space_id=%" PRIu64 ", size=%zu)",
-            addr_spec.GetValue(), info.value, size);
+            addr, addr_space, size);
 
   amd_dbgapi_address_space_id_t address_space_id;
   llvm::Error err = RunAmdDbgApiCommand([&] {
     return amd_dbgapi_dwarf_address_space_to_address_space(
-        m_architecture_id, info.value, &address_space_id);
+        m_architecture_id, addr_space, &address_space_id);
   });
   if (err) {
     std::string err_str = llvm::toString(std::move(err));
     LLDB_LOGF(log,
               "ProcessAmdGpuCore::DoReadMemory failed to convert DWARF address "
               "space %" PRIu64 ": %s",
-              info.value, err_str.c_str());
+              addr_space, err_str.c_str());
     error = Status::FromErrorString(err_str.c_str());
     return 0;
   }
 
-  ThreadSP cur_thread_sp = Process::m_thread_list_real.GetSelectedThread();
+  // A thread-specific address space is read as the given thread sees it, or
+  // the selected thread if none is given.
+  ThreadSP cur_thread_sp;
+  if (std::optional<lldb::tid_t> tid = process_addr.GetThreadID()) {
+    cur_thread_sp = GetThreadList().FindThreadByID(*tid);
+    if (!cur_thread_sp) {
+      LLDB_LOGF(log,
+                "ProcessAmdGpuCore::DoReadMemory failed: invalid thread ID "
+                "0x%" PRIx64,
+                *tid);
+      error = Status::FromErrorStringWithFormat("invalid thread ID 0x%" PRIx64,
+                                                *tid);
+      return 0;
+    }
+  } else {
+    cur_thread_sp = Process::m_thread_list_real.GetSelectedThread();
+  }
   if (!cur_thread_sp) {
     LLDB_LOGF(log,
               "ProcessAmdGpuCore::DoReadMemory failed: no selected thread");
@@ -774,14 +791,14 @@ ProcessAmdGpuCore::DoReadMemory(const lldb_private::AddressSpec &addr_spec,
 
   err = RunAmdDbgApiCommand([&] {
     return amd_dbgapi_read_memory(m_gpu_pid, wave_id, lane_id, address_space_id,
-                                  addr_spec.GetValue(), &size, buf);
+                                  addr, &size, buf);
   });
   if (err) {
     std::string err_str = llvm::toString(std::move(err));
     LLDB_LOGF(log,
               "ProcessAmdGpuCore::DoReadMemory amd_dbgapi_read_memory failed "
               "(addr=0x%" PRIx64 ", size=%zu): %s",
-              addr_spec.GetValue(), size, err_str.c_str());
+              addr, size, err_str.c_str());
     error = Status::FromErrorString(err_str.c_str());
     return 0;
   }
@@ -791,17 +808,18 @@ ProcessAmdGpuCore::DoReadMemory(const lldb_private::AddressSpec &addr_spec,
 
 // Converts with dbgapi in the wave and lane DoReadMemory reads in: the thread
 // the address belongs to, else the selected thread, and lane 0.
-llvm::Expected<lldb::addr_t> ProcessAmdGpuCore::ConvertAddressSpace(
-    const lldb_private::AddressSpec &addr_spec, lldb::addr_space_t to_space) {
+llvm::Expected<lldb::addr_t>
+ProcessAmdGpuCore::ConvertAddressSpace(const ProcessAddress &addr,
+                                       lldb::addr_space_t to_space) {
   llvm::Expected<AddressSpaceInfo> from_info =
-      addr_spec.GetAddressSpaceInfo(*this);
+      GetAddressSpaceInfo(addr.GetAddressSpace());
   if (!from_info)
     return from_info.takeError();
   amd_dbgapi_address_space_id_t from_id;
   amd_dbgapi_address_space_id_t to_id;
   if (llvm::Error err = RunAmdDbgApiCommand([&] {
         return amd_dbgapi_dwarf_address_space_to_address_space(
-            m_architecture_id, from_info->value, &from_id);
+            m_architecture_id, from_info->space_id, &from_id);
       }))
     return std::move(err);
   if (llvm::Error err = RunAmdDbgApiCommand([&] {
@@ -811,10 +829,8 @@ llvm::Expected<lldb::addr_t> ProcessAmdGpuCore::ConvertAddressSpace(
     return std::move(err);
 
   ThreadSP thread_sp;
-  if (llvm::Expected<ThreadSP> addr_thread = addr_spec.GetThread())
-    thread_sp = *addr_thread;
-  else
-    llvm::consumeError(addr_thread.takeError());
+  if (std::optional<lldb::tid_t> tid = addr.GetThreadID())
+    thread_sp = GetThreadList().FindThreadByID(*tid);
   if (!thread_sp)
     thread_sp = Process::m_thread_list_real.GetSelectedThread();
   amd_dbgapi_wave_id_t wave_id = AMD_DBGAPI_WAVE_NONE;
@@ -831,7 +847,7 @@ llvm::Expected<lldb::addr_t> ProcessAmdGpuCore::ConvertAddressSpace(
   amd_dbgapi_size_t contiguous_bytes = 0;
   if (llvm::Error err = RunAmdDbgApiCommand([&] {
         return amd_dbgapi_convert_address_space(wave_id, lane_id, from_id,
-                                                addr_spec.GetValue(), to_id,
+                                                addr.GetValue(), to_id,
                                                 &converted, &contiguous_bytes);
       }))
     return std::move(err);

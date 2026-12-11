@@ -115,7 +115,7 @@ static bool IsNullAddressSpace(ValueObject &parent,
     llvm::consumeError(generic.takeError());
     return false;
   }
-  return generic->value == address_space;
+  return generic->space_id == address_space;
 }
 
 bool ValueObjectChild::UpdateValue() {
