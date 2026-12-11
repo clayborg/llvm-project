@@ -1222,6 +1222,17 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         self.wait_for_gpu_step(step, timeout_seconds)
         self.assert_gpu_step_complete(thread, step, expected_line)
 
+    def step_out_gpu_thread(
+        self, thread: lldb.SBThread, expected_line: int, timeout_seconds: int = 30
+    ) -> None:
+        """Step out of the current frame and check the caller's source line."""
+        step = self._start_gpu_line_step(thread, "stepping out from")
+        error = lldb.SBError()
+        thread.StepOut(error)
+        self.assertSuccess(error, step)
+        self.wait_for_gpu_step(step, timeout_seconds)
+        self.assert_gpu_step_complete(thread, step, expected_line)
+
     def start_gpu_step_over(self, thread: lldb.SBThread) -> str:
         """Start a step of `thread` over its source line, as
         step_over_gpu_thread does, without waiting for the GPU to stop: for a

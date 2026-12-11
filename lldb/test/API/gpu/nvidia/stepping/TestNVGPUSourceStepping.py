@@ -335,6 +335,19 @@ class TestNVGPUSourceStepping(SteppingTestCase):
         self.assert_stdout_contains("thread 0", "thread 31")
 
     @skipUnlessNVGPU(WARP_STEPPING)
+    def test_step_out_of_device_function(self):
+        """One step-out from inside Framed returns to its caller."""
+        thread = self.run_to_kernel_line("source", "// first line of framed callee")
+        callee, caller = thread.frame[0], thread.frame[1]
+        self.assert_frame_at(callee, FRAMED, SOURCE, "// first line of framed callee")
+        self.assert_frame_at(caller, SOURCE_STEPS, SOURCE, "// framed call")
+        self.assertLess(callee.GetCFA(), caller.GetCFA())
+
+        self.step_out_gpu_thread(thread, line_number(SOURCE, "// device printf"))
+        self.assert_frame_at(thread.frame[0], SOURCE_STEPS, SOURCE, "// device printf")
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
     def test_step_past_function_end(self):
         """`step` on the last line of a device function returns from it, and
         stops at the next line of the caller."""
@@ -422,3 +435,47 @@ class TestNVGPUSourceStepping(SteppingTestCase):
         ]
         self.assertEqual(stopped, [], f"threads with a stop reason other than {thread}")
         self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
+    @expectedFailureAll(
+        "when another warp hits next's internal breakpoint, LLDB resumes the "
+        "GPU but leaves the host stopped for target sync"
+    )
+    def test_host_resumes_after_other_warp_hits_step_breakpoint(self):
+        """The host runs again after the second warp hits next's breakpoint."""
+        if not self.cpu_stops_with_gpu():
+            self.skipTest("the test requires CPU target-sync stops")
+        thread = self.run_to_kernel_line("host-resume", "// step over host wait")
+        self.assertLess(self.thread_coords(thread)[1][0], 32)
+
+        other_tids = {t.GetThreadID() for t in self.other_warp()}
+        release = self.read_int_variable(thread.frame[0], "release")
+        self.memory_roundtrip(release, "global", 0, 1, thread)
+
+        # Resume the host from the setup breakpoint before starting next.
+        # The wait for step completion must leave subsequent CPU stops alone.
+        self.assertTrue(
+            self.wait_until(self._cpu_held_for_target_sync, 30),
+            "the host stopped for target sync at the setup breakpoint",
+        )
+        self._keep_cpu_running(30)
+        self.assertState(self.cpu_process.GetState(), lldb.eStateRunning)
+
+        # Warp B must pass the breakpoint to signal the host. Only the host
+        # can release warp A, so an unhandled target-sync stop stalls the step.
+        self.step_over_gpu_thread(thread, line_number(SOURCE, "// after host wait"))
+        pc = thread.frame[0].GetPC()
+        packets = iter(self.packet_history(self.gpu_process))
+        self.assertTrue(
+            any(f"$Z0,{pc:x}," in line for line in packets),
+            f"next installed a breakpoint at the return site {pc:#x}",
+        )
+        # The protocol reports this hit even though no public stop is due.
+        stop = next((line for line in packets if "read packet: $T" in line), "")
+        self.assertIn("reason:breakpoint;", stop)
+        self.assertTrue(
+            any(f"thread:{tid:x};" in stop for tid in other_tids),
+            "the second warp hit the return-site breakpoint first",
+        )
+        self.continue_gpu_to_exit()
+        self.assert_stdout_contains("host acknowledged the second warp")

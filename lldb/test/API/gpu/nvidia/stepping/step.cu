@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cuda_runtime.h>
+#include <thread>
 
 // The odd threads of the warp run eight instructions in a row while the even
 // threads, which take the other path, wait for them.
@@ -176,11 +177,62 @@ __global__ void OtherWarp(unsigned *output, volatile unsigned *release,
   output[threadIdx.x] += 1; // after waiting for the other warp
 }
 
+// Each warp waits for its own phase. Both the kernel and the callee index
+// local arrays at runtime so the debugger can distinguish their stack frames.
+enum : unsigned { Waiting, SecondWarpPassed, HostAcknowledged, Failed };
+
+__device__ __noinline__ void WaitForHost(unsigned *phase, unsigned warp) {
+  volatile unsigned until[] = {HostAcknowledged, Waiting};
+  while (__nv_atomic_load_n(phase, __NV_ATOMIC_ACQUIRE,
+                            __NV_THREAD_SCOPE_SYSTEM) < until[warp]) {
+  }
+}
+
+__global__ void HostResume(unsigned *phase, volatile unsigned *release) {
+  unsigned warp = threadIdx.x / 32;
+  volatile unsigned start[] = {0, 1};
+  WaitFor(release, start[warp]);
+  WaitForHost(phase, warp); // step over host wait
+  if (threadIdx.x == 32)    // after host wait
+    __nv_atomic_store_n(phase, SecondWarpPassed, __NV_ATOMIC_RELEASE,
+                        __NV_THREAD_SCOPE_SYSTEM);
+}
+
+static bool RunHostResume(unsigned *release) {
+  unsigned *host_phase = nullptr, *device_phase = nullptr;
+  if (cudaHostAlloc(&host_phase, sizeof(*host_phase), cudaHostAllocMapped) !=
+      cudaSuccess)
+    return false;
+  if (cudaHostGetDevicePointer(&device_phase, host_phase, 0) != cudaSuccess) {
+    cudaFreeHost(host_phase);
+    return false;
+  }
+  *host_phase = Waiting;
+  // A separate thread can acknowledge the GPU even with a blocking launch.
+  std::thread host([&] {
+    unsigned phase;
+    do {
+      std::this_thread::yield();
+      phase = __atomic_load_n(host_phase, __ATOMIC_ACQUIRE);
+    } while (phase < SecondWarpPassed);
+    if (phase == SecondWarpPassed) {
+      puts("host acknowledged the second warp");
+      __atomic_store_n(host_phase, HostAcknowledged, __ATOMIC_RELEASE);
+    }
+  });
+  HostResume<<<1, 64>>>(device_phase, release);
+  bool success = cudaGetLastError() == cudaSuccess &&
+                 cudaDeviceSynchronize() == cudaSuccess;
+  if (!success)
+    __atomic_store_n(host_phase, Failed, __ATOMIC_RELEASE);
+  host.join();
+  return cudaFreeHost(host_phase) == cudaSuccess && success;
+}
+
 // Run the kernel that the argument names.
 int main(int argc, char **argv) {
   unsigned *output = nullptr;
-  // An element for each thread, and one for the flag that releases Held,
-  // Trapped or OtherWarp.
+  // One element per thread and a release flag for the two-warp kernels.
   const size_t size = 65 * sizeof(*output);
   if (argc != 2 || cudaMalloc(&output, size) != cudaSuccess ||
       cudaMemset(output, 0, size) != cudaSuccess)
@@ -208,7 +260,10 @@ int main(int argc, char **argv) {
     SourceSteps<<<1, 32>>>(output);
   else if (strcmp(kernel, "leaf") == 0)
     CallsLeaf<<<1, 32>>>(output);
-  else if (strcmp(kernel, "other") == 0)
+  else if (strcmp(kernel, "host-resume") == 0) {
+    if (!RunHostResume(output + 64))
+      return 1;
+  } else if (strcmp(kernel, "other") == 0)
     OtherWarp<<<1, 64>>>(output, output + 64, false);
   else if (strcmp(kernel, "other-trap") == 0)
     OtherWarp<<<1, 64>>>(output, output + 64, true);
