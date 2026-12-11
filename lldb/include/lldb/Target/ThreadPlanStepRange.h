@@ -68,7 +68,7 @@ protected:
   void ClearNextBranchBreakpoint();
 
   /// Discard a cached next-branch breakpoint after an intervening stop,
-  /// unless the active lane is about to execute it.
+  /// unless the active lane is at its address and has yet to hit it.
   void ClearStaleNextBranchBreakpoint();
 
   void ClearNextBranchBreakpointExplainedStop();

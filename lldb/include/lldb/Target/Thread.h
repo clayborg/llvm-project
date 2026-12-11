@@ -411,7 +411,7 @@ public:
     m_stopped_at_unexecuted_bp = LLDB_INVALID_ADDRESS;
   }
 
-  /// Whether the thread stopped at the breakpoint at `pc` before executing it.
+  /// Whether the thread stopped at `pc` before hitting the breakpoint there.
   bool IsStoppedAtUnexecutedBreakpoint(lldb::addr_t pc) const {
     return pc != LLDB_INVALID_ADDRESS && pc == m_stopped_at_unexecuted_bp;
   }

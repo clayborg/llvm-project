@@ -328,8 +328,8 @@ void ThreadPlanStepRange::ClearStaleNextBranchBreakpoint() {
   if (!m_next_branch_bp_sp || m_next_branch_bp_stop_id == m_process.GetStopID())
     return;
 
-  // Another warp can hit the breakpoint while this lane is poised to execute
-  // it. Leave the breakpoint installed so the lane can take its own hit.
+  // When another warp hits the breakpoint, the stepping lane may already be
+  // at the same address. Keep the breakpoint so this lane hits it on resume.
   Thread &thread = GetThread();
   if (thread.GetSIMD() && thread.GetIsActive()) {
     BreakpointLocationSP location = m_next_branch_bp_sp->GetLocationAtIndex(0);
