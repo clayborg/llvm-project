@@ -181,6 +181,12 @@ public:
     const uint32_t idx = ePropertyUseGPacketForReading;
     return GetPropertyAtIndexAs<bool>(idx, true);
   }
+
+  bool GetAutoGPUBreakpoints() const {
+    const uint32_t idx = ePropertyAutoGPUBreakpoints;
+    return GetPropertyAtIndexAs<bool>(
+        idx, g_processgdbremote_properties[idx].default_uint_value != 0);
+  }
 };
 
 std::chrono::seconds ResumeTimeout() { return std::chrono::seconds(5); }
@@ -1143,7 +1149,11 @@ Status ProcessGDBRemote::HandleConnectionRequest(const GPUActions &gpu_action) {
   Log *log = GetLog(GDBRLog::Plugin);
   LLDB_LOG(log, "ProcessGDBRemote::HandleConnectionRequest()");
   auto &debugger = GetTarget().GetDebugger();
-  TargetSP gpu_target_sp;
+  // Reuse the GPU target of an earlier run, so that the breakpoints set on it
+  // apply to this run too.
+  TargetSP gpu_target_sp =
+      GetTarget().GetGPUPluginTarget(gpu_action.plugin_name);
+  const bool reuse_target = gpu_target_sp != nullptr;
   llvm::StringRef exe_path;
   llvm::StringRef triple;
   OptionGroupPlatform *platform_options = nullptr;
@@ -1153,9 +1163,11 @@ Status ProcessGDBRemote::HandleConnectionRequest(const GPUActions &gpu_action) {
   if (connection_info.triple)
     triple = *connection_info.triple;
   // Create an empty target for our GPU.
-  Status error(debugger.GetTargetList().CreateTarget(
-      debugger, exe_path, triple, eLoadDependentsNo, platform_options,
-      gpu_target_sp));
+  Status error;
+  if (!reuse_target)
+    error = debugger.GetTargetList().CreateTarget(
+        debugger, exe_path, triple, eLoadDependentsNo, platform_options,
+        gpu_target_sp);
   if (error.Fail())
     return error;
   if (!gpu_target_sp)
@@ -1180,7 +1192,9 @@ Status ProcessGDBRemote::HandleConnectionRequest(const GPUActions &gpu_action) {
                    .CreateTargetGroup<TargetGroupCPUAndAccelerators>(
                        "CPU and accelerator targets");
   auto restore_target_group = llvm::make_scope_exit([&] {
-    group_sp->RemoveTarget(gpu_target_sp);
+    // A reused GPU target is already in the group from its earlier run.
+    if (!reuse_target)
+      group_sp->RemoveTarget(gpu_target_sp);
     if (created_group) {
       group_sp->RemoveTarget(native_target_sp);
       debugger.GetTargetGroupList().DeleteTargetGroup(group_sp);
@@ -1193,9 +1207,17 @@ Status ProcessGDBRemote::HandleConnectionRequest(const GPUActions &gpu_action) {
           group_sp->AddTarget(gpu_target_sp, TargetGroup::Role::Accelerator))
     return Status::FromError(std::move(err));
 
-  if (connection_info.copy_cpu_breakpoints_during_attaching)
-    CopyCPUBreakpointsToGPUTarget(gpu_target_sp,
-                                  GetTarget().shared_from_this());
+  if (GetGlobalPluginProperties().GetAutoGPUBreakpoints()) {
+    // A reused target keeps its breakpoints. A new one gets the CPU
+    // breakpoints if the plug-in asks for them.
+    if (!reuse_target && connection_info.copy_cpu_breakpoints_during_attaching)
+      CopyCPUBreakpointsToGPUTarget(gpu_target_sp,
+                                    GetTarget().shared_from_this());
+  } else if (reuse_target) {
+    // The client sets the breakpoints of each target again, so remove the
+    // ones it set for the earlier process.
+    gpu_target_sp->RemoveAllBreakpoints();
+  }
 
   PlatformSP platform_sp = gpu_target_sp->GetPlatform();
   if (!platform_sp)
@@ -1232,12 +1254,30 @@ Status ProcessGDBRemote::HandleConnectionRequest(const GPUActions &gpu_action) {
               .GetLLDBSettings())
     process_sp->SetKillShouldDetach(settings->kill_should_detach);
   // Broadcast the target creation event so DAP can create a child session
+  // for the new GPU process, including for a reused target, as lldb-dap ends
+  // the child session once its process exits or is detached.
   auto event_sp = std::make_shared<Event>(
       Target::eBroadcastBitNewTargetCreated,
       new Target::TargetEventData(GetTarget().shared_from_this(),
                                   gpu_target_sp));
   GetTarget().BroadcastEvent(event_sp);
   return Status();
+}
+
+/// The kind of the breakpoints that GPU plug-ins set in the CPU process.
+static constexpr const char *g_gpu_plugin_breakpoint_kind =
+    "GPU plug-in breakpoint";
+
+/// Remove the breakpoints that GPU plug-ins set in \a target.
+static void RemoveGPUPluginBreakpoints(Target &target) {
+  std::vector<lldb::break_id_t> bp_ids;
+  for (const BreakpointSP &bp_sp :
+       target.GetBreakpointList(/*internal=*/true).Breakpoints())
+    if (llvm::StringRef(bp_sp->GetBreakpointKind()) ==
+        g_gpu_plugin_breakpoint_kind)
+      bp_ids.push_back(bp_sp->GetID());
+  for (lldb::break_id_t bp_id : bp_ids)
+    target.RemoveBreakpointByID(bp_id);
 }
 
 void ProcessGDBRemote::HandleGPUBreakpoints(const GPUActions &gpu_action) {
@@ -1274,7 +1314,7 @@ void ProcessGDBRemote::HandleGPUBreakpoints(const GPUActions &gpu_action) {
     if (bp_sp) {
       // Set a kind so that internal breakpoint stop descriptions are
       // meaningful when the CPU process stops at this breakpoint.
-      bp_sp->SetBreakpointKind("GPU plug-in breakpoint");
+      bp_sp->SetBreakpointKind(g_gpu_plugin_breakpoint_kind);
       // Create some JSON we can send back to the lldb-server
       // that identifies the plug-in and the breakpoint for when
       // the breakpoint gets hit.
@@ -1341,6 +1381,10 @@ Status ProcessGDBRemote::ConnectToDebugserver(llvm::StringRef connect_url) {
   m_gdb_comm.GetVContSupported('c');
   m_gdb_comm.GetVAttachOrWaitSupported();
   m_gdb_comm.EnableErrorStringInPacket();
+  // The GPU plug-ins set their breakpoints in this process again. Remove the
+  // ones they set for an earlier process of this target, so that they don't
+  // pile up and their hit counts start over.
+  RemoveGPUPluginBreakpoints(GetTarget());
   if (auto init_actions = m_gdb_comm.GetGPUInitializeActions()) {
     for (const auto &init_action : *init_actions) {
       if (Status err = HandleGPUActions(init_action); err.Fail()) {
@@ -1654,7 +1698,34 @@ ProcessGDBRemote::TraceGetBinaryData(const TraceGetBinaryDataRequest &request) {
   return m_gdb_comm.SendTraceGetBinaryData(request, GetInterruptTimeout());
 }
 
+/// Get the exit status and description from a "W" or "X" packet.
+static std::pair<int, std::string>
+GetExitStatusAndDescription(StringExtractorGDBRemote &packet) {
+  packet.SetFilePos(1);
+  int exit_status = packet.GetHexU8();
+  std::string description;
+  if (packet.GetBytesLeft() > 0 && packet.GetChar('-') == ';') {
+    llvm::StringRef key;
+    llvm::StringRef value;
+    while (packet.GetNameColonValue(key, value)) {
+      if (key != "description")
+        continue;
+      StringExtractor extractor(value);
+      extractor.GetHexByteString(description);
+    }
+  }
+  return {exit_status, description};
+}
+
 void ProcessGDBRemote::DidExit() {
+  // GPU processes can't outlive this process, so kill them. A GPU process
+  // decides whether a kill detaches from it instead. Do it first: the GDB
+  // server stays up for them only while this connection is open.
+  if (TargetSP target_sp = CalculateTarget())
+    for (TargetSP gpu_target_sp : target_sp->GetGPUPluginTargets())
+      if (ProcessSP gpu_process_sp = gpu_target_sp->GetProcessSP();
+          gpu_process_sp && gpu_process_sp->IsAlive())
+        gpu_process_sp->Destroy(/*force_kill=*/true);
   // When we exit, disconnect from the GDB server communications
   m_gdb_comm.Disconnect();
 }
@@ -3158,8 +3229,12 @@ Status ProcessGDBRemote::DoHalt(bool &caused_stop) {
 }
 
 Status ProcessGDBRemote::WillDetach() {
-  // A GPU plug-in no longer needs its breakpoints in the CPU process.
-  if (!m_gpu_plugin_name.empty())
+  // A GPU plug-in no longer needs its breakpoints in the CPU process. A GPU
+  // process that has already ended cleaned them up then. Its target can be
+  // reused, and finalizing the old process when the target gets a new one
+  // detaches it again, by which time the CPU process has the breakpoints of
+  // the next run.
+  if (!m_gpu_plugin_name.empty() && IsAlive())
     if (TargetSP cpu_target_sp = GetTarget().GetNativeTargetForGPU())
       if (ProcessSP cpu_process_sp = cpu_target_sp->GetProcessSP())
         static_cast<ProcessGDBRemote *>(cpu_process_sp.get())
@@ -3254,9 +3329,10 @@ Status ProcessGDBRemote::DoDestroy() {
   Log *log = GetLog(GDBRLog::Process);
   LLDB_LOGF(log, "ProcessGDBRemote::DoDestroy()");
 
-  // A GPU process that Process::DestroyImpl() detached has nothing left to
-  // kill, and stays detached instead of getting an exit status below.
-  if (GetTarget().IsGPUTarget() && GetPrivateState() == eStateDetached)
+  // A GPU process that Process::DestroyImpl() detached, or whose exit its
+  // server reported, has nothing left to kill, and keeps that state instead of
+  // getting an exit status below.
+  if (GetTarget().IsGPUTarget() && !IsAlive())
     return Status();
 
   // Interrupt if our inferior is running...
@@ -4707,21 +4783,9 @@ thread_result_t ProcessGDBRemote::AsyncThread() {
             case eStateExited: {
               SetLastStopPacket(response);
               ClearThreadIDList();
-              response.SetFilePos(1);
-
-              int exit_status = response.GetHexU8();
-              std::string desc_string;
-              if (response.GetBytesLeft() > 0 && response.GetChar('-') == ';') {
-                llvm::StringRef desc_str;
-                llvm::StringRef desc_token;
-                while (response.GetNameColonValue(desc_token, desc_str)) {
-                  if (desc_token != "description")
-                    continue;
-                  StringExtractor extractor(desc_str);
-                  extractor.GetHexByteString(desc_string);
-                }
-              }
-              SetExitStatus(exit_status, desc_string.c_str());
+              auto [exit_status, description] =
+                  GetExitStatusAndDescription(response);
+              SetExitStatus(exit_status, description);
               done = true;
               break;
             }
