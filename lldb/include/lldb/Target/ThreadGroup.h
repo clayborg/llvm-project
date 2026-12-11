@@ -58,7 +58,7 @@ public:
   ///
   /// Subclasses can override this method to do something when a register is
   /// modified, like invalidate a SIMD scoped register in all other threads.
-  virtual void ThreadRegisterWasModified(RegisterInfo *info) {}
+  virtual void ThreadRegisterWasModified(const RegisterInfo *info) {}
 
 protected:
   /// Get the ABI plug-in from the process that owns this thread group.

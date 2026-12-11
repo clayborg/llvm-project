@@ -3396,6 +3396,11 @@ Status Process::PrivateResume() {
             log,
             "Process::PrivateResume PreResumeActions failed, not resuming.");
       } else {
+        {
+          // A SIMD group holds the threads of one stop.
+          std::lock_guard<std::mutex> guard(m_simd_thread_group_map_mutex);
+          m_simd_thread_group_map.clear();
+        }
         m_mod_id.BumpResumeID();
         error = DoResume(direction);
         if (error.Success()) {
