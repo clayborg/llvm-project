@@ -140,14 +140,18 @@ public:
 
   virtual bool HardwareSingleStep(bool enable);
 
+  /// Read a register's value from memory at \p src_addr, in the address
+  /// space \p src_addr specifies.
   virtual Status
   ReadRegisterValueFromMemory(const lldb_private::RegisterInfo *reg_info,
-                              lldb::addr_t src_addr, uint32_t src_len,
+                              const ProcessAddress &src_addr, uint32_t src_len,
                               RegisterValue &reg_value);
 
+  /// Write a register's value to memory at \p dst_addr. Only memory in the
+  /// default address space can be written.
   virtual Status
   WriteRegisterValueToMemory(const lldb_private::RegisterInfo *reg_info,
-                             lldb::addr_t dst_addr, uint32_t dst_len,
+                             const ProcessAddress &dst_addr, uint32_t dst_len,
                              const RegisterValue &reg_value);
 
   // Subclasses should not override these

@@ -528,8 +528,8 @@ IRMemoryMap::Malloc(size_t size, uint8_t alignment, uint32_t permissions,
   return aligned_address;
 }
 
-llvm::Expected<lldb::addr_t> IRMemoryMap::MallocAlias(const AddressSpec &target,
-                                                      size_t size) {
+llvm::Expected<lldb::addr_t>
+IRMemoryMap::MallocAlias(const ProcessAddress &target, size_t size) {
   if (size == 0)
     return llvm::createStringError("Couldn't map memory: its size is zero");
 
@@ -551,7 +551,7 @@ llvm::Expected<lldb::addr_t> IRMemoryMap::MallocAlias(const AddressSpec &target,
   LLDB_LOG(GetLog(LLDBLog::Expressions),
            "IRMemoryMap::MallocAlias ({0}, address space {1}, {2:x}) -> "
            "{3:x}",
-           size, target.GetSpaceId().value_or(0), target.GetValue(), address);
+           size, target.GetAddressSpace(), target.GetValue(), address);
   return address;
 }
 
@@ -697,7 +697,8 @@ void IRMemoryMap::WriteMemory(lldb::addr_t process_address,
     }
     break;
   case eAllocationPolicyAlias: {
-    const AddressSpec &target = m_alias_targets.at(allocation.m_process_start);
+    const ProcessAddress &target =
+        m_alias_targets.at(allocation.m_process_start);
     process_sp = m_process_wp.lock();
     if (!process_sp) {
       error = Status::FromErrorString("Couldn't write: the process is gone");
@@ -849,14 +850,14 @@ void IRMemoryMap::ReadMemory(uint8_t *bytes, lldb::addr_t process_address,
     }
     break;
   case eAllocationPolicyAlias: {
-    const AddressSpec &target = m_alias_targets.at(allocation.m_process_start);
+    const ProcessAddress &target =
+        m_alias_targets.at(allocation.m_process_start);
     process_sp = m_process_wp.lock();
     if (!process_sp) {
       error = Status::FromErrorString("Couldn't read: the process is gone");
       return;
     }
-    if (process_sp->ReadMemory(target.Offset(offset), bytes, size, error) !=
-            size &&
+    if (process_sp->ReadMemory(target + offset, bytes, size, error) != size &&
         error.Success())
       error = Status::FromErrorString("Couldn't read: short read");
     if (!error.Success())

@@ -517,8 +517,10 @@ public:
           llvm::expectedToOptional(GetByteSize(scope)).value_or(0);
       if (addr_of_valobj != LLDB_INVALID_ADDRESS && byte_size != 0 &&
           address_space_id && *address_space_id != 0) {
-        AddressSpec target(addr_of_valobj, address_space_id,
-                           valobj_sp->GetThreadSP());
+        std::optional<lldb::tid_t> tid;
+        if (lldb::ThreadSP thread_sp = valobj_sp->GetThreadSP())
+          tid = thread_sp->GetID();
+        ProcessAddress target(addr_of_valobj, *address_space_id, tid);
         llvm::Expected<lldb::addr_t> alias_or_error =
             map.MallocAlias(target, byte_size);
         if (!alias_or_error) {

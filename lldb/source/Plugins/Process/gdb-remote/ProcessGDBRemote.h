@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "lldb/Core/LoadedModuleInfoList.h"
@@ -29,6 +30,7 @@
 #include "lldb/Utility/ConstString.h"
 #include "lldb/Utility/GDBRemote.h"
 #include "lldb/Utility/GPUGDBRemotePackets.h"
+#include "lldb/Utility/Locked.h"
 #include "lldb/Utility/Status.h"
 #include "lldb/Utility/StreamString.h"
 #include "lldb/Utility/StringExtractor.h"
@@ -149,11 +151,15 @@ public:
 
   Status DoHalt(bool &caused_stop) override;
 
+  Status WillDetach() override;
+
   Status DoDetach(bool keep_stopped) override;
 
   bool DetachRequiresHalt() override { return true; }
 
   Status DoSignal(int signal) override;
+
+  Status WillDestroy() override;
 
   Status DoDestroy() override;
 
@@ -169,29 +175,25 @@ public:
   void WillPublicStop() override;
 
   // Process Memory
-  size_t DoReadMemory(lldb::addr_t addr, void *buf, size_t size,
-                      Status &error) override;
+  size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
+                      size_t size, Status &error) override;
 
-  /// Override of ReadMemoryRanges that uses MultiMemRead to optimize this
-  /// operation.
+  /// Override of DoReadMemoryRanges that uses MultiMemRead to perform this
+  /// operation in a single packet.
   llvm::SmallVector<llvm::MutableArrayRef<uint8_t>>
-  ReadMemoryRanges(llvm::ArrayRef<Range<lldb::addr_t, size_t>> ranges,
-                   llvm::MutableArrayRef<uint8_t> buf) override;
+  DoReadMemoryRanges(llvm::ArrayRef<Range<lldb::addr_t, size_t>> ranges,
+                     llvm::MutableArrayRef<uint8_t> buf) override;
 
 private:
   llvm::Expected<StringExtractorGDBRemote>
   SendMultiMemReadPacket(llvm::ArrayRef<Range<lldb::addr_t, size_t>> ranges);
 
-  llvm::Expected<llvm::SmallVector<llvm::MutableArrayRef<uint8_t>>>
-  ParseMultiMemReadPacket(llvm::StringRef response_str,
-                          llvm::MutableArrayRef<uint8_t> buffer,
-                          unsigned expected_num_ranges);
+  llvm::Error ParseMultiMemReadPacket(
+      llvm::StringRef response_str, llvm::MutableArrayRef<uint8_t> buffer,
+      unsigned expected_num_ranges,
+      llvm::SmallVectorImpl<llvm::MutableArrayRef<uint8_t>> &memory_regions);
 
 public:
-  size_t DoReadMemory(const AddressSpec &addr_spec, 
-                      const AddressSpaceInfo &info, void *buf, size_t size, 
-                      Status &error) override;
-
   Status
   WriteObjectFile(std::vector<ObjectFile::LoadableData> entries) override;
 
@@ -296,6 +298,11 @@ public:
 
   llvm::Expected<bool> SaveCore(llvm::StringRef outfile) override;
 
+  /// Set the name of the GPU plug-in whose process this is.
+  void SetGPUPluginName(llvm::StringRef name) {
+    m_gpu_plugin_name = name.str();
+  }
+
 protected:
   friend class ThreadGDBRemote;
   friend class GDBRemoteCommunicationClient;
@@ -329,20 +336,50 @@ protected:
   typedef std::vector<std::pair<lldb::tid_t, int>> tid_sig_collection;
   typedef std::map<lldb::addr_t, lldb::addr_t> MMapMap;
   typedef std::map<uint32_t, std::string> ExpeditedRegisterMap;
+
+  /// A "jstopinfo" or "jThreadsInfo" reply, indexed by thread ID.
+  class ThreadInfos {
+  public:
+    /// Index \a json_sp, which must not be null, by thread ID. The index is
+    /// empty if the reply is not an array of thread dictionaries.
+    explicit ThreadInfos(StructuredData::ObjectSP json_sp);
+
+    /// The reply as an array, or null if it is not one.
+    StructuredData::Array *GetArray() const { return m_json_sp->GetAsArray(); }
+
+    /// The dictionary of thread \a tid, or null if the reply has none.
+    StructuredData::Dictionary *FindThread(lldb::tid_t tid) const;
+
+  private:
+    StructuredData::ObjectSP m_json_sp;
+    /// Each thread's dictionary in m_json_sp, by thread ID.
+    std::unordered_map<lldb::tid_t, StructuredData::Dictionary *>
+        m_thread_dicts;
+  };
+  using ThreadInfosSP = std::shared_ptr<const ThreadInfos>;
+
   tid_collection m_thread_ids; // Thread IDs for all threads. This list gets
                                // updated after stopping
   std::vector<lldb::addr_t> m_thread_pcs;     // PC values for all the threads.
-  StructuredData::ObjectSP m_jstopinfo_sp;    // Stop info only for any threads
-                                              // that have valid stop infos
-  StructuredData::ObjectSP m_jthreadsinfo_sp; // Full stop info, expedited
-                                              // registers and memory for all
-                                              // threads if "jThreadsInfo"
-                                              // packet is supported
+  /// The position of each ID in m_thread_ids, for FindThreadIDIndex.
+  std::unordered_map<lldb::tid_t, size_t> m_thread_id_positions;
+  /// Stop info caches filled at a stop and reset by WillResume, which runs on
+  /// another thread. Hold the lock only long enough to copy the shared pointer
+  /// out. The copy keeps the JSON alive past a reset, and reading the JSON
+  /// takes the real thread list mutex, which a reader may already hold.
+  /// @{
+  /// Stop info for the threads that have one, from a stop reply's "jstopinfo".
+  Guarded<ThreadInfosSP, std::mutex> m_jstopinfo;
+  /// Full stop info, expedited registers and memory for all threads, from the
+  /// "jThreadsInfo" packet.
+  Guarded<ThreadInfosSP, std::mutex> m_jthreadsinfo;
+  /// @}
   StructuredData::ObjectSP m_plugin_metadata_sp;
   tid_collection m_continue_c_tids;           // 'c' for continue
   tid_sig_collection m_continue_C_tids;       // 'C' for continue with signal
   tid_collection m_continue_s_tids;           // 's' for step
   tid_sig_collection m_continue_S_tids;       // 'S' for step with signal
+  tid_sig_collection m_continue_v_tids;       // 'v' for resume until active
   uint64_t m_max_memory_size; // The maximum number of bytes to read/write when
                               // reading and writing memory
   uint64_t m_remote_stub_max_memory_size; // The maximum memory size the remote
@@ -420,12 +457,30 @@ protected:
 
   lldb::StateType SetThreadStopInfo(StringExtractor &stop_packet);
 
-  bool
-  GetThreadStopInfoFromJSON(ThreadGDBRemote *thread,
-                            const StructuredData::ObjectSP &thread_infos_sp);
+  bool GetThreadStopInfoFromJSON(ThreadGDBRemote *thread,
+                                 const ThreadInfosSP &thread_infos_sp);
 
-  lldb::ThreadSP SetThreadStopInfo(StructuredData::Dictionary *thread_dict);
+  /// Index a "jstopinfo" or "jThreadsInfo" reply by thread ID.
+  ///
+  /// \return
+  ///     Null if \a json_sp is null. Otherwise the indexed reply.
+  static ThreadInfosSP IndexThreadInfos(StructuredData::ObjectSP json_sp);
 
+  /// Set the stop info of the thread that \a thread_dict describes.
+  ///
+  /// \param[in] thread_sp
+  ///     The thread that \a thread_dict describes, if the caller already has
+  ///     it, which saves searching the thread list. A caller that sets stop
+  ///     info for every thread at a stop should pass it. If it is null or a
+  ///     different thread, the thread is found by its ID, or created.
+  lldb::ThreadSP SetThreadStopInfo(StructuredData::Dictionary *thread_dict,
+                                   lldb::ThreadSP thread_sp = nullptr);
+
+  /// Set the stop info of thread \a tid.
+  ///
+  /// \param[in] thread_sp
+  ///     The thread with ID \a tid, if the caller already has it, as in the
+  ///     overload above.
   lldb::ThreadSP SetThreadStopInfo(
       lldb::tid_t tid, ExpeditedRegisterMap &expedited_register_map,
       uint8_t signo, const std::string &thread_name, const std::string &reason,
@@ -436,7 +491,12 @@ protected:
       lldb::addr_t dispatch_queue_t, std::string &queue_name,
       lldb::QueueKind queue_kind, uint64_t queue_serial,
       std::optional<lldb::tid_t> lane_id, std::optional<lldb::tid_t> simd_id,
-      bool inactive, llvm::StringRef sync_plugin = {});
+      bool active, llvm::StringRef sync_plugin = {},
+      lldb::ThreadSP thread_sp = nullptr);
+
+  /// Call Thread::DidImplicitlyResume on each suspended thread in \a tids, the
+  /// threads that a stop reply lists as implicitly resumed.
+  void HandleImplicitlyResumedThreads(std::vector<lldb::tid_t> tids);
 
   void ClearThreadIDList();
 
@@ -513,6 +573,11 @@ private:
 
   Status HandleConnectionRequest(const GPUActions &gpu_action);
 
+  /// Disable the breakpoints that HandleGPUBreakpoints() set in this process
+  /// for the GPU plug-in \a gpu_plugin_name. The plug-in's GPU process calls
+  /// this when it detaches, as the plug-in no longer needs them.
+  void CleanupGPUState(llvm::StringRef gpu_plugin_name);
+
   Status HandleGPUActions(const GPUActions &gpu_action);
 
   /// Look up \a symbol_names in \a modules, and set each entry of
@@ -529,6 +594,21 @@ private:
   /// yet in \a modules, and send each plug-in the ones that have resolved.
   void DeliverPendingGPUSymbols(const ModuleList &modules);
 
+  /// Detach from the processes of this target's GPU plugin targets, before
+  /// this process detaches: a GPU plug-in may have to undo what it set up
+  /// while lldb-server still traces this process, and lldb does not hear when
+  /// a stopped GPU process ends once this one has gone.
+  ///
+  /// \param[in] keep_stopped
+  ///     Whether the GPU processes stay stopped, like this process. A GPU
+  ///     process whose GDB server cannot keep it stopped does not detach.
+  ///
+  /// \return
+  ///     An error if a GPU process did not detach, in which case this process
+  ///     must not detach either, or it would leave that GPU process stopped
+  ///     without a debugger.
+  llvm::Error DetachGPUPluginTargets(bool keep_stopped);
+
   // ContinueDelegate interface
   void HandleAsyncStdout(llvm::StringRef out) override;
   void HandleAsyncMisc(llvm::StringRef data) override;
@@ -540,6 +620,9 @@ private:
                              const std::string &description) override;
 
   void SetThreadPc(const lldb::ThreadSP &thread_sp, uint64_t index);
+
+  std::optional<size_t> FindThreadIDIndex(lldb::tid_t tid);
+
   using ModuleCacheKey = std::pair<std::string, std::string>;
   // KeyInfo for the cached module spec DenseMap.
   // The invariant is that all real keys will have the file and architecture
@@ -597,6 +680,14 @@ private:
   /// Names of the symbols each GPU plug-in requested that have not resolved
   /// yet, keyed by plug-in name.
   llvm::StringMap<std::vector<std::string>> m_pending_gpu_symbols;
+
+  /// For the process of a GPU plugin target, the name of its GPU plug-in.
+  /// Empty for any other process.
+  std::string m_gpu_plugin_name;
+
+  /// The IDs of the breakpoints that HandleGPUBreakpoints() set for each GPU
+  /// plug-in, keyed by plug-in name.
+  llvm::StringMap<std::vector<lldb::break_id_t>> m_gpu_plugin_breakpoints;
 };
 
 } // namespace process_gdb_remote

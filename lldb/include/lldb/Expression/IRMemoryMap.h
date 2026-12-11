@@ -70,7 +70,7 @@ public:
   /// memory at \p target instead of memory of their own. Gives an expression a
   /// pointer to memory it can't address directly, such as memory in another
   /// address space. Free it with Free().
-  llvm::Expected<lldb::addr_t> MallocAlias(const AddressSpec &target,
+  llvm::Expected<lldb::addr_t> MallocAlias(const ProcessAddress &target,
                                            size_t size);
   void Leak(lldb::addr_t process_address, Status &error);
   void Free(lldb::addr_t process_address, Status &error);
@@ -140,7 +140,7 @@ private:
   typedef std::map<lldb::addr_t, Allocation> AllocationMap;
   AllocationMap m_allocations;
   /// The process memory each alias allocation views, by allocation start.
-  std::map<lldb::addr_t, AddressSpec> m_alias_targets;
+  std::map<lldb::addr_t, ProcessAddress> m_alias_targets;
 
   lldb::addr_t FindSpace(size_t size);
   /// Like FindSpace, for host-only memory that must lie at or below

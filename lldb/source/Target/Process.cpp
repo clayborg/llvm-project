@@ -7,11 +7,13 @@
 //===----------------------------------------------------------------------===//
 
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/ScopedPrinter.h"
 #include "llvm/Support/Threading.h"
 
@@ -38,6 +40,7 @@
 #include "lldb/Interpreter/CommandInterpreter.h"
 #include "lldb/Interpreter/OptionArgParser.h"
 #include "lldb/Interpreter/OptionValueProperties.h"
+#include "lldb/Interpreter/OptionValueUInt64.h"
 #include "lldb/Symbol/Function.h"
 #include "lldb/Symbol/Symbol.h"
 #include "lldb/Target/ABI.h"
@@ -118,6 +121,8 @@ static constexpr OptionEnumValueElement g_follow_fork_mode_values[] = {
     },
 };
 
+static constexpr unsigned g_string_read_width = 256;
+
 #define LLDB_PROPERTIES_process
 #include "TargetProperties.inc"
 
@@ -157,6 +162,13 @@ ProcessProperties::ProcessProperties(lldb_private::Process *process)
     // Global process properties, set them up one time
     m_collection_sp = std::make_shared<ProcessOptionValueProperties>("process");
     m_collection_sp->Initialize(g_process_properties);
+    // MemoryCache divides by the cache line size and holds it in a uint32_t, so
+    // reject a value it could not use.
+    OptionValueUInt64 *line_size =
+        m_collection_sp->GetPropertyAtIndexAsOptionValueUInt64(
+            ePropertyMemCacheLineSize);
+    line_size->SetMinimumValue(1);
+    line_size->SetMaximumValue(UINT32_MAX);
     m_collection_sp->AppendProperty(
         "thread", "Settings specific to threads.", true,
         Thread::GetGlobalProperties().GetValueProperties());
@@ -187,6 +199,14 @@ bool ProcessProperties::GetDisableMemoryCache() const {
   return GetPropertyAtIndexAs<bool>(
       idx, g_process_properties[idx].default_uint_value != 0);
 }
+
+#ifndef NDEBUG
+bool ProcessProperties::GetVerifyMemoryReads() const {
+  const uint32_t idx = ePropertyVerifyMemoryReads;
+  return GetPropertyAtIndexAs<bool>(
+      idx, g_process_properties[idx].default_uint_value != 0);
+}
+#endif
 
 uint64_t ProcessProperties::GetMemoryCacheLineSize() const {
   const uint32_t idx = ePropertyMemCacheLineSize;
@@ -1227,7 +1247,8 @@ bool Process::PruneThreadPlansForTID(lldb::tid_t tid) {
 }
 
 void Process::PruneThreadPlans() {
-  m_thread_plans.Update(GetThreadList(), true, false);
+  UpdateThreadListIfNeeded();
+  m_thread_plans.Update(m_thread_list, true, false);
 }
 
 bool Process::DumpThreadPlansForTID(Stream &strm, lldb::tid_t tid,
@@ -1566,10 +1587,15 @@ Process::GetBreakpointSiteList() const {
   return m_breakpoint_site_list;
 }
 
-void Process::DisableAllBreakpointSites() {
-  m_breakpoint_site_list.ForEach([this](BreakpointSite *bp_site) -> void {
+void Process::DisableAllBreakpointSites(
+    std::vector<lldb::break_id_t> *disabled_site_ids) {
+  m_breakpoint_site_list.ForEach([&](BreakpointSite *bp_site) -> void {
     //        bp_site->SetEnabled(true);
+    if (!bp_site->IsEnabled())
+      return;
     DisableBreakpointSite(bp_site);
+    if (disabled_site_ids && !bp_site->IsEnabled())
+      disabled_site_ids->push_back(bp_site->GetID());
   });
 }
 
@@ -1924,97 +1950,106 @@ Status Process::DisableSoftwareBreakpoint(BreakpointSite *bp_site) {
 }
 
 
-size_t Process::ReadMemory(const AddressSpec &addr_spec, void *buf, 
+#ifndef NDEBUG
+void Process::VerifyMemoryRead(addr_t addr, const void *cache_buf,
+                               size_t cache_bytes_read, size_t size,
+                               const Status &cache_error) {
+  // A failed cache read stopped early, so only the bytes it did return and
+  // the contents can be compared.
+  const bool truncated = cache_error.Fail();
+
+  std::vector<uint8_t> verify_buf(size, 0);
+  Status verify_error;
+  const size_t verify_bytes_read = ReadMemoryFromInferior(
+      addr, verify_buf.data(), verify_buf.size(), verify_error);
+  const size_t comparable = std::min(cache_bytes_read, verify_bytes_read);
+
+  const char *mismatch = nullptr;
+  if (!truncated && cache_bytes_read != verify_bytes_read)
+    mismatch = "byte count";
+  else if (memcmp(cache_buf, verify_buf.data(), comparable) != 0)
+    mismatch = "contents";
+  else if (!truncated && cache_error.Success() != verify_error.Success())
+    mismatch = "status";
+  if (!mismatch)
+    return;
+
+  // Log before the assert, which cannot carry the two results.
+  LLDB_LOG(GetLog(LLDBLog::Process),
+           "memory cache verification failed on {0}: read of {1} bytes at "
+           "{2:x} returned {3} bytes ({4}) from the cache and {5} bytes ({6}) "
+           "from the process",
+           mismatch, size, addr, cache_bytes_read, cache_error,
+           verify_bytes_read, verify_error);
+  assert(false && "memory cache returned something the process did not");
+}
+#endif
+
+size_t Process::ReadMemory(const ProcessAddress &process_addr, void *buf,
                            size_t size, Status &error) {
   error.Clear();
-  if (addr_spec.IsInDefaultAddressSpace()) {
-    llvm::Expected<lldb::addr_t> load_addr = 
-        addr_spec.ResolveAddressInDefaultAddressSpace(*this);
-    if (load_addr) {
-      // We were able to resolve the address to an address in the default
-      // address space. Just call our standard read memory method which goes
-      // through memory caching and ABI address fixing.
-      return ReadMemory(*load_addr, buf, size, error);
+
+  // Non-default address spaces bypass the flat memory cache.
+  if (!process_addr.IsInDefaultAddressSpace()) {
+    llvm::Expected<AddressSpaceInfo> info =
+        GetAddressSpaceInfo(process_addr.GetAddressSpace());
+    if (!info) {
+      error = Status::FromError(info.takeError());
+      return 0;
     }
-    error = Status::FromError(load_addr.takeError());
-    return 0;
+    return ReadMemoryFromInferior(process_addr, buf, size, error);
   }
-  // We have an address that can't be resolved in the default address space, so
-  // we need to call the overload that knows how to read from an address space.
-  llvm::Expected<AddressSpaceInfo> info = addr_spec.GetAddressSpaceInfo(*this);
 
-  if (info)
-    return DoReadMemory(addr_spec, *info, buf, size, error);
-  error = Status::FromError(info.takeError());
-  return 0;
-}
+  const lldb::addr_t addr = FixAnyAddress(process_addr.GetValue());
 
-size_t Process::DoReadMemory(const AddressSpec &addr_spec, 
-                             const AddressSpaceInfo &info, void *buf, 
-                             size_t size, Status &error) {
-  error = 
-      Status::FromErrorString("AddressSpec memory reading is not supported");
-  return 0;
-}
-
-
-// Uncomment to verify memory caching works after making changes to caching
-// code
-//#define VERIFY_MEMORY_READS
-
-size_t Process::ReadMemory(addr_t addr, void *buf, size_t size, Status &error) {
-  if (ABISP abi_sp = GetABI())
-    addr = abi_sp->FixAnyAddress(addr);
-
-  error.Clear();
-  if (!GetDisableMemoryCache()) {
-#if defined(VERIFY_MEMORY_READS)
-    // Memory caching is enabled, with debug verification
-
-    if (buf && size) {
-      // Uncomment the line below to make sure memory caching is working.
-      // I ran this through the test suite and got no assertions, so I am
-      // pretty confident this is working well. If any changes are made to
-      // memory caching, uncomment the line below and test your changes!
-
-      // Verify all memory reads by using the cache first, then redundantly
-      // reading the same memory from the inferior and comparing to make sure
-      // everything is exactly the same.
-      std::string verify_buf(size, '\0');
-      assert(verify_buf.size() == size);
-      const size_t cache_bytes_read =
-          m_memory_cache.Read(this, addr, buf, size, error);
-      Status verify_error;
-      const size_t verify_bytes_read =
-          ReadMemoryFromInferior(addr, const_cast<char *>(verify_buf.data()),
-                                 verify_buf.size(), verify_error);
-      assert(cache_bytes_read == verify_bytes_read);
-      assert(memcmp(buf, verify_buf.data(), verify_buf.size()) == 0);
-      assert(verify_error.Success() == error.Success());
-      return cache_bytes_read;
-    }
-    return 0;
-#else  // !defined(VERIFY_MEMORY_READS)
-    // Memory caching is enabled, without debug verification
-
-    return m_memory_cache.Read(addr, buf, size, error);
-#endif // defined (VERIFY_MEMORY_READS)
-  } else {
-    // Memory caching is disabled
-
+  if (!ShouldUseMemoryCache(addr) || GetDisableMemoryCache())
     return ReadMemoryFromInferior(addr, buf, size, error);
-  }
+
+  const size_t bytes_read = m_memory_cache.Read(addr, buf, size, error);
+#ifndef NDEBUG
+  if (buf && size && GetVerifyMemoryReads())
+    VerifyMemoryRead(addr, buf, bytes_read, size, error);
+#endif
+  return bytes_read;
 }
 
 llvm::SmallVector<llvm::MutableArrayRef<uint8_t>>
 Process::ReadMemoryRanges(llvm::ArrayRef<Range<lldb::addr_t, size_t>> ranges,
                           llvm::MutableArrayRef<uint8_t> buffer) {
+  llvm::SmallVector<Range<lldb::addr_t, size_t>> fixed_ranges;
+  fixed_ranges.reserve(ranges.size());
+  for (const Range<lldb::addr_t, size_t> &range : ranges)
+    fixed_ranges.emplace_back(FixAnyAddress(range.GetRangeBase()),
+                              range.GetByteSize());
+  if (GetDisableMemoryCache())
+    return DoReadMemoryRanges(fixed_ranges, buffer);
+
+  llvm::SmallVector<llvm::MutableArrayRef<uint8_t>> results =
+      m_memory_cache.ReadRanges(fixed_ranges, buffer);
+#ifndef NDEBUG
+  if (GetVerifyMemoryReads()) {
+    for (auto [range, result] : llvm::zip(fixed_ranges, results)) {
+      if (!result.empty()) {
+        Status error;
+        VerifyMemoryRead(range.GetRangeBase(), result.data(), result.size(),
+                         range.GetByteSize(), error);
+      }
+    }
+  }
+#endif
+  return results;
+}
+
+llvm::SmallVector<llvm::MutableArrayRef<uint8_t>>
+Process::DoReadMemoryRanges(llvm::ArrayRef<Range<lldb::addr_t, size_t>> ranges,
+                            llvm::MutableArrayRef<uint8_t> buffer) {
   auto total_ranges_len = llvm::sum_of(
       llvm::map_range(ranges, [](auto range) { return range.size; }));
   // If the buffer is not large enough, this is a programmer error.
   // In production builds, gracefully fail by returning a length of 0 for all
   // ranges.
-  assert(buffer.size() >= total_ranges_len && "provided buffer is too short");
+  assert(buffer.size() >= total_ranges_len &&
+         "Process::DoReadMemoryRanges: provided buffer is too short");
   if (buffer.size() < total_ranges_len) {
     llvm::MutableArrayRef<uint8_t> empty;
     return {ranges.size(), empty};
@@ -2172,9 +2207,63 @@ lldb::addr_t Process::FindInMemory(const uint8_t *buf, uint64_t size,
   return matches[0].GetBaseAddress().GetLoadAddress(&target);
 }
 
+llvm::SmallVector<std::optional<std::string>>
+Process::ReadCStringsFromMemory(llvm::ArrayRef<lldb::addr_t> addresses) {
+  llvm::SmallVector<std::optional<std::string>> output_strs(addresses.size(),
+                                                            "");
+  llvm::SmallVector<Range<addr_t, size_t>> ranges{
+      llvm::map_range(addresses, [=](addr_t ptr) {
+        return Range<addr_t, size_t>(ptr, g_string_read_width);
+      })};
+
+  std::vector<uint8_t> buffer(g_string_read_width * addresses.size(), 0);
+  uint64_t num_completed_strings = 0;
+
+  while (num_completed_strings != addresses.size()) {
+    llvm::SmallVector<llvm::MutableArrayRef<uint8_t>> read_results =
+        ReadMemoryRanges(ranges, buffer);
+
+    // Each iteration of this loop either increments num_completed_strings or
+    // updates the base pointer of some range, guaranteeing forward progress of
+    // the outer loop.
+    for (auto [range, read_result, output_str] :
+         llvm::zip(ranges, read_results, output_strs)) {
+      // A previously completed string.
+      if (range.GetByteSize() == 0)
+        continue;
+
+      // The read failed, set the range to 0 to avoid reading it again.
+      if (read_result.empty()) {
+        output_str = std::nullopt;
+        range.SetByteSize(0);
+        num_completed_strings++;
+        continue;
+      }
+
+      // Convert ArrayRef to StringRef so the pointers work with std::string.
+      auto read_result_str = llvm::toStringRef(read_result);
+
+      const char *null_terminator_pos = llvm::find(read_result_str, '\0');
+      output_str->append(read_result_str.begin(), null_terminator_pos);
+
+      // If the terminator was found, this string is complete.
+      if (null_terminator_pos != read_result_str.end()) {
+        range.SetByteSize(0);
+        num_completed_strings++;
+      }
+      // Otherwise increment the base pointer for the next read.
+      else {
+        range.SetRangeBase(range.GetRangeBase() + read_result.size());
+      }
+    }
+  }
+
+  return output_strs;
+}
+
 size_t Process::ReadCStringFromMemory(addr_t addr, std::string &out_str,
                                       Status &error) {
-  char buf[256];
+  char buf[g_string_read_width];
   out_str.clear();
   addr_t curr_addr = addr;
   while (true) {
@@ -2240,12 +2329,17 @@ size_t Process::ReadCStringFromMemory(addr_t addr, char *dst,
   return total_cstr_len;
 }
 
-size_t Process::ReadMemoryFromInferior(addr_t addr, void *buf, size_t size,
-                                       Status &error) {
+size_t Process::ReadMemoryFromInferior(const ProcessAddress &process_addr,
+                                       void *buf, size_t size, Status &error) {
   LLDB_SCOPED_TIMER();
 
-  if (ABISP abi_sp = GetABI())
-    addr = abi_sp->FixAnyAddress(addr);
+  // Address masks and breakpoint sites only describe the default address
+  // space today.
+  const bool is_default_space = process_addr.IsInDefaultAddressSpace();
+  ProcessAddress addr = process_addr;
+  if (is_default_space)
+    if (ABISP abi_sp = GetABI())
+      addr = abi_sp->FixAnyAddress(addr.GetValue());
 
   if (buf == nullptr || size == 0)
     return 0;
@@ -2264,8 +2358,9 @@ size_t Process::ReadMemoryFromInferior(addr_t addr, void *buf, size_t size,
 
   // Replace any software breakpoint opcodes that fall into this range back
   // into "buf" before we return
-  if (bytes_read > 0)
-    RemoveBreakpointOpcodesFromBuffer(addr, bytes_read, (uint8_t *)buf);
+  if (bytes_read > 0 && is_default_space)
+    RemoveBreakpointOpcodesFromBuffer(addr.GetValue(), bytes_read,
+                                      (uint8_t *)buf);
   return bytes_read;
 }
 
@@ -2324,6 +2419,45 @@ uint64_t Process::ReadUnsignedIntegerFromMemory(lldb::addr_t vm_addr,
   return fail_value;
 }
 
+llvm::SmallVector<std::optional<uint64_t>>
+Process::ReadUnsignedIntegersFromMemory(llvm::ArrayRef<addr_t> addresses,
+                                        unsigned integer_byte_size) {
+  if (addresses.empty())
+    return {};
+  // Like ReadUnsignedIntegerFromMemory, this only supports a handful
+  // of widths.
+  if (!llvm::is_contained({1u, 2u, 4u, 8u}, integer_byte_size))
+    return llvm::SmallVector<std::optional<uint64_t>>(addresses.size(),
+                                                      std::nullopt);
+
+  llvm::SmallVector<Range<addr_t, size_t>> ranges{
+      llvm::map_range(addresses, [=](addr_t ptr) {
+        return Range<addr_t, size_t>(ptr, integer_byte_size);
+      })};
+
+  std::vector<uint8_t> buffer(integer_byte_size * addresses.size(), 0);
+  llvm::SmallVector<llvm::MutableArrayRef<uint8_t>> memory =
+      ReadMemoryRanges(ranges, buffer);
+
+  llvm::SmallVector<std::optional<uint64_t>> result;
+  result.reserve(addresses.size());
+  const uint32_t addr_size = GetAddressByteSize();
+  const ByteOrder byte_order = GetByteOrder();
+
+  for (llvm::MutableArrayRef<uint8_t> range : memory) {
+    if (range.size() != integer_byte_size) {
+      result.push_back(std::nullopt);
+      continue;
+    }
+
+    DataExtractor data(range.data(), integer_byte_size, byte_order, addr_size);
+    offset_t offset = 0;
+    result.push_back(data.GetMaxU64(&offset, integer_byte_size));
+    assert(offset == integer_byte_size);
+  }
+  return result;
+}
+
 int64_t Process::ReadSignedIntegerFromMemory(lldb::addr_t vm_addr,
                                              size_t integer_byte_size,
                                              int64_t fail_value,
@@ -2341,6 +2475,12 @@ addr_t Process::ReadPointerFromMemory(lldb::addr_t vm_addr, Status &error) {
                                   error))
     return scalar.ULongLong(LLDB_INVALID_ADDRESS);
   return LLDB_INVALID_ADDRESS;
+}
+
+llvm::SmallVector<std::optional<addr_t>>
+Process::ReadPointersFromMemory(llvm::ArrayRef<addr_t> ptr_locs) {
+  const size_t ptr_size = GetAddressByteSize();
+  return ReadUnsignedIntegersFromMemory(ptr_locs, ptr_size);
 }
 
 bool Process::WritePointerToMemory(lldb::addr_t vm_addr, lldb::addr_t ptr_value,
@@ -3389,6 +3529,11 @@ Status Process::PrivateResume() {
             log,
             "Process::PrivateResume PreResumeActions failed, not resuming.");
       } else {
+        {
+          // A SIMD group holds the threads of one stop.
+          std::lock_guard<std::mutex> guard(m_simd_thread_group_map_mutex);
+          m_simd_thread_group_map.clear();
+        }
         m_mod_id.BumpResumeID();
         error = DoResume(direction);
         if (error.Success()) {
@@ -3596,13 +3741,35 @@ Status Process::Detach(bool keep_stopped) {
     }
 
     m_thread_list.DiscardThreadPlans();
-    DisableAllBreakpointSites();
+    std::vector<lldb::break_id_t> disabled_site_ids;
+    disabled_site_ids.reserve(m_breakpoint_site_list.GetSize());
+    DisableAllBreakpointSites(&disabled_site_ids);
 
     error = DoDetach(keep_stopped);
     if (error.Success()) {
       DidDetach();
       StopPrivateStateThread();
     } else {
+      // The process stays attached, so it needs its breakpoints back. A site
+      // can go away while the process detaches, so each is found by its ID.
+      for (lldb::break_id_t site_id : disabled_site_ids) {
+        BreakpointSiteSP bp_site_sp = m_breakpoint_site_list.FindByID(site_id);
+        if (!bp_site_sp || bp_site_sp->IsEnabled())
+          continue;
+        Status enable_error = EnableBreakpointSite(bp_site_sp.get());
+        if (enable_error.Success())
+          continue;
+        StreamString locations;
+        bp_site_sp->GetDescription(&locations, eDescriptionLevelBrief);
+        Debugger::ReportWarning(
+            llvm::formatv("failed to set breakpoint {0} at {1:x} again after "
+                          "the detach failed: {2}",
+                          locations.GetString(), bp_site_sp->GetLoadAddress(),
+                          enable_error)
+                .str(),
+            GetTarget().GetDebugger().GetID());
+      }
+      m_destroy_in_process = false;
       return error;
     }
   }
@@ -3640,7 +3807,7 @@ Status Process::DestroyImpl(bool force_kill) {
   // failed and the process stays around for some reason it won't be in a
   // confused state.
 
-  if (force_kill)
+  if (force_kill && !m_kill_should_detach)
     m_should_detach = false;
 
   if (GetShouldDetach()) {
@@ -4415,7 +4582,10 @@ bool Process::ProcessEventData::ForwardEventToPendingListeners(
 
   // For state changed events, if the update state is zero, we are handling
   // this on the private state thread.  We should wait for the public event.
-  return m_update_state == 1;
+  // After the primary listener processes it in DoOnRemoval, m_update_state
+  // is incremented from 1 to 2, which is when we forward to pending
+  // (secondary) listeners.
+  return m_update_state > 1;
 }
 
 void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
@@ -4432,12 +4602,14 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
   // pulled off of the private process event queue, and then any number of
   // times, first when it gets pulled off of the public event queue, then other
   // times when we're pretending that this is where we stopped at the end of
-  // expression evaluation.  m_update_state is used to distinguish these three
-  // cases; it is 0 when we're just pulling it off for private handling, and >
-  // 1 for expression evaluation, and we don't want to do the breakpoint
-  // command handling then.
+  // expression evaluation.  m_update_state is used to distinguish these
+  // cases; it is 0 when we're just pulling it off for private handling, 1
+  // when the primary public listener consumes it, and > 1 after that (e.g.
+  // secondary listeners or expression evaluation) where we don't want to
+  // redo the breakpoint command handling or stop hooks.
   if (m_update_state != 1)
     return;
+  m_update_state++;
 
   process_sp->SetPublicState(
       m_state, Process::ProcessEventData::GetRestartedFromEvent(event_ptr));
@@ -6936,123 +7108,44 @@ void Process::SetAddressableBitMasks(AddressableBits bit_masks) {
   }
 }
 
-// Check if a weak_ptr was never initialized.
-// This is useful to distinguish between a weak_ptr that was never initialized
-// and a weak_ptr that was initialized and then expired.
-// https://stackoverflow.com/questions/45507041/how-to-check-if-weak-ptr-is-empty-non-assigned
-template <typename T>
-static bool weak_ptr_is_uninitialized(std::weak_ptr<T> const &weak) {
-  using wt = std::weak_ptr<T>;
-  return !weak.owner_before(wt{}) && !wt{}.owner_before(weak);
-}
-
-llvm::Expected<lldb::ModuleSP> AddressSpec::GetModule() const {
-  if (m_module_wp.expired() && !weak_ptr_is_uninitialized(m_module_wp))
-    return llvm::createStringError("module has expired");
-  return m_module_wp.lock();
-}
-
-llvm::Expected<lldb::ThreadSP> AddressSpec::GetThread() const {
-  if (m_thread_wp.expired() && !weak_ptr_is_uninitialized(m_thread_wp))
-    return llvm::createStringError("thread has expired");
-  return m_thread_wp.lock();
-}
-
 llvm::Expected<AddressSpaceInfo>
-AddressSpec::GetAddressSpaceInfo(lldb_private::Process &process) const {
-  if (m_addr_space_id.has_value())
-    return process.GetAddressSpaceInfo(*m_addr_space_id);
-  if (m_addr_space_name.has_value())
-    return process.GetAddressSpaceInfo(GetSpaceName());
-  return llvm::createStringError("AddressSpec has no address space info");
-}
-
-llvm::Expected<lldb::addr_t> AddressSpec::ResolveAddressInDefaultAddressSpace(
-    lldb_private::Process &process) const {
-  if (!IsInDefaultAddressSpace())
-      return llvm::createStringError("address is not in the default address "
-                                    "space");
-  // This object holds a weak pointer to a module. We need to make sure the
-  // module hasn't been destroyed. 
-  auto exp_module = GetModule();
-  if (!exp_module)
-    return exp_module.takeError();
-  ModuleSP module_sp = *exp_module;
-  if (module_sp) {
-    // This object holds a weak pointer to a thread and we need to make sure
-    // thread is still around.
-    auto exp_thread = GetThread();
-    if (!exp_thread)
-      return exp_thread.takeError();
-    ThreadSP thread_sp = *exp_thread;
-    if (thread_sp) {
-      // We have thread local storage address specification. Try to resolve the
-      // TLS address via the dynamic loader.
-      DynamicLoader *dyld = process.GetDynamicLoader();
-      if (dyld) {
-        addr_t load_addr = 
-            dyld->GetThreadLocalData(module_sp, thread_sp, m_value);
-        if (load_addr != LLDB_INVALID_ADDRESS)
-          return load_addr;
-        return llvm::createStringError(
-            "dynamic loader was unable to resolve the thread local address");
-      }
-      return llvm::createStringError(
-            "no dynamic loader, unable to resolve the thread local address");
-    } else {
-      // m_value is a file address within a module.
-      Address so_addr;
-      if (module_sp->ResolveFileAddress(m_value, so_addr)) {
-        addr_t load_addr = so_addr.GetLoadAddress(&process.GetTarget());
-        if (load_addr != LLDB_INVALID_ADDRESS)
-          return load_addr;
-        return llvm::createStringError(
-            "section for module file address is not loaded in the target");
-      }
-      return llvm::createStringError(
-          "unable to resolve file address in module");      
-    }
-  }
-  // We just have a plain load address already
-  return m_value;
-}
-
-llvm::Expected<AddressSpaceInfo> 
 Process::GetAddressSpaceInfo(llvm::StringRef address_space_name) {
   if (m_address_spaces.empty())
     return llvm::createStringError("process doesn't support address spaces");
 
-  for (const auto &address_space_info: m_address_spaces) {
-    if (address_space_info.name == address_space_name.str())
-      return address_space_info;
+  for (const AddressSpaceInfo &info : m_address_spaces) {
+    if (address_space_name == info.name)
+      return info;
   }
 
-  std::string error_str("invalid address space \"");
-  error_str.append(address_space_name.str());
-  error_str.append("\", address space must be one of:");
-  bool first = true;
-  for (const auto &addr_space_info: m_address_spaces) {
-    if (!first)
-      error_str.append(",");
-    error_str.append(" \"");
-    error_str.append(addr_space_info.name);
-    error_str.append("\"");
-    first = false;
-  }
-  return llvm::createStringError(error_str.c_str());
+  std::string names = llvm::join(
+      llvm::map_range(m_address_spaces,
+                      [](const AddressSpaceInfo &info) { return info.name; }),
+      ", ");
+  return llvm::createStringError(
+      "invalid address space \"%s\", expected one of: %s",
+      address_space_name.str().c_str(), names.c_str());
 }
 
-
-llvm::Expected<AddressSpaceInfo> 
-Process::GetAddressSpaceInfo(uint64_t address_space_id) {
+llvm::Expected<AddressSpaceInfo>
+Process::GetAddressSpaceInfo(lldb::addr_space_t address_space_id) {
   if (m_address_spaces.empty())
     return llvm::createStringError("process doesn't support address spaces");
 
-  for (const auto &address_space_info: m_address_spaces) {
-    if (address_space_info.value == address_space_id)
-      return address_space_info;
+  for (const AddressSpaceInfo &info : m_address_spaces) {
+    if (info.space_id == address_space_id)
+      return info;
   }
-  return llvm::createStringError("invalid address space id");
+
+  std::string ids =
+      llvm::join(llvm::map_range(m_address_spaces,
+                                 [](const AddressSpaceInfo &info) {
+                                   return std::to_string(info.space_id);
+                                 }),
+                 ", ");
+  return llvm::createStringError("invalid address space id %" PRIu64
+                                 ", expected one of: %s",
+                                 address_space_id, ids.c_str());
 }
 
 lldb::ThreadGroupSP Process::GetSIMDThreadGroup(lldb::tid_t simd_id) {
@@ -7069,4 +7162,83 @@ lldb::ThreadGroupSP Process::GetSIMDThreadGroup(lldb::tid_t simd_id) {
   }
   m_simd_thread_group_map[simd_id] = thread_group_sp;
   return thread_group_sp;
+}
+
+llvm::Expected<ProcessAddress>
+Process::PointerToLoadAddress(lldb::addr_t pointer,
+                              lldb::addr_space_t address_space) {
+  if (pointer == LLDB_INVALID_ADDRESS)
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "invalid pointer address");
+  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID ||
+      m_address_spaces.empty())
+    return ProcessAddress(pointer, LLDB_DEFAULT_ADDRESS_SPACE_ID);
+  llvm::Expected<AddressSpaceInfo> info = GetAddressSpaceInfo(address_space);
+  if (!info)
+    return info.takeError();
+  if (!info->flat_aperture)
+    return ProcessAddress(pointer, address_space);
+  const FlatAperture &aperture = *info->flat_aperture;
+  if (aperture.pointer_unit == 0)
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "address space %" PRIu64
+                                   " flat aperture has pointer_unit 0",
+                                   address_space);
+  if (aperture.size != 0 &&
+      pointer > (aperture.size - 1) / aperture.pointer_unit)
+    return llvm::createStringError(std::errc::result_out_of_range,
+                                   "pointer 0x%" PRIx64
+                                   " exceeds address space %" PRIu64
+                                   " flat aperture size 0x%" PRIx64,
+                                   pointer, address_space, aperture.size);
+  if (pointer >
+      std::numeric_limits<lldb::addr_t>::max() / aperture.pointer_unit)
+    return llvm::createStringError(std::errc::value_too_large,
+                                   "pointer 0x%" PRIx64
+                                   " overflows pointer_unit %" PRIu64,
+                                   pointer, aperture.pointer_unit);
+  lldb::addr_t offset = pointer * aperture.pointer_unit;
+  if (std::numeric_limits<lldb::addr_t>::max() - aperture.base < offset)
+    return llvm::createStringError(std::errc::value_too_large,
+                                   "pointer 0x%" PRIx64
+                                   " overflows flat aperture base 0x%" PRIx64,
+                                   pointer, aperture.base);
+  return ProcessAddress(aperture.base + offset, LLDB_DEFAULT_ADDRESS_SPACE_ID);
+}
+
+llvm::Expected<ProcessAddress>
+Process::LoadAddressToPointer(lldb::addr_t address,
+                              lldb::addr_space_t address_space) {
+  if (address == LLDB_INVALID_ADDRESS)
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "invalid load address");
+  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID ||
+      m_address_spaces.empty())
+    return ProcessAddress(address, address_space);
+  llvm::Expected<AddressSpaceInfo> info = GetAddressSpaceInfo(address_space);
+  if (!info)
+    return info.takeError();
+  if (!info->flat_aperture)
+    return ProcessAddress(address, address_space);
+  const FlatAperture &aperture = *info->flat_aperture;
+  if (aperture.pointer_unit == 0)
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "address space %" PRIu64
+                                   " flat aperture has pointer_unit 0",
+                                   address_space);
+  if (address < aperture.base ||
+      (aperture.size != 0 && address - aperture.base >= aperture.size))
+    return llvm::createStringError(std::errc::result_out_of_range,
+                                   "load address 0x%" PRIx64
+                                   " is outside address space %" PRIu64
+                                   " flat aperture",
+                                   address, address_space);
+  lldb::addr_t offset = address - aperture.base;
+  if (offset % aperture.pointer_unit != 0)
+    return llvm::createStringError(
+        std::errc::invalid_argument,
+        "load address 0x%" PRIx64 " is not aligned to address space %" PRIu64
+        " pointer_unit %" PRIu64,
+        address, address_space, aperture.pointer_unit);
+  return ProcessAddress(offset / aperture.pointer_unit, address_space);
 }

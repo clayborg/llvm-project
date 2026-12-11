@@ -378,10 +378,31 @@ GetOpcodeDataSize(const DataExtractor &data, const lldb::offset_t data_offset,
     return (offset - data_offset) + length;
   }
 
-  case DW_OP_LLVM_user: // 0xe9: ULEB128 + variable length constant
+  case DW_OP_LLVM_user: // 0xe9: ULEB128 sub-opcode + its operands
   {
-    uint64_t constants = data.GetULEB128(&offset);
-    return (offset - data_offset) + constants;
+    switch (data.GetULEB128(&offset)) {
+    case DW_OP_LLVM_nop:
+    case DW_OP_LLVM_form_aspace_address:
+    case DW_OP_LLVM_push_lane:
+    case DW_OP_LLVM_offset:
+    case DW_OP_LLVM_bit_offset:
+    case DW_OP_LLVM_undefined:
+    case DW_OP_LLVM_piece_end:
+      break;
+    case DW_OP_LLVM_offset_uconst:
+    case DW_OP_LLVM_call_frame_entry_reg:
+      data.Skip_LEB128(&offset);
+      break;
+    case DW_OP_LLVM_aspace_bregx:
+    case DW_OP_LLVM_extend:
+    case DW_OP_LLVM_select_bit_piece:
+      data.Skip_LEB128(&offset);
+      data.Skip_LEB128(&offset);
+      break;
+    default:
+      return LLDB_INVALID_OFFSET;
+    }
+    return offset - data_offset;
   }
   }
 
@@ -1037,21 +1058,53 @@ static llvm::Error Evaluate_DW_OP_LLVM_user(DWARFExpression::Stack &stack,
     if (address_space.GetValueType() != Value::ValueType::Scalar)
       return llvm::createStringError("address space should be a scalar value");
 
-    stack.back().SetAddressSpaceId(address_space.GetScalar().ULongLong());
+    // DW_ASPACE_LLVM_none (0) is the default address space, which needs no
+    // address space ID.
+    if (uint64_t address_space_id = address_space.GetScalar().ULongLong())
+      stack.back().SetAddressSpaceId(address_space_id);
     break;
   }
-  case DW_OP_LLVM_offset: {
-    if (stack.size() < 2)
-      return llvm::createStringError("expression stack missing operands for "
-                                     "DW_OP_LLVM_offset");
-    Value byte_offset = stack.back();
-    stack.pop_back();
+  case DW_OP_LLVM_offset:
+  case DW_OP_LLVM_offset_uconst: {
+    Scalar byte_offset;
+    if (op == DW_OP_LLVM_offset_uconst) {
+      byte_offset = Scalar(opcodes.GetULEB128(&opcode_offset));
+    } else {
+      if (stack.size() < 2)
+        return llvm::createStringError("expression stack missing operands for "
+                                       "DW_OP_LLVM_offset");
+      if (stack.back().GetValueType() != Value::ValueType::Scalar)
+        return llvm::createStringError("offset should be a scalar value");
+      byte_offset = stack.back().GetScalar();
+      stack.pop_back();
+    }
+    if (stack.empty())
+      return llvm::createStringError(
+          "expression stack missing location for DW_OP_LLVM_offset");
 
-    if (byte_offset.GetValueType() != Value::ValueType::Scalar)
-      return llvm::createStringError("offset should be a scalar value");
+    Value &location = stack.back();
+    if (location.GetContextType() != Value::ContextType::RegisterInfo) {
+      // Offset a memory location.
+      location.GetScalar() += byte_offset;
+      break;
+    }
 
-    // Add the byte offset to the current value.
-    stack.back().GetScalar() += byte_offset.GetScalar();
+    // Offset into a register: keep the register's bytes from the offset on.
+    // Check the offset in bytes, so that converting it to bits can't wrap.
+    Scalar &reg_value = location.GetScalar();
+    const uint64_t offset = byte_offset.ULongLong();
+    const uint64_t size = reg_value.GetByteSize();
+    if (offset >= size)
+      return llvm::createStringError("DW_OP_LLVM_offset of %" PRIu64
+                                     " bytes is past the end of a %" PRIu64
+                                     " byte register",
+                                     offset, size);
+    const uint64_t bit_offset = offset * 8;
+    const uint64_t bit_size = size * 8;
+    reg_value.MakeUnsigned();
+    if (!reg_value.ExtractBitfield(bit_size - bit_offset, bit_offset))
+      return llvm::createStringError(
+          "unable to apply DW_OP_LLVM_offset to a register value");
     break;
   }
   case DW_OP_LLVM_piece_end: {
@@ -2141,6 +2194,10 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
     // value to be used.  This is the actual object value and not the location.
     case DW_OP_stack_value:
       dwarf4_location_description_kind = Implicit;
+      // The value of a file address is the address the program sees, so
+      // relocate it to where its section is loaded before it stops being an
+      // address.
+      stack.back().ConvertToLoadAddress(module_sp.get(), target);
       stack.back().SetValueType(Value::ValueType::Scalar);
       break;
 

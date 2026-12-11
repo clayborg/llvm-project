@@ -45,13 +45,14 @@
 #include "lldb/Target/ThreadList.h"
 #include "lldb/Target/ThreadPlanStack.h"
 #include "lldb/Target/Trace.h"
-#include "lldb/Utility/AddressableBits.h"
 #include "lldb/Utility/AddressSpace.h"
+#include "lldb/Utility/AddressableBits.h"
 #include "lldb/Utility/ArchSpec.h"
 #include "lldb/Utility/Broadcaster.h"
 #include "lldb/Utility/Event.h"
 #include "lldb/Utility/Listener.h"
 #include "lldb/Utility/NameMatches.h"
+#include "lldb/Utility/ProcessAddress.h"
 #include "lldb/Utility/ProcessInfo.h"
 #include "lldb/Utility/Status.h"
 #include "lldb/Utility/StructuredData.h"
@@ -84,6 +85,9 @@ public:
   ~ProcessProperties() override;
 
   bool GetDisableMemoryCache() const;
+#ifndef NDEBUG
+  bool GetVerifyMemoryReads() const;
+#endif
   uint64_t GetMemoryCacheLineSize() const;
   Args GetExtraStartupCommands() const;
   void SetExtraStartupCommands(const Args &args);
@@ -346,138 +350,6 @@ inline bool operator!=(const ProcessModID &lhs, const ProcessModID &rhs) {
   return (!lhs.StopIDEqual(rhs) || !lhs.MemoryIDEqual(rhs));
 }
 
-/// \class AddressSpec Process.h "lldb/Target/Process.h"
-/// An address specification structure powerful enough to represent any memory
-/// reads from any kind of address space. This struct needs to handle all of the
-/// arguments needed to read from:
-/// - A load address to read from default address space.
-/// - A load address + address space for reading from different address spaces.
-/// - A file address + module for a file specific address in a module.
-/// - lldb::addr_t + module + thread ID for TLS (Thread Local Storage)
-class AddressSpec {
-  /// Load address, file address or offset. If this optional has no value, then
-  /// a constructor was called that failed to resolve.
-  lldb::addr_t m_value; 
-  /// The name of the address space to read from if the value is not empty.
-  std::optional<std::string> m_addr_space_name;
-  /// The address space integer if this has a value.
-  std::optional<uint64_t> m_addr_space_id;
-  /// A module might be required for thread local data for a module, or for
-  /// address spaces that are thread specific.
-  lldb::ModuleWP m_module_wp;
-  /// A thread is needed for thread local data accesses where the m_value is
-  /// an offset in the thread specific section for a module that is maintained
-  /// by the dynamic loader, or for address spaces that are thread specific.
-  lldb::ThreadWP m_thread_wp;
-public:
-  /// Construct an AddressSpec from a load address.
-  explicit AddressSpec(lldb::addr_t load_addr) : m_value(load_addr) {}
-
-  /// Construct an AddressSpec from an address and address space integer
-  /// idenentifier and an optional thread.
-  ///
-  /// This method should be used by clients that parse debug info or runtime
-  /// information that contains the address space integer identifier in the
-  /// serialized format.
-  explicit AddressSpec(lldb::addr_t load_addr, std::optional<uint64_t> addr_space_id,
-                       lldb::ThreadSP thread_sp = {}) : 
-      m_value(load_addr), 
-      m_addr_space_id(addr_space_id), 
-      m_thread_wp(thread_sp) {}
-
-  /// Construct an AddressSpec from an address and address space and an 
-  /// optional thread.
-  ///
-  /// This method should be used by users when specifying options or address
-  /// spaces by name as the users should not know about the numbering schemes
-  /// for address spaces.
-  AddressSpec(lldb::addr_t addr, 
-              llvm::StringRef addr_space,
-              lldb::ThreadSP thread_sp = {}) : 
-      m_value(addr), 
-      m_addr_space_name(addr_space.str()), 
-      m_thread_wp(thread_sp) {}
-
-  /// Construct an AddressSpec from a file address and its module.
-  AddressSpec(lldb::addr_t file_addr, 
-              lldb::ModuleSP module_sp) : 
-      m_value(file_addr), m_module_wp(module_sp) {}
-
-  /// Construct and AddressSpec from an offset + module + thread ID which 
-  /// represents a threaad local storage address.
-  AddressSpec(lldb::addr_t offset, 
-              lldb::ModuleSP module_sp, 
-              lldb::ThreadSP thread_sp) : 
-      m_value(offset), m_module_wp(module_sp), m_thread_wp(thread_sp) {}
-
-  /// \return This address advanced by \a offset bytes, with the same address
-  /// space, module and thread.
-  AddressSpec Offset(uint64_t offset) const {
-    AddressSpec result(*this);
-    result.m_value += offset;
-    return result;
-  }
-  
-  /// Check if this address specification describes an address that is mapped
-  /// into the default address space. The default address space indicates we
-  /// should read memory from the process using the old APIs that take a 
-  /// lldb::addr_t as a load address with no address space.
-  bool IsInDefaultAddressSpace() const {
-    // If we have an address space, then this address can't be in the default
-    // address space.
-    return !(m_addr_space_name.has_value() || m_addr_space_id.has_value());
-  }
-
-  /// See if this address spec can be converted a load adderess in the default
-  /// address space. The call will resolve any AddressSpec that doesn't have
-  /// an address space into a load address. If the address has an address space, 
-  /// an error will be returned. Otherwise this method will resolve the address
-  /// or return an error detailing why the address failed to resolve.
-  ///
-  /// \param[in] process The process to use when resolving this address.
-  ///
-  /// \param[out] load_addr The resolved load address to fill in. 
-  ///
-  /// \return
-  ///     An error object. If the error is in a success state, \a load_addr was
-  ///     successfully resolved. Otherwise the error states why the address 
-  ///     couldn't be resolved. 
-
-  llvm::Expected<lldb::addr_t> ResolveAddressInDefaultAddressSpace(
-      lldb_private::Process &process) const;
-
-  /// \return
-  ///     The address value, which can be a load address, file address, or
-  ///     offset depending on how this AddressSpec was constructed.
-  uint64_t GetValue() const { return m_value; }
-
-  /// \return
-  ///     A StringRef to the address space name if it was specified via the
-  ///     string-based constructor, or an empty StringRef if no name is set.
-  llvm::StringRef GetSpaceName() const { 
-    if (m_addr_space_name.has_value()) 
-      return *m_addr_space_name;
-    return llvm::StringRef();
-  }
-
-  /// \return
-  ///     An optional containing the address space ID if this AddressSpec was
-  ///     constructed with a numeric address space identifier, or std::nullopt
-  ///     if no numeric ID is set.
-  std::optional<uint64_t> GetSpaceId() const { return m_addr_space_id; }
-
-  llvm::Expected<AddressSpaceInfo> GetAddressSpaceInfo(
-      lldb_private::Process &process) const;
-
-  // Return an error if this is module specific and the module has expired, 
-  // otherwise return a ModuleSP, even if it is empty.
-  llvm::Expected<lldb::ModuleSP> GetModule() const;
-
-  // Return an error if this is thread specific and the thread has expired, 
-  // otherwise return a ThreadSP, even if it is empty.
-  llvm::Expected<lldb::ThreadSP> GetThread() const;
-};
-
 class Process : public std::enable_shared_from_this<Process>,
                 public ProcessProperties,
                 public Broadcaster,
@@ -490,6 +362,7 @@ class Process : public std::enable_shared_from_this<Process>,
   friend class StopInfo;
   friend class Target;
   friend class ThreadList;
+  friend class MemoryCache;
 
 public:
   /// Broadcaster event bits definitions.
@@ -908,6 +781,12 @@ public:
   bool GetShouldDetach() const { return m_should_detach; }
 
   void SetShouldDetach(bool b) { m_should_detach = b; }
+
+  /// If true, a kill detaches from this process instead of killing it, when
+  /// the process should detach (see GetShouldDetach()).
+  bool GetKillShouldDetach() const { return m_kill_should_detach; }
+
+  void SetKillShouldDetach(bool b) { m_kill_should_detach = b; }
 
   /// Get the image vector for the current process.
   ///
@@ -1693,13 +1572,15 @@ public:
   /// This function will read memory from the current process's address space
   /// and remove any traps that may have been inserted into the memory.
   ///
-  /// This function is not meant to be overridden by Process subclasses, the
-  /// subclasses should implement Process::DoReadMemory (lldb::addr_t, size_t,
-  /// void *).
+  /// Process subclasses implement Process::DoReadMemory(const ProcessAddress &,
+  /// void *, size_t, Status &) instead of this function, and override
+  /// Process::ShouldUseMemoryCache to keep their reads out of the memory cache.
   ///
-  /// \param[in] vm_addr
+  /// \param[in] process_addr
   ///     A virtual load address that indicates where to start reading
-  ///     memory from.
+  ///     memory from. It does not need to be fixed: this function removes any
+  ///     non-address bits (see Process::FixAnyAddress) before the address
+  ///     reaches Process::DoReadMemory.
   ///
   /// \param[out] buf
   ///     A byte buffer that is at least \a size bytes long that
@@ -1712,21 +1593,18 @@ public:
   ///     An error that indicates the success or failure of this
   ///     operation. If error indicates success (error.Success()),
   ///     then the value returned can be trusted, otherwise zero
-  ///     will be returned.
+  ///     will be returned. Any previous contents of \a error are cleared.
   ///
   /// \return
   ///     The number of bytes that were actually read into \a buf. If
   ///     the returned number is greater than zero, yet less than \a
   ///     size, then this function will get called again with \a
-  ///     vm_addr, \a buf, and \a size updated appropriately. Zero is
+  ///     process_addr, \a buf, and \a size updated appropriately. Zero is
   ///     returned in the case of an error.
-  virtual size_t ReadMemory(lldb::addr_t vm_addr, void *buf, size_t size,
-                            Status &error);
+  size_t ReadMemory(const ProcessAddress &process_addr, void *buf, size_t size,
+                    Status &error);
 
   /// Read from multiple memory ranges and write the results into buffer.
-  /// This calls ReadMemoryFromInferior multiple times, once per range,
-  /// bypassing the read cache. Process implementations that can perform this
-  /// operation more efficiently should override this.
   ///
   /// \param[in] ranges
   ///     A collection of ranges (base address + size) to read from.
@@ -1741,19 +1619,16 @@ public:
   ///     of the slice indicates how many bytes were read successfully. Partial
   ///     reads are always performed from the start of the requested range,
   ///     never from the middle or end.
-  virtual llvm::SmallVector<llvm::MutableArrayRef<uint8_t>>
+  llvm::SmallVector<llvm::MutableArrayRef<uint8_t>>
   ReadMemoryRanges(llvm::ArrayRef<Range<lldb::addr_t, size_t>> ranges,
                    llvm::MutableArrayRef<uint8_t> buffer);
-
-  virtual size_t ReadMemory(const AddressSpec &addr_spec, void *buf, 
-                            size_t size, Status &error);
 
   /// Read of memory from a process.
   ///
   /// This function has the same semantics of ReadMemory except that it
   /// bypasses caching.
   ///
-  /// \param[in] vm_addr
+  /// \param[in] process_addr
   ///     A virtual load address that indicates where to start reading
   ///     memory from.
   ///
@@ -1774,10 +1649,10 @@ public:
   ///     The number of bytes that were actually read into \a buf. If
   ///     the returned number is greater than zero, yet less than \a
   ///     size, then this function will get called again with \a
-  ///     vm_addr, \a buf, and \a size updated appropriately. Zero is
+  ///     process_addr, \a buf, and \a size updated appropriately. Zero is
   ///     returned in the case of an error.
-  size_t ReadMemoryFromInferior(lldb::addr_t vm_addr, void *buf, size_t size,
-                                Status &error);
+  size_t ReadMemoryFromInferior(const ProcessAddress &process_addr, void *buf,
+                                size_t size, Status &error);
 
   // Callback definition for read Memory in chunks
   //
@@ -1838,6 +1713,9 @@ public:
   size_t ReadCStringFromMemory(lldb::addr_t vm_addr, std::string &out_str,
                                Status &error);
 
+  llvm::SmallVector<std::optional<std::string>>
+  ReadCStringsFromMemory(llvm::ArrayRef<lldb::addr_t> addresses);
+
   /// Reads an unsigned integer of the specified byte size from process
   /// memory.
   ///
@@ -1867,10 +1745,21 @@ public:
                                          size_t byte_size, uint64_t fail_value,
                                          Status &error);
 
+  /// Use Process::ReadMemoryRanges to efficiently read multiple unsigned
+  /// integers from memory at once.
+  llvm::SmallVector<std::optional<uint64_t>>
+  ReadUnsignedIntegersFromMemory(llvm::ArrayRef<lldb::addr_t> addresses,
+                                 unsigned byte_size);
+
   int64_t ReadSignedIntegerFromMemory(lldb::addr_t load_addr, size_t byte_size,
                                       int64_t fail_value, Status &error);
 
   lldb::addr_t ReadPointerFromMemory(lldb::addr_t vm_addr, Status &error);
+
+  /// Use Process::ReadMemoryRanges to efficiently read multiple pointers from
+  /// memory at once.
+  llvm::SmallVector<std::optional<lldb::addr_t>>
+  ReadPointersFromMemory(llvm::ArrayRef<lldb::addr_t> ptr_locs);
 
   bool WritePointerToMemory(lldb::addr_t vm_addr, lldb::addr_t ptr_value,
                             Status &error);
@@ -2141,6 +2030,29 @@ public:
   virtual Status
   GetMemoryRegions(lldb_private::MemoryRegionInfos &region_list);
 
+  llvm::Expected<AddressSpaceInfo>
+  GetAddressSpaceInfo(llvm::StringRef address_space_name);
+
+  llvm::Expected<AddressSpaceInfo>
+  GetAddressSpaceInfo(lldb::addr_space_t address_space_id);
+
+  /// Map target pointer \p pointer in \p address_space to the load address
+  /// used to access its pointee. If the process has no address spaces or
+  /// defines a flat aperture for \p address_space, the result is in the
+  /// default address space; otherwise \p pointer is returned unchanged in
+  /// \p address_space.
+  llvm::Expected<ProcessAddress> PointerToLoadAddress(
+      lldb::addr_t pointer,
+      lldb::addr_space_t address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID);
+
+  /// Map load address \p address back to a target pointer in \p address_space
+  /// (the inverse of PointerToLoadAddress). If \p address_space defines a flat
+  /// aperture, \p address must lie at an aligned offset within it; otherwise
+  /// \p address is returned unchanged in \p address_space.
+  llvm::Expected<ProcessAddress> LoadAddressToPointer(
+      lldb::addr_t address,
+      lldb::addr_space_t address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID);
+
   /// Get the number of watchpoints supported by this target.
   ///
   /// We may be able to determine the number of watchpoints available
@@ -2389,7 +2301,14 @@ public:
   const StopPointSiteList<lldb_private::BreakpointSite> &
   GetBreakpointSiteList() const;
 
-  void DisableAllBreakpointSites();
+  /// Disable all the breakpoint sites.
+  ///
+  /// \param[out] disabled_site_ids
+  ///     If not null, receives the IDs of the sites that this disabled, not
+  ///     those that were disabled already, so that a caller can enable just
+  ///     these again.
+  void DisableAllBreakpointSites(
+      std::vector<lldb::break_id_t> *disabled_site_ids = nullptr);
 
   Status ClearBreakpointSiteByID(lldb::user_id_t break_id);
 
@@ -2985,14 +2904,6 @@ void PruneThreadPlans();
     return m_address_spaces; 
   }
 
-  /// Get the address space info from a address space name.
-  llvm::Expected<AddressSpaceInfo> 
-  GetAddressSpaceInfo(llvm::StringRef address_space_name);
-
-  /// Get the address space info from a address space integer identifier.
-  llvm::Expected<AddressSpaceInfo> 
-  GetAddressSpaceInfo(uint64_t address_space_id);
-
 protected:
   friend class Trace;
 
@@ -3079,15 +2990,25 @@ protected:
   virtual bool DoUpdateThreadList(ThreadList &old_thread_list,
                                   ThreadList &new_thread_list) = 0;
 
+  /// Whether ReadMemory should serve reads of \a process_addr out of the
+  /// memory cache.
+  virtual bool ShouldUseMemoryCache(const ProcessAddress &process_addr) {
+    return true;
+  }
+
   /// Actually do the reading of memory from a process.
   ///
   /// Subclasses must override this function and can return fewer bytes than
   /// requested when memory requests are too large. This class will break up
   /// the memory requests and keep advancing the arguments along as needed.
   ///
-  /// \param[in] vm_addr
-  ///     A virtual load address that indicates where to start reading
-  ///     memory from.
+  /// \param[in] process_addr
+  ///     A fixed virtual load address that indicates where to start reading
+  ///     memory from. Unlike the address passed to ReadMemory, which may
+  ///     carry non-address bits, ReadMemory has already removed them (see
+  ///     Process::FixAnyAddress) before calling this function. The exception
+  ///     is an address in a non-default address space, which is passed
+  ///     through unchanged.
   ///
   /// \param[in] size
   ///     The number of bytes to read.
@@ -3100,17 +3021,21 @@ protected:
   ///     An error that indicates the success or failure of this
   ///     operation. If error indicates success (error.Success()),
   ///     then the value returned can be trusted, otherwise zero
-  ///     will be returned.
+  ///     will be returned. ReadMemory clears \a error before calling this
+  ///     function.
   ///
   /// \return
   ///     The number of bytes that were actually read into \a buf.
   ///     Zero is returned in the case of an error.
-  virtual size_t DoReadMemory(lldb::addr_t addr, void *buf, 
+  virtual size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
                               size_t size, Status &error) = 0;
 
-  virtual size_t DoReadMemory(const AddressSpec &addr_spec, 
-                              const AddressSpaceInfo &info, void *buf, 
-                              size_t size, Status &error);
+  /// Reads each range individually via ReadMemoryFromInferior, bypassing the
+  /// memory cache. Subclasses may override it to batch the reads more
+  /// efficiently.
+  virtual llvm::SmallVector<llvm::MutableArrayRef<uint8_t>>
+  DoReadMemoryRanges(llvm::ArrayRef<Range<lldb::addr_t, size_t>> ranges,
+                     llvm::MutableArrayRef<uint8_t> buffer);
 
   virtual void DoFindInMemory(lldb::addr_t start_addr, lldb::addr_t end_addr,
                               const uint8_t *buf, size_t size,
@@ -3439,6 +3364,7 @@ protected:
   AllocatedMemoryCache m_allocated_memory_cache;
   bool m_should_detach; /// Should we detach if the process object goes away
                         /// with an explicit call to Kill or Detach?
+  bool m_kill_should_detach = false; /// Should a kill detach instead?
   LanguageRuntimeCollection m_language_runtimes;
   std::recursive_mutex m_language_runtimes_mutex;
   InstrumentationRuntimeCollection m_instrumentation_runtimes;
@@ -3588,6 +3514,13 @@ protected:
 
 private:
   Status DestroyImpl(bool force_kill);
+
+#ifndef NDEBUG
+  /// Re-read \a size bytes at \a addr and assert they match the cache.
+  void VerifyMemoryRead(lldb::addr_t addr, const void *cache_buf,
+                        size_t cache_bytes_read, size_t size,
+                        const Status &cache_error);
+#endif
 
   /// This is the part of the event handling that for a process event. It
   /// decides what to do with the event and returns true if the event needs to

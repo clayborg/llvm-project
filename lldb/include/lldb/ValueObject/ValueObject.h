@@ -580,7 +580,14 @@ public:
 
   virtual AddrAndType GetAddressOf(bool scalar_is_load_address = true);
 
+  /// Remove ptrauth bits from address if the type has a ptrauth qualifier.
+  std::optional<lldb::addr_t> GetStrippedPointerValue(lldb::addr_t address);
+
   AddrAndType GetPointerValue();
+
+  /// Map \p pointer to the process load address of its pointee using the
+  /// pointee's address space.
+  AddrAndType MapPointerToLoadAddress(AddrAndType pointer);
 
   lldb::ValueObjectSP GetSyntheticChild(ConstString key) const;
 

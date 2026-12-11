@@ -188,7 +188,8 @@ Target::Target(Debugger &debugger, const ArchSpec &target_arch,
       m_target_session_name(
           llvm::formatv("Session {0}", m_target_unique_id).str()),
       m_frame_recognizer_manager_up(
-          std::make_unique<StackFrameRecognizerManager>()) {
+          std::make_unique<StackFrameRecognizerManager>()),
+      m_target_groups(debugger, debugger.GetTargetGroupList().m_mutex) {
   UpdateArchitecture(target_arch);
   SetEventName(eBroadcastBitBreakpointChanged, "breakpoint-changed");
   SetEventName(eBroadcastBitModulesLoaded, "modules-loaded");
@@ -375,6 +376,7 @@ void Target::SetREPL(lldb::LanguageType language, lldb::REPLSP repl_sp) {
 }
 
 void Target::Destroy() {
+  m_target_groups.RemoveTarget(shared_from_this());
   std::lock_guard<std::recursive_mutex> guard(m_mutex);
   m_valid = false;
   DeleteCurrentProcess();
@@ -397,6 +399,18 @@ void Target::Destroy() {
   m_repl_map.clear();
   Args signal_args;
   ClearDummySignals(signal_args);
+}
+
+std::vector<TargetGroupSP> Target::GetTargetGroups() const {
+  return m_target_groups.GetGroups();
+}
+
+void Target::AddTargetGroup(const TargetGroupSP &group_sp) {
+  m_target_groups.Add(group_sp);
+}
+
+void Target::RemoveTargetGroup(const TargetGroup *group) {
+  m_target_groups.Remove(group);
 }
 
 llvm::StringRef Target::GetABIName() const {
@@ -2025,10 +2039,15 @@ size_t Target::ReadMemory(const Address &addr, void *dst, size_t dst_len,
     *did_read_live_memory = false;
 
   Address fixed_addr = addr;
-  if (ProcessIsValid())
-    if (const ABISP &abi = m_process_sp->GetABI())
-      fixed_addr.SetLoadAddress(abi->FixAnyAddress(addr.GetLoadAddress(this)),
-                                this);
+  if (ProcessIsValid()) {
+    // As in Process::ReadMemory, we only know how to remove non-address bits
+    // from an address in the default address space.
+    const ProcessAddress process_addr = addr.GetProcessAddress(this);
+    if (process_addr.IsInDefaultAddressSpace())
+      if (const ABISP &abi = m_process_sp->GetABI())
+        fixed_addr.SetLoadAddress(abi->FixAnyAddress(process_addr.GetValue()),
+                                  this);
+  }
 
   // if we end up reading this from process memory, we will fill this with the
   // actual load address
@@ -2037,7 +2056,7 @@ size_t Target::ReadMemory(const Address &addr, void *dst, size_t dst_len,
 
   size_t bytes_read = 0;
 
-  addr_t load_addr = LLDB_INVALID_ADDRESS;
+  ProcessAddress load_addr;
   addr_t file_addr = LLDB_INVALID_ADDRESS;
   Address resolved_addr;
   if (!fixed_addr.IsSectionOffset()) {
@@ -2091,10 +2110,10 @@ size_t Target::ReadMemory(const Address &addr, void *dst, size_t dst_len,
   }
 
   if (ProcessIsValid()) {
-    if (load_addr == LLDB_INVALID_ADDRESS)
-      load_addr = resolved_addr.GetLoadAddress(this);
+    if (load_addr.GetValue() == LLDB_INVALID_ADDRESS)
+      load_addr = resolved_addr.GetProcessAddress(this);
 
-    if (load_addr == LLDB_INVALID_ADDRESS) {
+    if (load_addr.GetValue() == LLDB_INVALID_ADDRESS) {
       ModuleSP addr_module_sp(resolved_addr.GetModule());
       if (addr_module_sp && addr_module_sp->GetFileSpec())
         error = Status::FromErrorStringWithFormatv(
@@ -2109,17 +2128,17 @@ size_t Target::ReadMemory(const Address &addr, void *dst, size_t dst_len,
         if (error.Success()) {
           if (bytes_read == 0)
             error = Status::FromErrorStringWithFormat(
-                "read memory from 0x%" PRIx64 " failed", load_addr);
+                "read memory from 0x%" PRIx64 " failed", load_addr.GetValue());
           else
             error = Status::FromErrorStringWithFormat(
                 "only %" PRIu64 " of %" PRIu64
                 " bytes were read from memory at 0x%" PRIx64,
-                (uint64_t)bytes_read, (uint64_t)dst_len, load_addr);
+                (uint64_t)bytes_read, (uint64_t)dst_len, load_addr.GetValue());
         }
       }
       if (bytes_read) {
         if (load_addr_ptr)
-          *load_addr_ptr = load_addr;
+          *load_addr_ptr = load_addr.GetValue();
         if (did_read_live_memory)
           *did_read_live_memory = true;
         return bytes_read;
@@ -2130,6 +2149,7 @@ size_t Target::ReadMemory(const Address &addr, void *dst, size_t dst_len,
   if (file_cache_read_buffer && file_cache_bytes_read > 0) {
     // Reading from the process failed. If we've previously succeeded in reading
     // something from the file cache, then copy that over and return that.
+    error.Clear();
     std::memcpy(dst, file_cache_read_buffer.get(), file_cache_bytes_read);
     return file_cache_bytes_read;
   }
@@ -2137,7 +2157,17 @@ size_t Target::ReadMemory(const Address &addr, void *dst, size_t dst_len,
   if (!file_cache_read_buffer && resolved_addr.IsSectionOffset()) {
     // If we didn't already try and read from the object file cache, then try
     // it after failing to read from the process.
-    return ReadMemoryFromFileCache(resolved_addr, dst, dst_len, error);
+    error.Clear();
+    bytes_read = ReadMemoryFromFileCache(resolved_addr, dst, dst_len, error);
+    // A short read here is only a failure if a live read already failed too.
+    // Reaching this point with a valid process means the process contributed
+    // nothing.
+    if (bytes_read > 0 && bytes_read != dst_len && error.Success() &&
+        ProcessIsValid())
+      error = Status::FromErrorStringWithFormatv(
+          "only {0} of {1} bytes were read from the object file cache",
+          bytes_read, dst_len);
+    return bytes_read;
   }
   return 0;
 }
@@ -2146,7 +2176,6 @@ size_t Target::ReadCStringFromMemory(const Address &addr, std::string &out_str,
                                      Status &error, bool force_live_memory) {
   char buf[256];
   out_str.clear();
-  addr_t curr_addr = addr.GetLoadAddress(this);
   Address address(addr);
   while (true) {
     size_t length = ReadCStringFromMemory(address, buf, sizeof(buf), error,
@@ -2156,11 +2185,9 @@ size_t Target::ReadCStringFromMemory(const Address &addr, std::string &out_str,
     out_str.append(buf, length);
     // If we got "length - 1" bytes, we didn't get the whole C string, we need
     // to read some more characters
-    if (length == sizeof(buf) - 1)
-      curr_addr += length;
-    else
+    if (length != sizeof(buf) - 1)
       break;
-    address = Address(curr_addr);
+    address.Slide(length);
   }
   return out_str.size();
 }
@@ -2173,7 +2200,7 @@ size_t Target::ReadCStringFromMemory(const Address &addr, char *dst,
     result_error.Clear();
     // NULL out everything just to be safe
     memset(dst, 0, dst_max_len);
-    addr_t curr_addr = addr.GetLoadAddress(this);
+    addr_t curr_addr = addr.GetProcessAddress(this).GetValue();
     Address address(addr);
 
     // We could call m_process_sp->GetMemoryCacheLineSize() but I don't think
@@ -2208,7 +2235,7 @@ size_t Target::ReadCStringFromMemory(const Address &addr, char *dst,
       curr_dst += bytes_read;
       curr_addr += bytes_read;
       bytes_left -= bytes_read;
-      address = Address(curr_addr);
+      address.Slide(bytes_read);
     }
   } else {
     if (dst == nullptr)
@@ -3182,8 +3209,6 @@ bool Target::RunStopHooks(bool at_initial_stop) {
   if (last_natural_stop != 0 && m_latest_stop_hook_id == last_natural_stop)
     return false;
 
-  m_latest_stop_hook_id = last_natural_stop;
-
   std::vector<ExecutionContext> exc_ctx_with_reasons;
 
   ThreadList &cur_threadlist = m_process_sp->GetThreadList();
@@ -3214,6 +3239,8 @@ bool Target::RunStopHooks(bool at_initial_stop) {
       return false;
     }
   }
+
+  m_latest_stop_hook_id = last_natural_stop;
 
   StreamSP output_sp = m_debugger.GetAsyncOutputStream();
   auto on_exit = llvm::make_scope_exit([output_sp] { output_sp->Flush(); });
@@ -3336,8 +3363,9 @@ Status Target::Install(ProcessLaunchInfo *launch_info) {
   return error;
 }
 
-bool Target::ResolveLoadAddress(addr_t load_addr, Address &so_addr,
-                                uint32_t stop_id, bool allow_section_end) {
+bool Target::ResolveLoadAddress(const ProcessAddress &load_addr,
+                                Address &so_addr, uint32_t stop_id,
+                                bool allow_section_end) {
   return m_section_load_history.ResolveLoadAddress(stop_id, load_addr, so_addr,
                                                    allow_section_end);
 }
@@ -3348,12 +3376,13 @@ bool Target::ResolveFileAddress(lldb::addr_t file_addr,
 }
 
 bool Target::SetSectionLoadAddress(const SectionSP &section_sp,
-                                   addr_t new_section_load_addr,
+                                   const ProcessAddress &new_section_load_addr,
                                    bool warn_multiple) {
-  const addr_t old_section_load_addr =
+  const ProcessAddress old_section_load_addr =
       m_section_load_history.GetSectionLoadAddress(
           SectionLoadHistory::eStopIDNow, section_sp);
-  if (old_section_load_addr != new_section_load_addr) {
+  if (old_section_load_addr.GetSpaceAndValue() !=
+      new_section_load_addr.GetSpaceAndValue()) {
     uint32_t stop_id = 0;
     ProcessSP process_sp(GetProcessSP());
     if (process_sp)
@@ -3407,7 +3436,7 @@ bool Target::SetSectionUnloaded(const lldb::SectionSP &section_sp) {
 }
 
 bool Target::SetSectionUnloaded(const lldb::SectionSP &section_sp,
-                                addr_t load_addr) {
+                                const ProcessAddress &load_addr) {
   uint32_t stop_id = 0;
   ProcessSP process_sp(GetProcessSP());
   if (process_sp)
@@ -5353,7 +5382,8 @@ void Target::ResetStatistics() { m_stats.Reset(*this); }
 
 bool Target::HasLoadedSections() { return !GetSectionLoadList().IsEmpty(); }
 
-lldb::addr_t Target::GetSectionLoadAddress(const lldb::SectionSP &section_sp) {
+ProcessAddress
+Target::GetSectionLoadAddress(const lldb::SectionSP &section_sp) {
   return GetSectionLoadList().GetSectionLoadAddress(section_sp);
 }
 

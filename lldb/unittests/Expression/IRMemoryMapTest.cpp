@@ -31,7 +31,10 @@ namespace {
 class AddressSpaceProcess : public Process {
 public:
   AddressSpaceProcess(TargetSP target_sp, ListenerSP listener_sp)
-      : Process(target_sp, listener_sp) {}
+      : Process(target_sp, listener_sp) {
+    m_address_spaces.push_back({"AS-3", 3, /*is_thread_specific=*/false});
+    m_address_spaces.push_back({"AS-5", 5, /*is_thread_specific=*/false});
+  }
 
   bool CanDebug(TargetSP target, bool plugin_specified_by_name) override {
     return true;
@@ -49,25 +52,25 @@ public:
     return static_cast<uint8_t>(addr * 3 + space * 64);
   }
 
-  size_t DoReadMemory(addr_t addr, void *buf, size_t size,
+  // Reads in other address spaces are recorded; default reads are counted.
+  size_t DoReadMemory(const ProcessAddress &addr, void *buf, size_t size,
                       Status &error) override {
-    ++default_reads;
+    uint64_t space = 0;
+    if (addr.IsInDefaultAddressSpace()) {
+      ++default_reads;
+    } else {
+      last_read_addr = addr.GetValue();
+      last_read_space = addr.GetAddressSpace();
+      last_read_size = size;
+      space = addr.GetAddressSpace() + space_bias;
+    }
     for (size_t i = 0; i < size; ++i)
-      static_cast<uint8_t *>(buf)[i] = PatternByte(addr + i, 0);
+      static_cast<uint8_t *>(buf)[i] = PatternByte(addr.GetValue() + i, space);
     return size;
   }
 
-  size_t ReadMemory(const AddressSpec &addr_spec, void *buf, size_t size,
-                    Status &error) override {
-    last_read_addr = addr_spec.GetValue();
-    last_read_space = addr_spec.GetSpaceId();
-    last_read_size = size;
-    for (size_t i = 0; i < size; ++i)
-      static_cast<uint8_t *>(buf)[i] =
-          PatternByte(addr_spec.GetValue() + i,
-                      addr_spec.GetSpaceId().value_or(0) + space_bias);
-    return size;
-  }
+  // Count each default read the map makes, not the cache's line reads.
+  bool ShouldUseMemoryCache(const ProcessAddress &) override { return false; }
 
   size_t DoWriteMemory(addr_t addr, const void *buf, size_t size,
                        Status &error) override {
@@ -133,7 +136,7 @@ protected:
 TEST_F(IRMemoryMapTest, AliasReadsItsAddressSpace) {
   IRMemoryMap map(m_target_sp);
   llvm::Expected<addr_t> alias =
-      map.MallocAlias(AddressSpec(0x34, /*addr_space_id=*/5), 8);
+      map.MallocAlias(ProcessAddress(0x34, /*addr_space=*/5), 8);
   ASSERT_THAT_EXPECTED(alias, llvm::Succeeded());
 
   uint8_t bytes[4] = {};
@@ -151,7 +154,7 @@ TEST_F(IRMemoryMapTest, AliasReadsItsAddressSpace) {
 TEST_F(IRMemoryMapTest, AliasMemoryDataIsCurrent) {
   IRMemoryMap map(m_target_sp);
   llvm::Expected<addr_t> alias =
-      map.MallocAlias(AddressSpec(0x100, /*addr_space_id=*/3), 4);
+      map.MallocAlias(ProcessAddress(0x100, /*addr_space=*/3), 4);
   ASSERT_THAT_EXPECTED(alias, llvm::Succeeded());
 
   for (uint64_t bias : {0, 1}) {
@@ -171,14 +174,14 @@ TEST_F(IRMemoryMapTest, AliasWritesOnlyTheDefaultAddressSpace) {
   const uint8_t bytes[2] = {0xab, 0xcd};
 
   llvm::Expected<addr_t> other =
-      map.MallocAlias(AddressSpec(0x34, /*addr_space_id=*/5), 4);
+      map.MallocAlias(ProcessAddress(0x34, /*addr_space=*/5), 4);
   ASSERT_THAT_EXPECTED(other, llvm::Succeeded());
   Status error;
   map.WriteMemory(*other, bytes, sizeof(bytes), error);
   EXPECT_TRUE(error.Fail());
   EXPECT_TRUE(m_process->written.empty());
 
-  llvm::Expected<addr_t> plain = map.MallocAlias(AddressSpec(0x2000), 4);
+  llvm::Expected<addr_t> plain = map.MallocAlias(ProcessAddress(0x2000), 4);
   ASSERT_THAT_EXPECTED(plain, llvm::Succeeded());
   map.WriteMemory(*plain + 1, bytes, sizeof(bytes), error);
   ASSERT_TRUE(error.Success()) << error.AsCString();
@@ -189,7 +192,7 @@ TEST_F(IRMemoryMapTest, AliasWritesOnlyTheDefaultAddressSpace) {
 TEST_F(IRMemoryMapTest, FreedAliasNoLongerMapsMemory) {
   IRMemoryMap map(m_target_sp);
   llvm::Expected<addr_t> alias =
-      map.MallocAlias(AddressSpec(0x34, /*addr_space_id=*/5), 4);
+      map.MallocAlias(ProcessAddress(0x34, /*addr_space=*/5), 4);
   ASSERT_THAT_EXPECTED(alias, llvm::Succeeded());
 
   Status error;
@@ -206,7 +209,7 @@ TEST_F(IRMemoryMapTest, FreedAliasNoLongerMapsMemory) {
 TEST_F(IRMemoryMapTest, PointerToAliasIsWrittenUnchanged) {
   IRMemoryMap map(m_target_sp);
   llvm::Expected<addr_t> alias =
-      map.MallocAlias(AddressSpec(0x34, /*addr_space_id=*/5), 4);
+      map.MallocAlias(ProcessAddress(0x34, /*addr_space=*/5), 4);
   ASSERT_THAT_EXPECTED(alias, llvm::Succeeded());
   llvm::Expected<addr_t> slot =
       map.Malloc(8, 8, ePermissionsReadable | ePermissionsWritable,

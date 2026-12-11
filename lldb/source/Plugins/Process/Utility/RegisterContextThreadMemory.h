@@ -80,11 +80,13 @@ public:
   bool HardwareSingleStep(bool enable) override;
 
   Status ReadRegisterValueFromMemory(const lldb_private::RegisterInfo *reg_info,
-                                     lldb::addr_t src_addr, uint32_t src_len,
+                                     const ProcessAddress &src_addr,
+                                     uint32_t src_len,
                                      RegisterValue &reg_value) override;
 
   Status WriteRegisterValueToMemory(const lldb_private::RegisterInfo *reg_info,
-                                    lldb::addr_t dst_addr, uint32_t dst_len,
+                                    const ProcessAddress &dst_addr,
+                                    uint32_t dst_len,
                                     const RegisterValue &reg_value) override;
 
 protected:

@@ -10,6 +10,7 @@
 #define LLDB_SOURCE_PLUGINS_PROCESS_GDB_REMOTE_GDBREMOTECOMMUNICATIONSERVERLLGS_H
 
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -157,6 +158,7 @@ protected:
   std::unordered_map<uint32_t, lldb::DataBufferSP> m_saved_registers_map;
   uint32_t m_next_saved_registers_id = 1;
   bool m_thread_suffix_supported = false;
+  bool m_address_space_suffix_supported = false;
   bool m_list_threads_in_stop_reply = false;
   bool m_non_stop = false;
   bool m_disabling_non_stop = false;
@@ -214,8 +216,9 @@ protected:
 
   PacketResult Handle_QListThreadsInStopReply(StringExtractorGDBRemote &packet);
 
-  PacketResult ResumeProcess(NativeProcessProtocol &process,
-                             const ResumeActionList &actions);
+  // If resuming fails, report the error and return the packet send result.
+  std::optional<PacketResult> ResumeProcess(NativeProcessProtocol &process,
+                                            const ResumeActionList &actions);
 
   PacketResult Handle_C(StringExtractorGDBRemote &packet);
 
@@ -299,6 +302,7 @@ protected:
   PacketResult Handle_jThreadsInfo(StringExtractorGDBRemote &packet);
 
   PacketResult Handle_jThreadExtendedInfo(StringExtractorGDBRemote &packet);
+  PacketResult Handle_jAddressSpacesInfo(StringExtractorGDBRemote &packet);
 
   PacketResult Handle_qWatchpointSupportInfo(StringExtractorGDBRemote &packet);
 
@@ -324,9 +328,7 @@ protected:
 
   PacketResult Handle_QMemTags(StringExtractorGDBRemote &packet);
 
-  PacketResult Handle_qMemRead(StringExtractorGDBRemote &packet);
   
-  PacketResult Handle_jAddressSpacesInfo(StringExtractorGDBRemote &packet);
 
   PacketResult Handle_T(StringExtractorGDBRemote &packet);
 
@@ -389,6 +391,10 @@ private:
   void RegisterPacketHandlers();
 
   void DataAvailableCallback();
+
+  /// Close the connection of a GPU plug-in's server once its client has gone,
+  /// and tell the plug-in, which decides whether its main loop ends.
+  void HandlePluginClientDisconnect();
 
   void SendProcessOutput();
 

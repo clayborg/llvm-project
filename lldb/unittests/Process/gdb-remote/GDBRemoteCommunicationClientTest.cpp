@@ -11,12 +11,15 @@
 #include "lldb/Host/ConnectionFileDescriptor.h"
 #include "lldb/Host/XML.h"
 #include "lldb/Target/MemoryRegionInfo.h"
+#include "lldb/Utility/AddressSpace.h"
 #include "lldb/Utility/DataBuffer.h"
+#include "lldb/Utility/GDBRemote.h"
 #include "lldb/Utility/StructuredData.h"
 #include "lldb/lldb-enumerations.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/Testing/Support/Error.h"
 #include "gmock/gmock.h"
+#include <algorithm>
 #include <future>
 #include <limits>
 #include <optional>
@@ -76,6 +79,79 @@ protected:
   TestClient client;
   MockServer server;
 };
+
+class VContCapabilityTest : public GDBRemoteTest {
+protected:
+  void SetUp() override {
+    auto connection_up = std::make_unique<MockConnection>(m_packets);
+    m_connection = connection_up.get();
+    m_client.SetConnection(std::move(connection_up));
+  }
+
+  void ExpectReply(StringRef packet) {
+    EXPECT_CALL(*m_connection, Read(testing::_, testing::_, testing::_,
+                                    testing::_, testing::_))
+        .WillOnce([packet](void *dst, size_t size, const Timeout<std::micro> &,
+                           ConnectionStatus &status, Status *) {
+          EXPECT_GE(size, packet.size());
+          size_t count = std::min(size, packet.size());
+          std::copy_n(packet.begin(), count, static_cast<char *>(dst));
+          status = eConnectionStatusSuccess;
+          return count;
+        });
+  }
+
+  std::vector<std::string> m_packets;
+  TestClient m_client;
+  MockConnection *m_connection = nullptr;
+};
+
+TEST_F(VContCapabilityTest, CachesAllActionsFromOneReply) {
+  ExpectReply("$vCont;c;C;s;S;t;v#00");
+  EXPECT_TRUE(m_client.GetVContSupported('c'));
+  EXPECT_TRUE(m_client.GetVContSupported('v'));
+  EXPECT_TRUE(m_client.GetVContSupported('t'));
+  EXPECT_TRUE(m_client.HasAnyVContSupport());
+  EXPECT_TRUE(m_client.HasFullVContSupport());
+  EXPECT_THAT(m_packets, testing::ElementsAre("$vCont?#49"));
+
+  ExpectReply("$OK#00");
+  EXPECT_TRUE(m_client.SetCurrentThreadForRun(1, 0x10));
+  EXPECT_TRUE(m_client.GetVContSupported('v'));
+  EXPECT_THAT(m_packets, testing::ElementsAre(
+                             "$vCont?#49", testing::StartsWith("$Hcp10.1#")));
+}
+
+TEST_F(VContCapabilityTest, StopSupportIsIndependentOfResumeSupport) {
+  ExpectReply("$vCont;t;vendor#00");
+  EXPECT_TRUE(m_client.GetVContSupported('t'));
+  EXPECT_FALSE(m_client.GetVContSupported('v'));
+  EXPECT_FALSE(m_client.HasAnyVContSupport());
+  EXPECT_FALSE(m_client.HasFullVContSupport());
+  EXPECT_THAT(m_packets, testing::ElementsAre("$vCont?#49"));
+}
+
+TEST_F(VContCapabilityTest, ProbesAgainForANewConnection) {
+  ExpectReply("$vCont;c;t;v#00");
+  EXPECT_TRUE(m_client.GetVContSupported('v'));
+
+  m_client.ResetDiscoverableSettings(/*did_exec=*/true);
+  EXPECT_TRUE(m_client.GetVContSupported('v'));
+
+  m_client.ResetDiscoverableSettings(/*did_exec=*/false);
+  ExpectReply("$vCont;c;t#00");
+  EXPECT_FALSE(m_client.GetVContSupported('v'));
+  EXPECT_TRUE(m_client.GetVContSupported('t'));
+  EXPECT_THAT(m_packets, testing::ElementsAre("$vCont?#49", "$vCont?#49"));
+}
+
+TEST_F(VContCapabilityTest, CachesErrorResponse) {
+  ExpectReply("$E01#00");
+  EXPECT_FALSE(m_client.GetVContSupported('c'));
+  EXPECT_FALSE(m_client.GetVContSupported('t'));
+  EXPECT_FALSE(m_client.GetVContSupported('v'));
+  EXPECT_THAT(m_packets, testing::ElementsAre("$vCont?#49"));
+}
 
 TEST_F(GDBRemoteCommunicationClientTest, WriteRegister) {
   const lldb::tid_t tid = 0x47;
@@ -141,6 +217,71 @@ TEST_F(GDBRemoteCommunicationClientTest, ReadRegister) {
   ASSERT_TRUE(bool(buffer_sp));
   ASSERT_EQ(0,
             memcmp(buffer_sp->GetBytes(), all_registers, sizeof all_registers));
+}
+
+// Advertise "address-spaces+" so the client enables address-space packets.
+static void EnableAddressSpaces(GDBRemoteCommunicationClient &client,
+                                MockServer &server) {
+  std::future<void> result =
+      std::async(std::launch::async, [&] { client.GetRemoteQSupported(); });
+  HandlePacket(server, testing::StartsWith("qSupported:"),
+               "PacketSize=3fff;address-spaces+");
+  result.get();
+}
+
+TEST_F(GDBRemoteCommunicationClientTest, GetAddressSpaces) {
+  EnableAddressSpaces(client, server);
+  std::future<std::vector<AddressSpaceInfo>> result =
+      std::async(std::launch::async, [&] { return client.GetAddressSpaces(); });
+  StreamGDBRemote escaped;
+  llvm::StringRef json =
+      R"([{"name":"global","space_id":1,"is_thread_specific":false},)"
+      R"({"name":"local","space_id":2,"is_thread_specific":true}])";
+  escaped.PutEscapedBytes(json.data(), json.size());
+  HandlePacket(server, "jAddressSpacesInfo", escaped.GetString());
+
+  std::vector<AddressSpaceInfo> spaces = result.get();
+  ASSERT_EQ(spaces.size(), 2u);
+  EXPECT_EQ(spaces[0].name, "global");
+  EXPECT_EQ(spaces[0].space_id, 1u);
+  EXPECT_FALSE(spaces[0].is_thread_specific);
+  EXPECT_EQ(spaces[1].name, "local");
+  EXPECT_EQ(spaces[1].space_id, 2u);
+  EXPECT_TRUE(spaces[1].is_thread_specific);
+}
+
+TEST_F(GDBRemoteCommunicationClientTest, GetAddressSpacesThreadSpecific) {
+  EnableAddressSpaces(client, server);
+  std::future<std::vector<AddressSpaceInfo>> result =
+      std::async(std::launch::async, [&] { return client.GetAddressSpaces(); });
+  StreamGDBRemote escaped;
+  llvm::StringRef json =
+      R"([{"name":"private","space_id":7,"is_thread_specific":true}])";
+  escaped.PutEscapedBytes(json.data(), json.size());
+  HandlePacket(server, "jAddressSpacesInfo", escaped.GetString());
+
+  std::vector<AddressSpaceInfo> spaces = result.get();
+  ASSERT_EQ(spaces.size(), 1u);
+  EXPECT_EQ(spaces[0].name, "private");
+  EXPECT_EQ(spaces[0].space_id, 7u);
+  EXPECT_TRUE(spaces[0].is_thread_specific);
+}
+
+TEST_F(GDBRemoteCommunicationClientTest, GetAddressSpacesNotSupported) {
+  // Without "address-spaces+" in qSupported the client never sends the packet.
+  EXPECT_TRUE(client.GetAddressSpaces().empty());
+}
+
+TEST_F(GDBRemoteCommunicationClientTest, GetAddressSpacesMalformed) {
+  EnableAddressSpaces(client, server);
+  std::future<std::vector<AddressSpaceInfo>> result =
+      std::async(std::launch::async, [&] { return client.GetAddressSpaces(); });
+  // Missing required fields, so parsing fails and the client returns empty.
+  StreamGDBRemote escaped;
+  llvm::StringRef malformed = R"([{"name":"global"}])";
+  escaped.PutEscapedBytes(malformed.data(), malformed.size());
+  HandlePacket(server, "jAddressSpacesInfo", escaped.GetString());
+  EXPECT_TRUE(result.get().empty());
 }
 
 TEST_F(GDBRemoteCommunicationClientTest, SaveRestoreRegistersNoSuffix) {
@@ -322,6 +463,25 @@ TEST_F(GDBRemoteCommunicationClientTest, SendSignalsToIgnore) {
 
   HandlePacket(server, "QPassSignals:", "OK");
   EXPECT_TRUE(result.get().Success());
+}
+
+TEST_F(GDBRemoteCommunicationClientTest, GetSupportsDetachAndStayStopped) {
+  std::future<bool> result = std::async(std::launch::async, [&] {
+    return client.GetSupportsDetachAndStayStopped();
+  });
+  HandlePacket(server, "qSupportsDetachAndStayStopped:", "OK");
+  EXPECT_TRUE(result.get());
+  // The reply is remembered, so this sends nothing.
+  EXPECT_TRUE(client.GetSupportsDetachAndStayStopped());
+}
+
+TEST_F(GDBRemoteCommunicationClientTest, DetachAndStayStoppedNotSupported) {
+  std::future<Status> result = std::async(
+      std::launch::async, [&] { return client.Detach(/*keep_stopped=*/true); });
+  HandlePacket(server, "qSupportsDetachAndStayStopped:", "");
+  // Refused before any detach packet is sent.
+  EXPECT_TRUE(result.get().Fail());
+  EXPECT_FALSE(client.GetSupportsDetachAndStayStopped());
 }
 
 TEST_F(GDBRemoteCommunicationClientTest, GetMemoryRegionInfo) {

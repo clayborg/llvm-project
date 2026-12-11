@@ -194,6 +194,8 @@ public:
 
   bool DeallocateMemory(lldb::addr_t addr);
 
+  bool GetSupportsDetachAndStayStopped();
+
   Status Detach(bool keep_stopped, lldb::pid_t pid = LLDB_INVALID_PROCESS_ID);
 
   Status GetMemoryRegionInfo(lldb::addr_t addr, MemoryRegionInfo &range_info);
@@ -214,6 +216,12 @@ public:
                                   bool &value_is_offset);
 
   std::vector<lldb::addr_t> GetProcessStandaloneBinaries();
+
+  /// Empty if the server does not support "jAddressSpacesInfo".
+  std::vector<AddressSpaceInfo> GetAddressSpaces();
+
+  /// Whether the server advertised address-space support ("address-spaces+").
+  bool GetAddressSpacesSupported() const { return m_supports_address_spaces; }
 
   void GetRemoteQSupported();
 
@@ -483,12 +491,6 @@ public:
   Status WriteMemoryTags(lldb::addr_t addr, size_t len, int32_t type,
                          const std::vector<uint8_t> &tags);
 
-  std::vector<AddressSpaceInfo> GetAddressSpaces();
-
-  size_t ReadMemory(ProcessGDBRemote *process, const AddressSpec &addr_spec, 
-                    const AddressSpaceInfo &info, void *buf, size_t size,
-                    Status &error);
-
   /// Use qOffsets to query the offset used when relocating the target
   /// executable. If successful, the returned structure will contain at least
   /// one value in the offsets field.
@@ -585,6 +587,8 @@ protected:
   LazyBool m_supports_vCont_C = eLazyBoolCalculate;
   LazyBool m_supports_vCont_s = eLazyBoolCalculate;
   LazyBool m_supports_vCont_S = eLazyBoolCalculate;
+  LazyBool m_supports_vCont_t = eLazyBoolCalculate;
+  LazyBool m_supports_vCont_v = eLazyBoolCalculate;
   LazyBool m_qHostInfo_is_valid = eLazyBoolCalculate;
   LazyBool m_curr_pid_is_valid = eLazyBoolCalculate;
   LazyBool m_qProcessInfo_is_valid = eLazyBoolCalculate;

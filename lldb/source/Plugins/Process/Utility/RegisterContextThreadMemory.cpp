@@ -210,7 +210,7 @@ bool RegisterContextThreadMemory::HardwareSingleStep(bool enable) {
 }
 
 Status RegisterContextThreadMemory::ReadRegisterValueFromMemory(
-    const lldb_private::RegisterInfo *reg_info, lldb::addr_t src_addr,
+    const lldb_private::RegisterInfo *reg_info, const ProcessAddress &src_addr,
     uint32_t src_len, RegisterValue &reg_value) {
   UpdateRegisterContext();
   if (m_reg_ctx_sp)
@@ -220,7 +220,7 @@ Status RegisterContextThreadMemory::ReadRegisterValueFromMemory(
 }
 
 Status RegisterContextThreadMemory::WriteRegisterValueToMemory(
-    const lldb_private::RegisterInfo *reg_info, lldb::addr_t dst_addr,
+    const lldb_private::RegisterInfo *reg_info, const ProcessAddress &dst_addr,
     uint32_t dst_len, const RegisterValue &reg_value) {
   UpdateRegisterContext();
   if (m_reg_ctx_sp)

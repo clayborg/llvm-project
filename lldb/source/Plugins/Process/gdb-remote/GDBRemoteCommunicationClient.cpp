@@ -292,10 +292,14 @@ void GDBRemoteCommunicationClient::ResetDiscoverableSettings(bool did_exec) {
     m_supports_not_sending_acks = eLazyBoolCalculate;
     m_supports_thread_suffix = eLazyBoolCalculate;
     m_supports_threads_in_stop_reply = eLazyBoolCalculate;
+    m_supports_vCont_all = eLazyBoolCalculate;
+    m_supports_vCont_any = eLazyBoolCalculate;
     m_supports_vCont_c = eLazyBoolCalculate;
     m_supports_vCont_C = eLazyBoolCalculate;
     m_supports_vCont_s = eLazyBoolCalculate;
     m_supports_vCont_S = eLazyBoolCalculate;
+    m_supports_vCont_t = eLazyBoolCalculate;
+    m_supports_vCont_v = eLazyBoolCalculate;
     m_supports_p = eLazyBoolCalculate;
     m_supports_QSaveRegisterState = eLazyBoolCalculate;
     m_qHostInfo_is_valid = eLazyBoolCalculate;
@@ -500,61 +504,70 @@ bool GDBRemoteCommunicationClient::GetThreadSuffixSupported() {
 }
 bool GDBRemoteCommunicationClient::GetVContSupported(char flavor) {
   if (m_supports_vCont_c == eLazyBoolCalculate) {
-    StringExtractorGDBRemote response;
-    m_supports_vCont_any = eLazyBoolNo;
     m_supports_vCont_all = eLazyBoolNo;
+    m_supports_vCont_any = eLazyBoolNo;
     m_supports_vCont_c = eLazyBoolNo;
     m_supports_vCont_C = eLazyBoolNo;
     m_supports_vCont_s = eLazyBoolNo;
     m_supports_vCont_S = eLazyBoolNo;
+    m_supports_vCont_t = eLazyBoolNo;
+    m_supports_vCont_v = eLazyBoolNo;
+
+    StringExtractorGDBRemote response;
     if (SendPacketAndWaitForResponse("vCont?", response) ==
         PacketResult::Success) {
-      const char *response_cstr = response.GetStringRef().data();
-      if (::strstr(response_cstr, ";c"))
-        m_supports_vCont_c = eLazyBoolYes;
-
-      if (::strstr(response_cstr, ";C"))
-        m_supports_vCont_C = eLazyBoolYes;
-
-      if (::strstr(response_cstr, ";s"))
-        m_supports_vCont_s = eLazyBoolYes;
-
-      if (::strstr(response_cstr, ";S"))
-        m_supports_vCont_S = eLazyBoolYes;
-
-      if (m_supports_vCont_c == eLazyBoolYes &&
-          m_supports_vCont_C == eLazyBoolYes &&
-          m_supports_vCont_s == eLazyBoolYes &&
-          m_supports_vCont_S == eLazyBoolYes) {
-        m_supports_vCont_all = eLazyBoolYes;
-      }
-
-      if (m_supports_vCont_c == eLazyBoolYes ||
-          m_supports_vCont_C == eLazyBoolYes ||
-          m_supports_vCont_s == eLazyBoolYes ||
-          m_supports_vCont_S == eLazyBoolYes) {
-        m_supports_vCont_any = eLazyBoolYes;
+      llvm::StringRef actions = response.GetStringRef();
+      if (actions.consume_front("vCont;")) {
+        for (llvm::StringRef action : llvm::split(actions, ';')) {
+          if (action == "c")
+            m_supports_vCont_c = eLazyBoolYes;
+          else if (action == "C")
+            m_supports_vCont_C = eLazyBoolYes;
+          else if (action == "s")
+            m_supports_vCont_s = eLazyBoolYes;
+          else if (action == "S")
+            m_supports_vCont_S = eLazyBoolYes;
+          else if (action == "t")
+            m_supports_vCont_t = eLazyBoolYes;
+          else if (action == "v")
+            m_supports_vCont_v = eLazyBoolYes;
+        }
       }
     }
+
+    if (m_supports_vCont_c == eLazyBoolYes &&
+        m_supports_vCont_C == eLazyBoolYes &&
+        m_supports_vCont_s == eLazyBoolYes &&
+        m_supports_vCont_S == eLazyBoolYes)
+      m_supports_vCont_all = eLazyBoolYes;
+
+    if (m_supports_vCont_c == eLazyBoolYes ||
+        m_supports_vCont_C == eLazyBoolYes ||
+        m_supports_vCont_s == eLazyBoolYes ||
+        m_supports_vCont_S == eLazyBoolYes)
+      m_supports_vCont_any = eLazyBoolYes;
   }
 
   switch (flavor) {
   case 'a':
-    return m_supports_vCont_any;
+    return m_supports_vCont_any == eLazyBoolYes;
   case 'A':
-    return m_supports_vCont_all;
+    return m_supports_vCont_all == eLazyBoolYes;
   case 'c':
-    return m_supports_vCont_c;
+    return m_supports_vCont_c == eLazyBoolYes;
   case 'C':
-    return m_supports_vCont_C;
+    return m_supports_vCont_C == eLazyBoolYes;
   case 's':
-    return m_supports_vCont_s;
+    return m_supports_vCont_s == eLazyBoolYes;
   case 'S':
-    return m_supports_vCont_S;
+    return m_supports_vCont_S == eLazyBoolYes;
+  case 't':
+    return m_supports_vCont_t == eLazyBoolYes;
+  case 'v':
+    return m_supports_vCont_v == eLazyBoolYes;
   default:
-    break;
+    return false;
   }
-  return false;
 }
 
 GDBRemoteCommunication::PacketResult
@@ -1288,6 +1301,34 @@ GDBRemoteCommunicationClient::GetProcessStandaloneBinaries() {
   return m_binary_addresses;
 }
 
+std::vector<AddressSpaceInfo> GDBRemoteCommunicationClient::GetAddressSpaces() {
+  if (!m_supports_address_spaces)
+    return {};
+
+  StringExtractorGDBRemote response;
+  response.SetResponseValidatorToJSON();
+  if (SendPacketAndWaitForResponse("jAddressSpacesInfo", response) !=
+      PacketResult::Success)
+    return {};
+
+  if (response.IsUnsupportedResponse() || response.IsErrorResponse()) {
+    m_supports_address_spaces = false;
+    return {};
+  }
+
+  llvm::Expected<std::vector<AddressSpaceInfo>> info =
+      llvm::json::parse<std::vector<AddressSpaceInfo>>(response.Peek(),
+                                                       "AddressSpaceInfo");
+  if (info)
+    return std::move(*info);
+
+  Log *log = GetLog(GDBRLog::Process);
+  LLDB_LOG_ERROR(log, info.takeError(),
+                 "malformed jAddressSpacesInfo response '{1}': {0}",
+                 response.GetStringRef());
+  return {};
+}
+
 bool GDBRemoteCommunicationClient::GetGDBServerVersion() {
   if (m_qGDBServerVersion_is_valid == eLazyBoolCalculate) {
     m_gdb_server_name.clear();
@@ -1738,6 +1779,19 @@ bool GDBRemoteCommunicationClient::DeallocateMemory(addr_t addr) {
   return false;
 }
 
+bool GDBRemoteCommunicationClient::GetSupportsDetachAndStayStopped() {
+  if (m_supports_detach_stay_stopped == eLazyBoolCalculate) {
+    StringExtractorGDBRemote response;
+    if (SendPacketAndWaitForResponse("qSupportsDetachAndStayStopped:",
+                                     response) == PacketResult::Success &&
+        response.IsOKResponse())
+      m_supports_detach_stay_stopped = eLazyBoolYes;
+    else
+      m_supports_detach_stay_stopped = eLazyBoolNo;
+  }
+  return m_supports_detach_stay_stopped == eLazyBoolYes;
+}
+
 Status GDBRemoteCommunicationClient::Detach(bool keep_stopped,
                                             lldb::pid_t pid) {
   Status error;
@@ -1745,29 +1799,12 @@ Status GDBRemoteCommunicationClient::Detach(bool keep_stopped,
 
   packet.PutChar('D');
   if (keep_stopped) {
-    if (m_supports_detach_stay_stopped == eLazyBoolCalculate) {
-      char packet[64];
-      const int packet_len =
-          ::snprintf(packet, sizeof(packet), "qSupportsDetachAndStayStopped:");
-      assert(packet_len < (int)sizeof(packet));
-      UNUSED_IF_ASSERT_DISABLED(packet_len);
-      StringExtractorGDBRemote response;
-      if (SendPacketAndWaitForResponse(packet, response) ==
-              PacketResult::Success &&
-          response.IsOKResponse()) {
-        m_supports_detach_stay_stopped = eLazyBoolYes;
-      } else {
-        m_supports_detach_stay_stopped = eLazyBoolNo;
-      }
-    }
-
-    if (m_supports_detach_stay_stopped == eLazyBoolNo) {
+    if (!GetSupportsDetachAndStayStopped()) {
       error = Status::FromErrorString(
           "Stays stopped not supported by this target.");
       return error;
-    } else {
-      packet.PutChar('1');
     }
+    packet.PutChar('1');
   }
 
   if (GetMultiprocessSupported()) {
@@ -1788,6 +1825,8 @@ Status GDBRemoteCommunicationClient::Detach(bool keep_stopped,
       SendPacketAndWaitForResponse(packet.GetString(), response);
   if (packet_result != PacketResult::Success)
     error = Status::FromErrorString("Sending disconnect packet failed.");
+  else if (response.IsErrorResponse())
+    error = response.GetStatus();
   return error;
 }
 
@@ -4603,92 +4642,3 @@ llvm::Expected<int> GDBRemoteCommunicationClient::KillProcess(lldb::pid_t pid) {
 }
 
 void GDBRemoteCommunicationClient::SetFilePassingFD(int fd) {}
-
-
-std::vector<AddressSpaceInfo> 
-GDBRemoteCommunicationClient::GetAddressSpaces() {
-  // Get JSON information containing information about the process address 
-  // spaces.
-  if (!m_supports_address_spaces)
-    return {};
-
-  StringExtractorGDBRemote response;
-  response.SetResponseValidatorToJSON();
-  if (SendPacketAndWaitForResponse("jAddressSpacesInfo", response) ==
-      PacketResult::Success) {
-    if (response.IsUnsupportedResponse()) {
-      m_supports_address_spaces = false;
-      return {};
-    }
-    if (response.IsErrorResponse()) {
-      Debugger::ReportError(response.GetStatus().AsCString());
-      return {};
-    }
-    if (llvm::Expected<std::vector<AddressSpaceInfo>> info =
-            llvm::json::parse<std::vector<AddressSpaceInfo>>(response.Peek(),
-                                                             "AddressSpaceInfo")) {
-      return std::move(*info);
-    } else {
-      // We don't show JSON parsing errors to the user because they won't
-      // make sense to them.
-      llvm::consumeError(info.takeError());
-      Debugger::ReportError(
-          llvm::formatv("malformed jAddressSpacesInfo response packet. {0}",
-                        response.GetStringRef()));
-    }
-  }
-  return {};
-}
-
-
-size_t GDBRemoteCommunicationClient::ReadMemory(
-    ProcessGDBRemote *process, const AddressSpec &addr_spec, 
-    const AddressSpaceInfo &info, void *buf, size_t size, Status &error) {
-  // Make sure this packet is supported.
-  if (!m_supports_address_spaces) {
-    error = Status::FromErrorString("address spaces are not supported");
-    return 0;
-  }
-  StreamString packet;
-  packet.PutCString("qMemRead:");
-  packet.PutCString("addr:");
-  packet.PutHex64(addr_spec.GetValue());
-  packet.PutChar(';');
-  packet.PutCString("space:");
-  packet.PutHex64(info.value);
-  packet.PutChar(';');
-  packet.PutCString("length:");
-  packet.PutHex64(size);
-  packet.PutChar(';');
-  if (info.is_thread_specific) {
-    llvm::Expected<lldb::ThreadSP> thread = addr_spec.GetThread();
-    if (!thread) {
-      error = Status::FromError(thread.takeError());
-      return 0;
-    }
-    // An AddressSpec without a thread is not an error. Leave out the tid and
-    // let the server decide whether it can read the space without one.
-    if (*thread) {
-      packet.PutCString("tid:");
-      packet.PutHex64((*thread)->GetID());
-      packet.PutChar(';');
-    }
-  }
-
-  StringExtractorGDBRemote response;
-  if (SendPacketAndWaitForResponse(packet.GetString(), response) ==
-      PacketResult::Success) {
-    if (response.IsUnsupportedResponse()) {
-      m_supports_address_spaces = false;
-      error = Status::FromErrorString("address spaces are not supported");
-    } else if (response.IsErrorResponse()) {
-      error = response.GetStatus();
-    } else {
-      return response.GetHexBytes(
-          llvm::MutableArrayRef<uint8_t>((uint8_t *)buf, size), '\xdd');
-    }
-  } else {
-    error = Status::FromErrorString("failed to send qMemRead packet");
-  }
-  return 0;
-}
