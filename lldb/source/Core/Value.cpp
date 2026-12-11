@@ -19,6 +19,7 @@
 #include "lldb/Target/Process.h"
 #include "lldb/Target/SectionLoadList.h"
 #include "lldb/Target/Target.h"
+#include "lldb/Target/Thread.h"
 #include "lldb/Utility/ConstString.h"
 #include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/DataExtractor.h"
@@ -578,9 +579,14 @@ Status Value::GetValueAsData(ExecutionContext *exe_ctx, DataExtractor &data,
         Process *process = exe_ctx->GetProcessPtr();
 
         if (process) {
-          AddressSpec address_spec(address, m_address_space_id, exe_ctx->GetThreadSP());
+          std::optional<lldb::tid_t> tid;
+          if (Thread *thread = exe_ctx->GetThreadPtr())
+            tid = thread->GetID();
+          ProcessAddress process_addr(
+              address,
+              m_address_space_id.value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID), tid);
           const size_t bytes_read =
-              process->ReadMemory(address_spec, dst, byte_size, error);
+              process->ReadMemory(process_addr, dst, byte_size, error);
           if (bytes_read != byte_size)
             error = Status::FromErrorStringWithFormat(
                 "read memory from 0x%" PRIx64 " failed (%u of %u bytes read)",

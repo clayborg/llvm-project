@@ -235,8 +235,6 @@ StringExtractorGDBRemote::GetServerPacketType() const {
         return eServerPacketType_qModuleInfo;
       if (PACKET_STARTS_WITH("qMemTags:"))
         return eServerPacketType_qMemTags;
-      if (PACKET_STARTS_WITH("qMemRead:"))
-        return eServerPacketType_qMemRead;
       break;
 
     case 'P':

@@ -125,13 +125,6 @@ public:
   virtual Status ReadMemory(const ProcessAddress &addr, void *buf, size_t size,
                             size_t &bytes_read) = 0;
 
-  virtual Status ReadMemoryWithSpace(lldb::addr_t addr, uint64_t addr_space,
-                                     NativeThreadProtocol *thread,
-                                     void *buf, size_t size,
-                                     size_t &bytes_read) {
-    return Status::FromErrorString("ReadMemoryWithSpace not supported");
-  };
-
   Status ReadMemoryWithoutTrap(const ProcessAddress &addr, void *buf,
                                size_t size, size_t &bytes_read);
 

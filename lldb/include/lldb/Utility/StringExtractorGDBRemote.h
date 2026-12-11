@@ -196,8 +196,6 @@ public:
     // LLDB extension packets
     eServerPacketType_jLLDBSettings,
 
-    eServerPacketType_qMemRead, // Read memory with address space.
-
   };
 
   ServerPacketType GetServerPacketType() const;

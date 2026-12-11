@@ -14,10 +14,10 @@
 #include "lldb/Symbol/FuncUnwinders.h"
 #include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Symbol/UnwindPlan.h"
-#include "lldb/Target/AddressSpec.h"
 #include "lldb/Target/RegisterContext.h"
 #include "lldb/Target/Unwind.h"
 #include "lldb/Utility/ConstString.h"
+#include "lldb/Utility/ProcessAddress.h"
 #include "lldb/lldb-public.h"
 
 namespace lldb_private {
@@ -92,7 +92,7 @@ protected:
     /// The memory, in its address space, where the register is saved, or
     /// LLDB_INVALID_ADDRESS if it isn't saved in memory. \p thread is the
     /// thread whose address space it is.
-    AddressSpec GetAddress(Thread &thread) const;
+    ProcessAddress GetAddress(Thread &thread) const;
   };
 
   void DoClear() override {
