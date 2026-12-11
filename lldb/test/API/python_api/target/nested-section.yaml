@@ -1,0 +1,21 @@
+# lldb nests ".text" in the "PT_LOAD[0]" segment.
+--- !ELF
+FileHeader:
+  Class:   ELFCLASS64
+  Data:    ELFDATA2LSB
+  Type:    ET_DYN
+  Machine: EM_X86_64
+Sections:
+  - Name:         .text
+    Type:         SHT_PROGBITS
+    Flags:        [ SHF_ALLOC, SHF_EXECINSTR ]
+    Address:      0x0
+    AddressAlign: 0x4
+    Content:      "c3c3c3c3"
+ProgramHeaders:
+  - Type:     PT_LOAD
+    Flags:    [ PF_X, PF_R ]
+    VAddr:    0x0
+    Align:    0x4
+    FirstSec: .text
+    LastSec:  .text

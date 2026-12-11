@@ -320,13 +320,41 @@ struct GPUDynamicLoaderLibraryInfo {
   std::optional<std::string> uuid_str;
   /// Set to true if this shared library is being loaded, false if the library
   /// is being unloaded.
+  ///
+  /// Load and unload entries match target modules the same way: by \a uuid_str
+  /// alone if set, otherwise by \a pathname (a filename with no directory
+  /// matches in any directory) and, when set, \a file_offset and \a file_size.
+  /// \a native_memory_address and \a native_memory_size are not used for
+  /// matching, so give distinct in-memory images their own UUIDs or names (for
+  /// example, by adding a suffix or address to \a pathname). \a uuid_str must
+  /// be the image's own UUID (such as its build ID), because the client
+  /// rejects an image whose UUID differs. Entries with neither \a pathname nor
+  /// \a uuid_str are ignored.
+  ///
+  /// A library can be loaded more than once, such as when each GPU loads its
+  /// own copy of a code object at a different \a load_address. Copies share
+  /// the library's name and UUID, and \a load_address tells them apart. A load
+  /// at a slide where no copy is loaded adds a copy. An unload with
+  /// \a load_address removes only the copy at that slide. An unload without it
+  /// removes every matching module. That includes every copy, and every slice
+  /// of the file if \a file_offset and \a file_size are unset.
+  ///
+  /// When a load matches a module already in the target, the client reuses it
+  /// without reading the image again and updates its addresses as described on
+  /// \a load_address. An entry with only \a loaded_sections leaves unnamed
+  /// sections unchanged. If a section moves, breakpoints already set in it
+  /// stay at its old address. Unload the library first to replace its image or
+  /// move it.
+  ///
+  /// Entries in one reply are applied in order, so a reply can unload a
+  /// library and load another at the same addresses.
   bool load = true;
-  /// The address where the object file is loaded. This value only be checked
-  /// if \a load is true and will be ignored if \a load is false. If this member
-  /// has a value the object file is loaded at an address and all sections
-  /// should be slid to match this base address. If this member doesn't have a
-  /// value, then section load addresses can be specified in \a loaded_sections.
-  /// If this doesn't have a value and the \a loaded_Section is empty, then this
+  /// The address where the object file is loaded. On unload, restricts removal
+  /// to the copy loaded at this slide. On load, if this member has a value, the
+  /// client slides every section by it (load address = file address +
+  /// \a load_address). If this member doesn't have a value, then section load
+  /// addresses can be specified in \a loaded_sections.
+  /// If this doesn't have a value and \a loaded_sections is empty, then this
   /// library will be loaded at the file addresses found in the object file by
   /// setting the load address of each top level section with the file address
   /// which essentially says to load the file exactly where the virtual

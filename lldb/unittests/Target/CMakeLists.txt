@@ -15,6 +15,7 @@ add_lldb_unittest(TargetTests
   StackFrameRecognizerTest.cpp
   SummaryStatisticsTest.cpp
   TargetGroupTest.cpp
+  TargetModuleUnloadTest.cpp
   ThreadPlanStackTest.cpp
   FindFileTest.cpp
 

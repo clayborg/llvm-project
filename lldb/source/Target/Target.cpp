@@ -3396,6 +3396,19 @@ bool Target::SetSectionLoadAddress(const SectionSP &section_sp,
   return false; // Return false to indicate nothing changed
 }
 
+// Unload each section in \a sections and all of its children. A loader can
+// load a child section by itself, such as an ELF section inside a PT_LOAD
+// segment, and the module's top-level sections do not cover it.
+static size_t UnloadSections(SectionLoadHistory &history, uint32_t stop_id,
+                             const SectionList &sections) {
+  size_t unload_count = 0;
+  for (const SectionSP &section_sp : sections) {
+    unload_count += history.SetSectionUnloaded(stop_id, section_sp);
+    unload_count += UnloadSections(history, stop_id, section_sp->GetChildren());
+  }
+  return unload_count;
+}
+
 size_t Target::UnloadModuleSections(const ModuleList &module_list) {
   size_t section_unload_count = 0;
   size_t num_modules = module_list.GetSize();
@@ -3414,15 +3427,9 @@ size_t Target::UnloadModuleSections(const lldb::ModuleSP &module_sp) {
   else
     stop_id = m_section_load_history.GetLastStopID();
   SectionList *sections = module_sp->GetSectionList();
-  size_t section_unload_count = 0;
-  if (sections) {
-    const uint32_t num_sections = sections->GetNumSections(0);
-    for (uint32_t i = 0; i < num_sections; ++i) {
-      section_unload_count += m_section_load_history.SetSectionUnloaded(
-          stop_id, sections->GetSectionAtIndex(i));
-    }
-  }
-  return section_unload_count;
+  if (!sections)
+    return 0;
+  return UnloadSections(m_section_load_history, stop_id, *sections);
 }
 
 bool Target::SetSectionUnloaded(const lldb::SectionSP &section_sp) {
