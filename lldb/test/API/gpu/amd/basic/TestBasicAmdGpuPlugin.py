@@ -592,7 +592,7 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         )
 
         lldbutil.expect_state_changes(
-            self, listener, self.gpu_process, [lldb.eStateExited]
+            self, listener, self.gpu_process, [lldb.eStateDetached]
         )
         lldbutil.expect_state_changes(
             self, listener, self.cpu_process, [lldb.eStateExited]
@@ -758,9 +758,9 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             self, listener, self.cpu_process, [lldb.eStateRunning]
         )
 
-        # Now wait for both to exit
+        # Now lldb detaches from the GPU process and the CPU process exits.
         lldbutil.expect_state_changes(
-            self, listener, self.gpu_process, [lldb.eStateExited]
+            self, listener, self.gpu_process, [lldb.eStateDetached]
         )
         lldbutil.expect_state_changes(
             self, listener, self.cpu_process, [lldb.eStateExited]

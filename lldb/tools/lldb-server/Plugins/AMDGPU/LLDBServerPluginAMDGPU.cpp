@@ -694,10 +694,10 @@ LLDBServerPluginAMDGPU::GetGPUDynamicLoaderLibraryInfos(
 
 void LLDBServerPluginAMDGPU::NativeProcessDidExit(
     const WaitStatus &exit_status) {
-  // Bare bones implementation for exit behavior if GPU process exits.
-  ProcessAMDGPU *gpu_process = GetGPUProcess();
-  if (gpu_process)
-    gpu_process->HandleNativeProcessExit(exit_status);
+  // lldb detaches from the GPU process when the native process exits, so don't
+  // report an exit that it didn't ask for.
+  if (ProcessAMDGPU *gpu_process = GetGPUProcess())
+    gpu_process->SetNativeProcessExited();
 }
 
 GPUActions LLDBServerPluginAMDGPU::GetInitializeActions() {

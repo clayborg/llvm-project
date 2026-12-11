@@ -99,6 +99,10 @@ public:
   /// Called when the native process exits to exit the GPU process
   void HandleNativeProcessExit(const WaitStatus &exit_status);
 
+  /// Get told that the native process exited. lldb then detaches from this
+  /// process, which has nothing left in the AMD debug library.
+  void SetNativeProcessExited() { m_native_process_exited = true; }
+
   bool handleWaveStop(amd_dbgapi_event_id_t eventId);
 
   bool handleDebugEvent(amd_dbgapi_event_id_t eventId,
@@ -165,6 +169,10 @@ private:
 
   // True while an interrupt-driven all-stop operation is pending.
   bool m_interrupt_pending = false;
+
+  // True once the native process has exited, along with the waves and the
+  // GPU memory.
+  bool m_native_process_exited = false;
 
   // Tracks whether dbgapi is currently preventing new waves from being
   // created.

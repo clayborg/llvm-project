@@ -49,6 +49,13 @@ public:
   /// Check if we are already connected.
   bool IsConnected() const { return m_is_connected; }
 
+  /// Whether this plug-in debugs a GPU process for a connected client.
+  bool IsDebuggingGPUProcess();
+
+  /// Tell the native process's GDB server that this plug-in no longer debugs a
+  /// GPU process for its client.
+  void DidStopDebuggingGPUProcess();
+
   /// Create a new GPUActions with the next unique identifier and plugin name.
   GPUActions GetNewGPUAction() {
     return GPUActions(GetPluginName(), ++m_gpu_action_identifier);

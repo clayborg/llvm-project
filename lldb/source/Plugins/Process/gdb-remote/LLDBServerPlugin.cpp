@@ -18,6 +18,14 @@ LLDBServerPlugin::LLDBServerPlugin(GDBServer &native_process, MainLoop &main_loo
 
 LLDBServerPlugin::~LLDBServerPlugin() {}
 
+bool LLDBServerPlugin::IsDebuggingGPUProcess() {
+  return m_gdb_server && m_gdb_server->IsDebuggingForClient();
+}
+
+void LLDBServerPlugin::DidStopDebuggingGPUProcess() {
+  m_native_process.PluginStoppedDebugging();
+}
+
 void LLDBServerPlugin::HaltNativeProcessIfNeeded() {
   m_native_process.QueueInterrupt(lldb::eStopReasonTargetSync, GetPluginName());
 }

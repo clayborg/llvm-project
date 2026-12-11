@@ -1654,7 +1654,34 @@ ProcessGDBRemote::TraceGetBinaryData(const TraceGetBinaryDataRequest &request) {
   return m_gdb_comm.SendTraceGetBinaryData(request, GetInterruptTimeout());
 }
 
+/// Get the exit status and description from a "W" or "X" packet.
+static std::pair<int, std::string>
+GetExitStatusAndDescription(StringExtractorGDBRemote &packet) {
+  packet.SetFilePos(1);
+  int exit_status = packet.GetHexU8();
+  std::string description;
+  if (packet.GetBytesLeft() > 0 && packet.GetChar('-') == ';') {
+    llvm::StringRef key;
+    llvm::StringRef value;
+    while (packet.GetNameColonValue(key, value)) {
+      if (key != "description")
+        continue;
+      StringExtractor extractor(value);
+      extractor.GetHexByteString(description);
+    }
+  }
+  return {exit_status, description};
+}
+
 void ProcessGDBRemote::DidExit() {
+  // GPU processes can't outlive this process, so kill them. A GPU process
+  // decides whether a kill detaches from it instead. Do it first: the GDB
+  // server stays up for them only while this connection is open.
+  if (TargetSP target_sp = CalculateTarget())
+    for (TargetSP gpu_target_sp : target_sp->GetGPUPluginTargets())
+      if (ProcessSP gpu_process_sp = gpu_target_sp->GetProcessSP();
+          gpu_process_sp && gpu_process_sp->IsAlive())
+        gpu_process_sp->Destroy(/*force_kill=*/true);
   // When we exit, disconnect from the GDB server communications
   m_gdb_comm.Disconnect();
 }
@@ -3258,9 +3285,10 @@ Status ProcessGDBRemote::DoDestroy() {
   Log *log = GetLog(GDBRLog::Process);
   LLDB_LOGF(log, "ProcessGDBRemote::DoDestroy()");
 
-  // A GPU process that Process::DestroyImpl() detached has nothing left to
-  // kill, and stays detached instead of getting an exit status below.
-  if (GetTarget().IsGPUTarget() && GetPrivateState() == eStateDetached)
+  // A GPU process that Process::DestroyImpl() detached, or whose exit its
+  // server reported, has nothing left to kill, and keeps that state instead of
+  // getting an exit status below.
+  if (GetTarget().IsGPUTarget() && !IsAlive())
     return Status();
 
   // Interrupt if our inferior is running...
@@ -4711,21 +4739,9 @@ thread_result_t ProcessGDBRemote::AsyncThread() {
             case eStateExited: {
               SetLastStopPacket(response);
               ClearThreadIDList();
-              response.SetFilePos(1);
-
-              int exit_status = response.GetHexU8();
-              std::string desc_string;
-              if (response.GetBytesLeft() > 0 && response.GetChar('-') == ';') {
-                llvm::StringRef desc_str;
-                llvm::StringRef desc_token;
-                while (response.GetNameColonValue(desc_token, desc_str)) {
-                  if (desc_token != "description")
-                    continue;
-                  StringExtractor extractor(desc_str);
-                  extractor.GetHexByteString(desc_string);
-                }
-              }
-              SetExitStatus(exit_status, desc_string.c_str());
+              auto [exit_status, description] =
+                  GetExitStatusAndDescription(response);
+              SetExitStatus(exit_status, description);
               done = true;
               break;
             }
