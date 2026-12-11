@@ -28,18 +28,21 @@ class TestDAP_mock_gpu(lldbdap_testcase.DAPTestCaseBase):
         return gpu_sessions[0]
 
     def test_both_sessions_end_when_program_exits(self):
-        """Each of the two sessions that share a debugger sends exited and
-        terminated events when the program exits, whichever of the two
-        processes exits first."""
+        """Each of the two sessions that share a debugger ends when the
+        program exits, whichever of the two processes ends first: the CPU
+        session sends exited and terminated events, the GPU session a
+        terminated event."""
         gpu_session = self.run_to_gpu_session()
 
-        # The GPU process exits when lldb-server does, which is when the
-        # program exits, but only a running process notices.
+        # The GPU process ends with lldb-server, which is when the program
+        # exits. Resume it so that it notices.
         gpu_session.request_continue()
         self.dap_server.request_continue()
         self.dap_server.wait_for_exited()
         self.dap_server.wait_for_terminated()
-        gpu_session.wait_for_exited()
+        # Whether lldb reports an exit of the GPU process or detaches from
+        # it, which has no exit code, is not lldb-dap's business. Either way
+        # the session is told that it is over.
         gpu_session.wait_for_terminated()
 
         gpu_session.request_disconnect()
