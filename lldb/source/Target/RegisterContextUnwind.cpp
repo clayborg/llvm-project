@@ -1608,9 +1608,8 @@ RegisterContextUnwind::SavedLocationForRegister(
     int offset = abs_regloc->GetOffset();
     regloc.type =
         UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtMemoryLocation;
-    regloc.location.target_memory = {
-        m_cfa.GetValue() + offset,
-        m_cfa.GetSpaceId().value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID)};
+    regloc.location.target_memory = {m_cfa.GetValue() + offset,
+                                     m_cfa.GetAddressSpace()};
     m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
     UnwindLogMsg("supplying caller's register %s (%d) from the stack, saved at "
                  "CFA plus offset %d [saved at 0x%" PRIx64 "]",
@@ -1641,9 +1640,8 @@ RegisterContextUnwind::SavedLocationForRegister(
     int offset = abs_regloc->GetOffset();
     regloc.type =
         UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtMemoryLocation;
-    regloc.location.target_memory = {
-        m_afa.GetValue() + offset,
-        m_afa.GetSpaceId().value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID)};
+    regloc.location.target_memory = {m_afa.GetValue() + offset,
+                                     m_afa.GetAddressSpace()};
     m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
     UnwindLogMsg("supplying caller's register %s (%d) from the stack, saved at "
                  "AFA plus offset %d [saved at 0x%" PRIx64 "]",
@@ -1682,8 +1680,8 @@ RegisterContextUnwind::SavedLocationForRegister(
     Value cfa_val = Scalar(m_cfa.GetValue());
     cfa_val.SetValueType(Value::ValueType::LoadAddress);
     // Addresses computed from the CFA are in the CFA's address space.
-    if (std::optional<uint64_t> cfa_space = m_cfa.GetSpaceId())
-      cfa_val.SetAddressSpaceId(*cfa_space);
+    if (!m_cfa.IsInDefaultAddressSpace())
+      cfa_val.SetAddressSpaceId(m_cfa.GetAddressSpace());
     llvm::Expected<Value> result =
         dwarfexpr.Evaluate(&exe_ctx, this, 0, &cfa_val, nullptr);
     if (!result) {
@@ -1855,8 +1853,8 @@ bool RegisterContextUnwind::TryFallbackUnwindPlan() {
   // the value of the m_cfa ivar.  Save is down below a bit in 'old_cfa'.
   std::shared_ptr<const UnwindPlan> original_full_unwind_plan_sp =
       m_full_unwind_plan_sp;
-  AddressSpec old_cfa = m_cfa;
-  AddressSpec old_afa = m_afa;
+  ProcessAddress old_cfa = m_cfa;
+  ProcessAddress old_afa = m_afa;
 
   m_registers.clear();
 
@@ -1869,7 +1867,7 @@ bool RegisterContextUnwind::TryFallbackUnwindPlan() {
   if (active_row &&
       active_row->GetCFAValue().GetValueType() !=
           UnwindPlan::Row::FAValue::unspecified) {
-    AddressSpec new_cfa = LLDB_INVALID_ADDRESS;
+    ProcessAddress new_cfa = LLDB_INVALID_ADDRESS;
     ProcessSP process_sp = m_thread.GetProcess();
     ABISP abi_sp = process_sp ? process_sp->GetABI() : nullptr;
     if (!ReadFrameAddress(m_fallback_unwind_plan_sp->GetRegisterKind(),
@@ -1955,7 +1953,7 @@ bool RegisterContextUnwind::ForceSwitchToFallbackUnwindPlan() {
   if (active_row &&
       active_row->GetCFAValue().GetValueType() !=
           UnwindPlan::Row::FAValue::unspecified) {
-    AddressSpec new_cfa = LLDB_INVALID_ADDRESS;
+    ProcessAddress new_cfa = LLDB_INVALID_ADDRESS;
     ProcessSP process_sp = m_thread.GetProcess();
     ABISP abi_sp = process_sp ? process_sp->GetABI() : nullptr;
     if (!ReadFrameAddress(m_fallback_unwind_plan_sp->GetRegisterKind(),
@@ -2036,7 +2034,7 @@ void RegisterContextUnwind::PropagateTrapHandlerFlagFromUnwindPlan(
 
 bool RegisterContextUnwind::ReadFrameAddress(
     lldb::RegisterKind row_register_kind, const UnwindPlan::Row::FAValue &fa,
-    AddressSpec &address) {
+    ProcessAddress &address) {
   RegisterValue reg_value;
 
   address = LLDB_INVALID_ADDRESS;
@@ -2125,8 +2123,8 @@ bool RegisterContextUnwind::ReadFrameAddress(
       // DW_ASPACE_LLVM_none (0) is the default address space.
       if (address_space_id &&
           *address_space_id != LLDB_DEFAULT_ADDRESS_SPACE_ID)
-        address = AddressSpec(address.GetValue(), address_space_id,
-                              m_thread.shared_from_this());
+        address = ProcessAddress(address.GetValue(), *address_space_id,
+                                 m_thread.GetID());
       return true;
     }
     UnwindLogMsg("Failed to set CFA value via DWARF expression: %s",

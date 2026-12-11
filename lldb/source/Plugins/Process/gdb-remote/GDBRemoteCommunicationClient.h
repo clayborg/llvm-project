@@ -491,10 +491,6 @@ public:
   Status WriteMemoryTags(lldb::addr_t addr, size_t len, int32_t type,
                          const std::vector<uint8_t> &tags);
 
-  size_t ReadMemory(ProcessGDBRemote *process, const AddressSpec &addr_spec, 
-                    const AddressSpaceInfo &info, void *buf, size_t size,
-                    Status &error);
-
   /// Use qOffsets to query the offset used when relocating the target
   /// executable. If successful, the returned structure will contain at least
   /// one value in the offsets field.

@@ -194,10 +194,6 @@ private:
       llvm::SmallVectorImpl<llvm::MutableArrayRef<uint8_t>> &memory_regions);
 
 public:
-  size_t DoReadMemory(const AddressSpec &addr_spec, 
-                      const AddressSpaceInfo &info, void *buf, size_t size, 
-                      Status &error) override;
-
   Status
   WriteObjectFile(std::vector<ObjectFile::LoadableData> entries) override;
 

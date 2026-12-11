@@ -3646,13 +3646,6 @@ llvm::Error ProcessGDBRemote::ParseMultiMemReadPacket(
   return llvm::Error::success();
 }
 
-size_t ProcessGDBRemote::DoReadMemory(const AddressSpec &addr_spec, 
-                                      const AddressSpaceInfo &info, void *buf, 
-                                      size_t size, Status &error) {
-  return m_gdb_comm.ReadMemory(this, addr_spec, info, buf, size, error);
-}
-
-
 bool ProcessGDBRemote::SupportsMemoryTagging() {
   return m_gdb_comm.GetMemoryTaggingSupported();
 }

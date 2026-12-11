@@ -39,7 +39,8 @@ public:
   bool CanDebug(TargetSP, bool) override { return true; }
   Status DoDestroy() override { return {}; }
   void RefreshStateAfterStop() override {}
-  size_t DoReadMemory(lldb::addr_t, void *, size_t, Status &) override {
+  size_t DoReadMemory(const ProcessAddress &, void *, size_t,
+                      Status &) override {
     return 0;
   }
   bool DoUpdateThreadList(ThreadList &, ThreadList &new_threads) override {

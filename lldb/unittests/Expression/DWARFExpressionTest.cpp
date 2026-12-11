@@ -170,13 +170,11 @@ struct MockProcess : Process {
   }
   size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
                       size_t size, Status &error) override {
-    return DoReadMemoryImpl(process_addr.GetValue(), {}, buf, size, error);
-  }
-  size_t DoReadMemory(const AddressSpec &addr_spec,
-                      const AddressSpaceInfo &info, void *buf, size_t size,
-                      Status &error) override {
-    return DoReadMemoryImpl(addr_spec.GetValue(), addr_spec.GetSpaceId(), buf,
-                            size, error);
+    std::optional<uint64_t> address_space;
+    if (!process_addr.IsInDefaultAddressSpace())
+      address_space = process_addr.GetAddressSpace();
+    return DoReadMemoryImpl(process_addr.GetValue(), address_space, buf, size,
+                            error);
   }
   bool ShouldUseMemoryCache(const ProcessAddress &) override { return false; }
   bool CanDebug(lldb::TargetSP, bool) override { return true; }

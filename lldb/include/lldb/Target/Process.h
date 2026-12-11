@@ -36,7 +36,6 @@
 #include "lldb/Host/ProcessRunLock.h"
 #include "lldb/Symbol/ObjectFile.h"
 #include "lldb/Symbol/SaveCoreOptions.h"
-#include "lldb/Target/AddressSpec.h"
 #include "lldb/Target/CoreFileMemoryRanges.h"
 #include "lldb/Target/ExecutionContextScope.h"
 #include "lldb/Target/InstrumentationRuntime.h"
@@ -1624,9 +1623,6 @@ public:
   ReadMemoryRanges(llvm::ArrayRef<Range<lldb::addr_t, size_t>> ranges,
                    llvm::MutableArrayRef<uint8_t> buffer);
 
-  virtual size_t ReadMemory(const AddressSpec &addr_spec, void *buf, 
-                            size_t size, Status &error);
-
   /// Read of memory from a process.
   ///
   /// This function has the same semantics of ReadMemory except that it
@@ -3033,10 +3029,6 @@ protected:
   ///     Zero is returned in the case of an error.
   virtual size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
                               size_t size, Status &error) = 0;
-
-  virtual size_t DoReadMemory(const AddressSpec &addr_spec, 
-                              const AddressSpaceInfo &info, void *buf, 
-                              size_t size, Status &error);
 
   /// Reads each range individually via ReadMemoryFromInferior, bypassing the
   /// memory cache. Subclasses may override it to batch the reads more
