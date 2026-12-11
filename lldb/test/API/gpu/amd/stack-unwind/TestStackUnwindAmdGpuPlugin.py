@@ -34,14 +34,14 @@ class StackUnwindAmdGpuTestCase(AmdGpuTestCaseBase):
         """Build, launch, and stop at the leaf_function GPU breakpoint."""
         self.build()
 
-        gpu_threads = self.run_to_gpu_breakpoint(
-            SOURCE, "// GPU BREAKPOINT"
-        )
+        gpu_threads = self.run_to_gpu_breakpoint(SOURCE, "// GPU BREAKPOINT")
         self.assertIsNotNone(gpu_threads, "GPU should be stopped at breakpoint")
+        # The single block of NUM_THREADS work-items is one wave.
+        self.assertEqual(len(gpu_threads), 1, "Expected one wave stopped at breakpoint")
         self.assertEqual(
-            len(gpu_threads),
+            self.num_lanes(gpu_threads),
             NUM_THREADS,
-            f"Expected {NUM_THREADS} threads stopped at breakpoint",
+            f"Expected {NUM_THREADS} lanes stopped at breakpoint",
         )
         self.select_gpu()
         return gpu_threads
@@ -128,10 +128,10 @@ class StackUnwindAmdGpuTestCase(AmdGpuTestCaseBase):
     def test_middle_frame_scalar(self):
         """Verify scalar variable in the middle frame after unwinding."""
         gpu_threads = self.run_to_leaf_breakpoint()
-        lane_0, lane_1 = gpu_threads[0], gpu_threads[1]
+        wave = gpu_threads[0]
 
         # lane 0: middle_scalar = 0 * 10 + 5 = 5
-        self.gpu_process.SetSelectedThread(lane_0)
+        lane_0 = self.select_lane(wave, 0)
         frame1 = lane_0.GetFrameAtIndex(1)
         self.assertTrue(frame1.IsValid(), "Middle frame should be valid")
         self.assertIn("middle_function", frame1.GetFunctionName())
@@ -143,7 +143,7 @@ class StackUnwindAmdGpuTestCase(AmdGpuTestCaseBase):
         )
 
         # lane 1: middle_scalar = 1 * 10 + 5 = 15
-        self.gpu_process.SetSelectedThread(lane_1)
+        lane_1 = self.select_lane(wave, 1)
         frame1 = lane_1.GetFrameAtIndex(1)
         var = frame1.FindVariable("middle_scalar")
         self.assertTrue(var.IsValid(), "Should find 'middle_scalar' in frame 1")
@@ -154,10 +154,10 @@ class StackUnwindAmdGpuTestCase(AmdGpuTestCaseBase):
     def test_middle_frame_array(self):
         """Verify array variable in the middle frame after unwinding."""
         gpu_threads = self.run_to_leaf_breakpoint()
-        lane_0, lane_1 = gpu_threads[0], gpu_threads[1]
+        wave = gpu_threads[0]
 
         # lane 0: middle_array[i] = 0 + i + 100 = {100, 101, 102, 103}
-        self.gpu_process.SetSelectedThread(lane_0)
+        lane_0 = self.select_lane(wave, 0)
         frame1 = lane_0.GetFrameAtIndex(1)
         var = frame1.FindVariable("middle_array")
         self.assertTrue(var.IsValid(), "Should find 'middle_array' in frame 1")
@@ -171,7 +171,7 @@ class StackUnwindAmdGpuTestCase(AmdGpuTestCaseBase):
             )
 
         # lane 1: middle_array[i] = 1 + i + 100 = {101, 102, 103, 104}
-        self.gpu_process.SetSelectedThread(lane_1)
+        lane_1 = self.select_lane(wave, 1)
         frame1 = lane_1.GetFrameAtIndex(1)
         var = frame1.FindVariable("middle_array")
         self.assertTrue(var.IsValid(), "Should find 'middle_array' in frame 1")
@@ -186,10 +186,10 @@ class StackUnwindAmdGpuTestCase(AmdGpuTestCaseBase):
     def test_middle_frame_struct(self):
         """Verify struct variable in the middle frame after unwinding."""
         gpu_threads = self.run_to_leaf_breakpoint()
-        lane_0, lane_1 = gpu_threads[0], gpu_threads[1]
+        wave = gpu_threads[0]
 
         # lane 0: middle_struct = {x=0*3=0, y=0*7=0}
-        self.gpu_process.SetSelectedThread(lane_0)
+        lane_0 = self.select_lane(wave, 0)
         frame1 = lane_0.GetFrameAtIndex(1)
         var = frame1.FindVariable("middle_struct")
         self.assertTrue(var.IsValid(), "Should find 'middle_struct' in frame 1")
@@ -205,7 +205,7 @@ class StackUnwindAmdGpuTestCase(AmdGpuTestCaseBase):
         )
 
         # lane 1: middle_struct = {x=1*3=3, y=1*7=7}
-        self.gpu_process.SetSelectedThread(lane_1)
+        lane_1 = self.select_lane(wave, 1)
         frame1 = lane_1.GetFrameAtIndex(1)
         var = frame1.FindVariable("middle_struct")
         self.assertTrue(var.IsValid(), "Should find 'middle_struct' in frame 1")

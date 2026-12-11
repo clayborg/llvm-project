@@ -41,6 +41,7 @@ ThreadPlanStepRange::ThreadPlanStepRange(ThreadPlanKind kind, const char *name,
       m_no_more_plans(false), m_first_run_event(true), m_use_fast_step(false),
       m_given_ranges_only(given_ranges_only) {
   m_use_fast_step = GetTarget().GetUseFastStepping();
+  m_lane = thread.GetSelectedLane();
   AddRange(range);
   m_stack_id = thread.GetStackFrameAtIndex(0)->GetStackID();
   StackFrameSP parent_stack = thread.GetStackFrameAtIndex(1);
@@ -581,6 +582,14 @@ bool ThreadPlanStepRange::IsPlanStale() {
   return false;
 }
 
+// Keep stepping while the thread, or the lane the step started in, doesn't
+// execute: another lane's PC is not this lane's progress.
 bool ThreadPlanStepRange::ShouldContinueForThreadActivity() {
-  return !GetThread().GetIsActive();
+  return !GetThread().IsLaneOrThreadActive(m_lane);
+}
+
+// A completed step leaves the user in the lane it stepped.
+void ThreadPlanStepRange::DidPop() {
+  if (m_lane && IsPlanComplete())
+    GetThread().SetSelectedLane(*m_lane);
 }

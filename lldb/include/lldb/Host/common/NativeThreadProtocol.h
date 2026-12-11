@@ -48,6 +48,15 @@ public:
   void SetIsActive(bool b) { m_active = b; }
   bool GetImplicitlyResumed() const { return m_implicitly_resumed; }
   void SetImplicitlyResumed(bool b) { m_implicitly_resumed = b; }
+
+  /// The number of lanes of a SIMD thread, such as a GPU wave whose lanes
+  /// share its PC and registers, or std::nullopt for a scalar thread.
+  virtual std::optional<uint32_t> GetNumLanes() const { return std::nullopt; }
+
+  /// The bit mask of the lanes of a SIMD thread that execute at the current
+  /// stop, such as a GPU wave's EXEC mask. Only valid when GetNumLanes() has a
+  /// value.
+  virtual uint64_t GetActiveLaneMask() const { return 0; }
   NativeProcessProtocol &GetProcess() { return m_process; }
 
   // Thread-specific watchpoints

@@ -29,8 +29,10 @@ class ThreadAMDGPU : public NativeThreadProtocol {
   friend class ProcessAMDGPU;
 
 public:
+  /// A thread for \a wave, whose \a num_lanes lanes share its PC and
+  /// registers. The shadow thread has no wave and no lanes.
   ThreadAMDGPU(ProcessAMDGPU &process, lldb::tid_t tid,
-               std::shared_ptr<WaveAMDGPU> wave, amd_dbgapi_lane_id_t lane_id);
+               std::shared_ptr<WaveAMDGPU> wave, uint32_t num_lanes);
 
   static std::unique_ptr<ThreadAMDGPU>
   CreateGPUShadowThread(ProcessAMDGPU &process);
@@ -64,12 +66,15 @@ public:
 
   bool GetIsActive() const override;
 
+  std::optional<uint32_t> GetNumLanes() const override;
+
+  uint64_t GetActiveLaneMask() const override;
+
   ProcessAMDGPU &GetProcess();
 
   const ProcessAMDGPU &GetProcess() const;
 
   amd_dbgapi_wave_id_t GetDbgApiWaveID() const { return m_wave->GetWaveID(); }
-  amd_dbgapi_lane_id_t GetDbgApiLaneID() const { return m_lane_id; }
 
   WaveAMDGPU *GetWave() const { return m_wave.get(); }
 
@@ -82,7 +87,7 @@ private:
   lldb::StateType m_state;
   RegisterContextAmdGpu m_reg_context;
   std::shared_ptr<WaveAMDGPU> m_wave;
-  amd_dbgapi_lane_id_t m_lane_id;
+  uint32_t m_num_lanes;
 };
 
 using AMDGPUThreadRange = GPUThreadRange<ThreadAMDGPU>;

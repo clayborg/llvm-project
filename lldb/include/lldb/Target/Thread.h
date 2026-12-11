@@ -1157,8 +1157,14 @@ public:
   uint32_t GetIndexID() const;
 
   // An optional lane number for the thread used to identify the GPU lane for
-  // this thread object.
-  std::optional<lldb::tid_t> GetLaneID() const { return m_lane_id; }
+  // this thread object. For a SIMD thread (a GPU wave) it is the selected lane.
+  std::optional<lldb::tid_t> GetLaneID() const {
+    if (m_lane_id)
+      return m_lane_id;
+    if (m_num_lanes)
+      return m_selected_lane;
+    return std::nullopt;
+  }
   void SetLaneID(std::optional<lldb::tid_t> lane_id) { m_lane_id = lane_id; }
 
   // An optional SIMD group ID for the thread used to identify the GPU wave or
@@ -1166,8 +1172,58 @@ public:
   std::optional<lldb::tid_t> GetSIMD() const { return m_simd; }
   void SetSIMD(std::optional<lldb::tid_t> simd) { m_simd = simd; }
 
-  bool GetIsActive() const { return m_active; }
+  /// Whether the thread executes at the current stop. For a SIMD thread this
+  /// is whether its selected lane does.
+  bool GetIsActive() const {
+    if (m_num_lanes)
+      return IsLaneActive(m_selected_lane);
+    return m_active;
+  }
   void SetIsActive(bool b) { m_active = b; }
+
+  /// A SIMD thread, such as a GPU wave, has lanes that share its PC and
+  /// registers but have their own lane-scoped memory. This is the number of
+  /// lanes, or 0 for a scalar thread.
+  uint32_t GetNumLanes() const { return m_num_lanes; }
+
+  /// The bit mask of the lanes that execute at the current stop, such as a
+  /// GPU wave's EXEC mask.
+  uint64_t GetActiveLaneMask() const { return m_active_lane_mask; }
+
+  /// Record the lanes a stop reports. A new thread selects its first active
+  /// lane; later stops keep the selected lane.
+  void SetLaneState(uint32_t num_lanes, uint64_t active_lane_mask);
+
+  /// Select the first active lane if the selected lane is inactive, as ROCgdb
+  /// does when a breakpoint stops a wave in lanes the user isn't looking at.
+  void SelectActiveLaneIfInactive();
+
+  /// Whether \a lane, or the thread if it is std::nullopt, executes at the
+  /// current stop. Step plans use it to follow the lane they started in.
+  bool IsLaneOrThreadActive(std::optional<uint32_t> lane) const {
+    return lane ? IsLaneActive(*lane) : GetIsActive();
+  }
+
+  /// The lane that lane-scoped memory reads and lane commands use, if the
+  /// thread has lanes.
+  std::optional<uint32_t> GetSelectedLane() const {
+    if (!m_num_lanes)
+      return std::nullopt;
+    return m_selected_lane;
+  }
+
+  /// Select \a lane. Returns false if the thread has no such lane.
+  bool SetSelectedLane(uint32_t lane);
+
+  /// Format the lanes in \a mask as ranges, such as "0-31 40", as ROCgdb's
+  /// "with lanes [...]" does.
+  static std::string FormatLaneMask(uint64_t mask, uint32_t num_lanes);
+
+  /// Whether \a lane executes at the current stop.
+  bool IsLaneActive(uint32_t lane) const {
+    return lane < m_num_lanes && lane < 64 &&
+           ((m_active_lane_mask >> lane) & 1);
+  }
 
   lldb::ThreadGroupSP GetSIMDThreadGroup() const;
 
@@ -1446,6 +1502,12 @@ protected:
   std::optional<lldb::tid_t> m_lane_id;
   /// The GPU lane SIMD groupd ID (wave/warp/core), if any.
   std::optional<lldb::tid_t> m_simd;
+  /// The number of lanes of a SIMD thread, or 0 for a scalar thread.
+  uint32_t m_num_lanes = 0;
+  /// The lanes of a SIMD thread that execute at the current stop.
+  uint64_t m_active_lane_mask = 0;
+  /// The lane of a SIMD thread that lane-scoped reads use.
+  uint32_t m_selected_lane = 0;
   /// Set to false if this thread is not active.
   ///
   /// This can be used for GPU lanes to indicate that a lane is not active.

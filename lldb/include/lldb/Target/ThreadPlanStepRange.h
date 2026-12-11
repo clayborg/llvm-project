@@ -60,6 +60,8 @@ protected:
 
   bool ShouldContinueForThreadActivity();
 
+  void DidPop() override;
+
   // Whether the input stop info is caused by the next branch breakpoint.
   // Note: this does not check if branch breakpoint site is shared by other
   // breakpoints or not.
@@ -91,6 +93,9 @@ protected:
   uint32_t m_next_branch_bp_stop_id = LLDB_INVALID_STOP_ID;
   bool m_use_fast_step;
   bool m_given_ranges_only;
+  /// The lane the step started in, for a thread with lanes (a GPU wave). The
+  /// step follows it even if the user selects another lane meanwhile.
+  std::optional<uint32_t> m_lane;
   bool m_found_calls = false; // When we set the next branch breakpoint for
                               // step over, we now extend them past call insns
                               // that directly return.  But if we do that we

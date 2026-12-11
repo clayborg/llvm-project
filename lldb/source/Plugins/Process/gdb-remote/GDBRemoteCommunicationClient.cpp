@@ -4683,6 +4683,12 @@ size_t GDBRemoteCommunicationClient::ReadMemory(
       packet.PutCString("tid:");
       packet.PutHex64((*thread)->GetID());
       packet.PutChar(';');
+      // A SIMD thread reads lane-scoped memory in its selected lane.
+      if (std::optional<uint32_t> lane = (*thread)->GetSelectedLane()) {
+        packet.PutCString("lane:");
+        packet.PutHex64(*lane);
+        packet.PutChar(';');
+      }
     }
   }
 

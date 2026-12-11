@@ -482,6 +482,12 @@ protected:
 
   /// Set the stop info of thread \a tid.
   ///
+  /// \param[in] num_lanes
+  ///     The number of lanes of a SIMD thread (a GPU wave), or std::nullopt.
+  ///
+  /// \param[in] active_lane_mask
+  ///     The lanes of a SIMD thread that execute at this stop.
+  ///
   /// \param[in] thread_sp
   ///     The thread with ID \a tid, if the caller already has it, as in the
   ///     overload above.
@@ -495,7 +501,8 @@ protected:
       lldb::addr_t dispatch_queue_t, std::string &queue_name,
       lldb::QueueKind queue_kind, uint64_t queue_serial,
       std::optional<lldb::tid_t> lane_id, std::optional<lldb::tid_t> simd_id,
-      bool active, llvm::StringRef sync_plugin = {},
+      bool active, std::optional<uint32_t> num_lanes = std::nullopt,
+      uint64_t active_lane_mask = 0, llvm::StringRef sync_plugin = {},
       lldb::ThreadSP thread_sp = nullptr);
 
   /// Call Thread::DidImplicitlyResume on each suspended thread in \a tids, the

@@ -1499,6 +1499,10 @@ public:
 
   const ProcessModID &GetModIDRef() const { return m_mod_id; }
 
+  /// Make values computed so far read memory again, for example after a GPU
+  /// lane change, which changes what lane-scoped memory reads return.
+  void BumpMemoryID() { m_mod_id.BumpMemoryID(); }
+
   uint32_t GetStopID() const { return m_mod_id.GetStopID(); }
 
   uint32_t GetResumeID() const { return m_mod_id.GetResumeID(); }

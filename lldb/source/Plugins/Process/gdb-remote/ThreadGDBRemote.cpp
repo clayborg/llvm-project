@@ -42,7 +42,8 @@ class ThreadPlanStepUntilActive final : public ThreadPlan {
 public:
   explicit ThreadPlanStepUntilActive(Thread &thread)
       : ThreadPlan(eKindStepUntilActive, "step until active", thread,
-                   eVoteNoOpinion, eVoteNoOpinion) {
+                   eVoteNoOpinion, eVoteNoOpinion),
+        m_lane(thread.GetSelectedLane()) {
     SetIsControllingPlan(true);
     SetOkayToDiscard(false);
   }
@@ -58,7 +59,9 @@ public:
   }
   bool StopOthers() override { return true; }
   bool WillStop() override { return true; }
-  bool IsPlanStale() override { return GetThread().GetIsActive(); }
+  bool IsPlanStale() override {
+    return GetThread().IsLaneOrThreadActive(m_lane);
+  }
 
   bool ShouldStop(Event *event_ptr) override {
     if (IsPlanComplete())
@@ -80,9 +83,13 @@ protected:
 
   bool DoPlanExplainsStop(Event *) override {
     StopInfoSP stop_info = GetPrivateStopInfo();
-    return GetThread().GetIsActive() && stop_info &&
+    return GetThread().IsLaneOrThreadActive(m_lane) && stop_info &&
            stop_info->GetStopReason() == eStopReasonTrace;
   }
+
+private:
+  /// The lane to wait for, for a thread with lanes (a GPU wave).
+  std::optional<uint32_t> m_lane;
 };
 
 } // namespace

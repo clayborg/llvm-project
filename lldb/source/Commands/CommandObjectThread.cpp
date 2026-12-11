@@ -2018,6 +2018,114 @@ public:
   ~CommandObjectMultiwordThreadPlan() override = default;
 };
 
+// CommandObjectThreadLaneList
+
+// Lists the lanes of the selected SIMD thread (a GPU wave) with their state,
+// as ROCgdb's "info lanes" does.
+class CommandObjectThreadLaneList : public CommandObjectParsed {
+public:
+  CommandObjectThreadLaneList(CommandInterpreter &interpreter)
+      : CommandObjectParsed(
+            interpreter, "thread lane list",
+            "List the lanes of the selected thread, such as a GPU wave. "
+            "A marks a lane that executes at this stop, I one that doesn't, "
+            "and * the selected lane.",
+            "thread lane list",
+            eCommandRequiresProcess | eCommandRequiresThread |
+                eCommandTryTargetAPILock | eCommandProcessMustBeLaunched |
+                eCommandProcessMustBePaused) {}
+
+  ~CommandObjectThreadLaneList() override = default;
+
+  void DoExecute(Args &args, CommandReturnObject &result) override {
+    Thread *thread = m_exe_ctx.GetThreadPtr();
+    const uint32_t num_lanes = thread->GetNumLanes();
+    if (num_lanes == 0) {
+      result.AppendErrorWithFormat("thread #%u has no lanes",
+                                   thread->GetIndexID());
+      return;
+    }
+    Stream &strm = result.GetOutputStream();
+    const uint64_t active = thread->GetActiveLaneMask();
+    strm.Printf("thread #%u: %u lanes, active [%s]\n", thread->GetIndexID(),
+                num_lanes, Thread::FormatLaneMask(active, num_lanes).c_str());
+    const uint32_t selected = thread->GetSelectedLane().value_or(0);
+    for (uint32_t lane = 0; lane < num_lanes; ++lane)
+      strm.Printf("%c lane %-2u %c\n", lane == selected ? '*' : ' ', lane,
+                  thread->IsLaneActive(lane) ? 'A' : 'I');
+    result.SetStatus(eReturnStatusSuccessFinishResult);
+  }
+};
+
+// CommandObjectThreadLaneSelect
+
+// Selects the lane of the selected SIMD thread that lane-scoped variables and
+// memory are read in, as ROCgdb's "lane N" does.
+class CommandObjectThreadLaneSelect : public CommandObjectParsed {
+public:
+  CommandObjectThreadLaneSelect(CommandInterpreter &interpreter)
+      : CommandObjectParsed(
+            interpreter, "thread lane select",
+            "Select the lane of the selected thread, such as a GPU wave, that "
+            "lane-scoped variables and memory are read in.",
+            nullptr,
+            eCommandRequiresProcess | eCommandRequiresThread |
+                eCommandTryTargetAPILock | eCommandProcessMustBeLaunched |
+                eCommandProcessMustBePaused) {
+    AddSimpleArgumentList(eArgTypeUnsignedInteger);
+  }
+
+  ~CommandObjectThreadLaneSelect() override = default;
+
+  void DoExecute(Args &args, CommandReturnObject &result) override {
+    Thread *thread = m_exe_ctx.GetThreadPtr();
+    if (args.GetArgumentCount() != 1) {
+      result.AppendError("expected one argument, the lane index");
+      return;
+    }
+    uint32_t lane;
+    if (!llvm::to_integer(args.GetArgumentAtIndex(0), lane)) {
+      result.AppendErrorWithFormat("invalid lane index: \"%s\"",
+                                   args.GetArgumentAtIndex(0));
+      return;
+    }
+    if (thread->GetNumLanes() == 0) {
+      result.AppendErrorWithFormat("thread #%u has no lanes",
+                                   thread->GetIndexID());
+      return;
+    }
+    if (!thread->SetSelectedLane(lane)) {
+      result.AppendErrorWithFormat("thread #%u has no lane %u (it has %u)",
+                                   thread->GetIndexID(), lane,
+                                   thread->GetNumLanes());
+      return;
+    }
+    result.GetOutputStream().Printf("thread #%u: lane %u selected\n",
+                                    thread->GetIndexID(), lane);
+    // An inactive lane's variables hold stale values; ROCgdb warns too.
+    if (!thread->IsLaneActive(lane))
+      result.AppendWarningWithFormat("lane %u is inactive at this stop\n",
+                                     lane);
+    result.SetStatus(eReturnStatusSuccessFinishResult);
+  }
+};
+
+class CommandObjectMultiwordThreadLane : public CommandObjectMultiword {
+public:
+  CommandObjectMultiwordThreadLane(CommandInterpreter &interpreter)
+      : CommandObjectMultiword(
+            interpreter, "lane",
+            "Commands for the lanes of a thread, such as a GPU wave.",
+            "thread lane <subcommand> [<subcommand objects]") {
+    LoadSubCommand(
+        "list", CommandObjectSP(new CommandObjectThreadLaneList(interpreter)));
+    LoadSubCommand("select", CommandObjectSP(new CommandObjectThreadLaneSelect(
+                                 interpreter)));
+  }
+
+  ~CommandObjectMultiwordThreadLane() override = default;
+};
+
 // Next are the subcommands of CommandObjectMultiwordTrace
 
 // CommandObjectTraceExport
@@ -2616,6 +2724,8 @@ CommandObjectMultiwordThread::CommandObjectMultiwordThread(
           nullptr, eStepTypeScripted)));
 
   LoadSubCommand("plan", CommandObjectSP(new CommandObjectMultiwordThreadPlan(
+                             interpreter)));
+  LoadSubCommand("lane", CommandObjectSP(new CommandObjectMultiwordThreadLane(
                              interpreter)));
   LoadSubCommand("trace",
                  CommandObjectSP(new CommandObjectMultiwordTrace(interpreter)));

@@ -582,6 +582,58 @@ void Thread::SetState(StateType state) {
   m_state = state;
 }
 
+void Thread::SetLaneState(uint32_t num_lanes, uint64_t active_lane_mask) {
+  const bool first_report = m_num_lanes == 0;
+  m_num_lanes = num_lanes;
+  m_active_lane_mask = active_lane_mask;
+  // A new thread starts in its first active lane. Later stops keep the
+  // selected lane even while it is inactive, so that a step started in a lane
+  // keeps following it; a breakpoint stop moves to a lane that hit it (see
+  // SelectActiveLaneIfInactive).
+  if (first_report || m_selected_lane >= num_lanes)
+    m_selected_lane =
+        active_lane_mask ? llvm::countr_zero(active_lane_mask) : 0;
+}
+
+void Thread::SelectActiveLaneIfInactive() {
+  if (m_num_lanes && m_active_lane_mask && !IsLaneActive(m_selected_lane))
+    SetSelectedLane(llvm::countr_zero(m_active_lane_mask));
+}
+
+std::string Thread::FormatLaneMask(uint64_t mask, uint32_t num_lanes) {
+  std::string out;
+  uint32_t lane = 0;
+  const uint32_t end = std::min<uint32_t>(num_lanes, 64);
+  while (lane < end) {
+    if (!((mask >> lane) & 1)) {
+      ++lane;
+      continue;
+    }
+    uint32_t last = lane;
+    while (last + 1 < end && ((mask >> (last + 1)) & 1))
+      ++last;
+    if (!out.empty())
+      out += ' ';
+    out += std::to_string(lane);
+    if (last != lane)
+      out += "-" + std::to_string(last);
+    lane = last + 1;
+  }
+  return out;
+}
+
+bool Thread::SetSelectedLane(uint32_t lane) {
+  if (lane >= m_num_lanes)
+    return false;
+  if (lane != m_selected_lane) {
+    m_selected_lane = lane;
+    // Values already read from lane-scoped memory belong to the old lane.
+    if (ProcessSP process_sp = GetProcess())
+      process_sp->BumpMemoryID();
+  }
+  return true;
+}
+
 std::string Thread::GetStopDescription() {
   StackFrameSP frame_sp = GetStackFrameAtIndex(0);
 
@@ -610,6 +662,12 @@ std::string Thread::GetStopDescriptionRaw() {
     assert((!raw_stop_description.empty() ||
             stop_info_sp->GetStopReason() == eStopReasonNone) &&
            "StopInfo returned an empty description.");
+    // A SIMD thread hits a breakpoint in all of its executing lanes at once.
+    // Name them, as ROCgdb's "hit Breakpoint 1, with lanes [0-31]" does.
+    if (m_num_lanes && stop_info_sp->GetStopReason() == eStopReasonBreakpoint)
+      raw_stop_description +=
+          llvm::formatv(", with lanes [{0}]",
+                        FormatLaneMask(m_active_lane_mask, m_num_lanes));
   }
   return raw_stop_description;
 }

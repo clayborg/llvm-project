@@ -2260,7 +2260,8 @@ ThreadSP ProcessGDBRemote::SetThreadStopInfo(
     LazyBool associated_with_dispatch_queue, addr_t dispatch_queue_t,
     std::string &queue_name, QueueKind queue_kind, uint64_t queue_serial,
     std::optional<lldb::tid_t> lane_id, std::optional<lldb::tid_t> simd_id,
-    bool active, llvm::StringRef sync_plugin, ThreadSP thread_sp) {
+    bool active, std::optional<uint32_t> num_lanes, uint64_t active_lane_mask,
+    llvm::StringRef sync_plugin, ThreadSP thread_sp) {
 
   if (tid == LLDB_INVALID_THREAD_ID)
     return nullptr;
@@ -2287,6 +2288,8 @@ ThreadSP ProcessGDBRemote::SetThreadStopInfo(
   thread_sp->SetLaneID(lane_id);
   thread_sp->SetSIMD(simd_id);
   thread_sp->SetIsActive(active);
+  if (num_lanes)
+    thread_sp->SetLaneState(*num_lanes, active_lane_mask);
 
   reg_ctx_sp->InvalidateIfNeeded(true);
 
@@ -2640,6 +2643,8 @@ ProcessGDBRemote::SetThreadStopInfo(StructuredData::Dictionary *thread_dict,
   static constexpr llvm::StringLiteral g_key_lane("lane");
   static constexpr llvm::StringLiteral g_key_simd("simd");
   static constexpr llvm::StringLiteral g_key_inactive("inactive");
+  static constexpr llvm::StringLiteral g_key_lanes("lanes");
+  static constexpr llvm::StringLiteral g_key_exec("exec");
 
   // Stop with signal and thread info
   lldb::tid_t tid = LLDB_INVALID_THREAD_ID;
@@ -2660,6 +2665,8 @@ ProcessGDBRemote::SetThreadStopInfo(StructuredData::Dictionary *thread_dict,
   std::optional<lldb::tid_t> lane_id;
   std::optional<lldb::tid_t> simd_id;
   bool active = true;
+  std::optional<uint32_t> num_lanes;
+  uint64_t active_lane_mask = 0;
   // Iterate through all of the thread dictionary key/value pairs from the
   // structured data dictionary
 
@@ -2669,9 +2676,10 @@ ProcessGDBRemote::SetThreadStopInfo(StructuredData::Dictionary *thread_dict,
                         &thread_dispatch_qaddr, &queue_vars_valid,
                         &associated_with_dispatch_queue, &dispatch_queue_t,
                         &queue_name, &queue_kind, &queue_serial_number,
-                        &lane_id, &simd_id,
-                        &active](llvm::StringRef key,
-                                 StructuredData::Object *object) -> bool {
+                        &lane_id, &simd_id, &active, &num_lanes,
+                        &active_lane_mask](
+                           llvm::StringRef key,
+                           StructuredData::Object *object) -> bool {
     if (key == g_key_tid) {
       // thread in big endian hex
       tid = object->GetUnsignedIntegerValue(LLDB_INVALID_THREAD_ID);
@@ -2777,6 +2785,12 @@ ProcessGDBRemote::SetThreadStopInfo(StructuredData::Dictionary *thread_dict,
         simd_id = tmp_id;
     } else if (key == g_key_inactive) {
       active = !object->GetBooleanValue();
+    } else if (key == g_key_lanes) {
+      num_lanes = object->GetUnsignedIntegerValue(0);
+    } else if (key == g_key_exec) {
+      uint64_t mask = 0;
+      if (!object->GetStringValue().getAsInteger(16, mask))
+        active_lane_mask = mask;
     } else if (key == g_key_signal)
       signo = object->GetUnsignedIntegerValue(LLDB_INVALID_SIGNAL_NUMBER);
     return true; // Keep iterating through all dictionary key/value pairs
@@ -2786,7 +2800,8 @@ ProcessGDBRemote::SetThreadStopInfo(StructuredData::Dictionary *thread_dict,
       tid, expedited_register_map, signo, thread_name, reason, description,
       exc_type, exc_data, thread_dispatch_qaddr, queue_vars_valid,
       associated_with_dispatch_queue, dispatch_queue_t, queue_name, queue_kind,
-      queue_serial_number, lane_id, simd_id, active, {}, std::move(thread_sp));
+      queue_serial_number, lane_id, simd_id, active, num_lanes,
+      active_lane_mask, {}, std::move(thread_sp));
 }
 
 void ProcessGDBRemote::HandleImplicitlyResumedThreads(
@@ -2829,6 +2844,8 @@ StateType ProcessGDBRemote::SetThreadStopInfo(StringExtractor &stop_packet) {
     std::optional<lldb::tid_t> lane_id;
     std::optional<lldb::tid_t> simd_id;
     bool active = true;
+    std::optional<uint32_t> num_lanes;
+    uint64_t active_lane_mask = 0;
     std::vector<lldb::tid_t> implicitly_resumed_tids;
     std::string sync_plugin;
     const uint8_t signo = stop_packet.GetHexU8();
@@ -3036,6 +3053,14 @@ StateType ProcessGDBRemote::SetThreadStopInfo(StringExtractor &stop_packet) {
         uint32_t inactive = 0;
         if (!value.getAsInteger(0, inactive))
           active = inactive == 0;
+      } else if (key.compare("lanes") == 0) {
+        uint32_t lanes = 0;
+        if (!value.getAsInteger(0, lanes))
+          num_lanes = lanes;
+      } else if (key.compare("exec") == 0) {
+        uint64_t mask = 0;
+        if (!value.getAsInteger(16, mask))
+          active_lane_mask = mask;
       } else if (key.compare("implicitly_resumed_threads") == 0) {
         implicitly_resumed_tids = ParseThreadIDList(value, pid);
       } else if (key.compare("sync-plugin") == 0) {
@@ -3083,7 +3108,8 @@ StateType ProcessGDBRemote::SetThreadStopInfo(StringExtractor &stop_packet) {
         tid, expedited_register_map, signo, thread_name, reason, description,
         exc_type, exc_data, thread_dispatch_qaddr, queue_vars_valid,
         associated_with_dispatch_queue, dispatch_queue_t, queue_name,
-        queue_kind, queue_serial_number, lane_id, simd_id, active, sync_plugin);
+        queue_kind, queue_serial_number, lane_id, simd_id, active, num_lanes,
+        active_lane_mask, sync_plugin);
 
     return eStateStopped;
   } break;

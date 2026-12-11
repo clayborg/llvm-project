@@ -177,11 +177,9 @@ std::vector<AddressSpaceInfo> ProcessMockGPU::GetAddressSpaces() {
   return result;
 }
 
-Status ProcessMockGPU::ReadMemoryWithSpace(lldb::addr_t addr, 
-                                           uint64_t addr_space, 
-                                           NativeThreadProtocol *thread, 
-                                           void *buf, size_t size, 
-                                           size_t &bytes_read) {
+Status ProcessMockGPU::ReadMemoryWithSpace(
+    lldb::addr_t addr, uint64_t addr_space, NativeThreadProtocol *thread,
+    std::optional<uint64_t> lane, void *buf, size_t size, size_t &bytes_read) {
   bytes_read = 0;
   switch (addr_space) {
   case ADDR_SPACE_1:
@@ -203,7 +201,6 @@ Status ProcessMockGPU::ReadMemoryWithSpace(lldb::addr_t addr,
                                              addr_space);
   }
 }
-
 
 Status ProcessMockGPU::WriteMemory(lldb::addr_t addr, const void *buf,
                                    size_t size, size_t &bytes_written) {

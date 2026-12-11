@@ -85,7 +85,9 @@ bool ThreadAMDGPU::CalculateStopInfo() {
         StopInfo::CreateStopReasonWithException(*this, description.c_str()));
     break;
   case lldb::eStopReasonBreakpoint:
-    SetStopInfo(StopInfo::CreateStopReasonWithBreakpointSiteID(*this, 0));
+    // A core has no breakpoint sites to match the trap against. Report the
+    // trap signal, as ROCgdb does ("stopped because of SIGTRAP").
+    SetStopInfo(StopInfo::CreateStopReasonWithSignal(*this, SIGTRAP));
     break;
   case lldb::eStopReasonWatchpoint:
     SetStopInfo(StopInfo::CreateStopReasonWithSignal(*this, SIGTRAP));
