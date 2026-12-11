@@ -325,10 +325,20 @@ void ThreadPlanStepRange::ClearNextBranchBreakpoint() {
 }
 
 void ThreadPlanStepRange::ClearStaleNextBranchBreakpoint() {
-  // A stop may consume this thread-specific breakpoint through another
-  // logical thread, so only reuse it in the stop generation that created it.
-  if (m_next_branch_bp_sp && m_next_branch_bp_stop_id != m_process.GetStopID())
-    ClearNextBranchBreakpoint();
+  if (!m_next_branch_bp_sp || m_next_branch_bp_stop_id == m_process.GetStopID())
+    return;
+
+  // When another warp hits the breakpoint, the stepping lane may already be
+  // at the same address. Keep the breakpoint so this lane hits it on resume.
+  Thread &thread = GetThread();
+  if (thread.GetSIMD() && thread.GetIsActive()) {
+    BreakpointLocationSP location = m_next_branch_bp_sp->GetLocationAtIndex(0);
+    addr_t pc = thread.GetRegisterContext()->GetPC();
+    if (thread.IsStoppedAtUnexecutedBreakpoint(pc) && location &&
+        location->GetLoadAddress() == pc)
+      return;
+  }
+  ClearNextBranchBreakpoint();
 }
 
 void ThreadPlanStepRange::ClearNextBranchBreakpointExplainedStop() {
