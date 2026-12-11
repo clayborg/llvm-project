@@ -333,37 +333,27 @@ struct GPUDynamicLoaderLibraryInfo {
   ///
   /// A library can be loaded more than once, such as when each GPU loads its
   /// own copy of a code object at a different \a load_address. Copies share
-  /// the library's name and UUID, and \a load_address tells them apart: an
-  /// entry with \a load_address matches the copy loaded at that slide, or a
-  /// matching module with no sections loaded (such as one whose load addresses
-  /// a client cleared) if none is loaded there. A load with no matching copy
-  /// creates a separate module for it; a breakpoint gets a location in each
-  /// copy. An unload with \a load_address removes only that copy; without
-  /// \a load_address it removes every matching module (all copies, and all
-  /// slices if \a file_offset and \a file_size are unset).
+  /// the library's name and UUID, and \a load_address tells them apart. A load
+  /// at a slide where no copy is loaded adds a copy. An unload with
+  /// \a load_address removes only the copy at that slide. An unload without it
+  /// removes every matching module. That includes every copy, and every slice
+  /// of the file if \a file_offset and \a file_size are unset.
   ///
   /// When a load matches a module already in the target, the client reuses it
   /// without reading the image again and updates its addresses as described on
   /// \a load_address. An entry with only \a loaded_sections leaves unnamed
   /// sections unchanged. If a section moves, breakpoints already set in it
-  /// stay at its old address; unload the library first to replace its image or
+  /// stay at its old address. Unload the library first to replace its image or
   /// move it.
-  ///
-  /// Unloaded file-backed modules are kept for reuse by a later load (with
-  /// their breakpoint locations), preferring a copy unloaded from the same
-  /// \a load_address. The client only re-reads a file when more copies are
-  /// loaded at once than before or when the file changes on disk. Unloaded
-  /// in-memory modules are not reused. A later load creates a new module.
   ///
   /// Entries in one reply are applied in order, so a reply can unload a
   /// library and load another at the same addresses.
   bool load = true;
   /// The address where the object file is loaded. On unload, restricts removal
-  /// to the copy loaded at this slide. If no copy is loaded there, a matching
-  /// module with no sections loaded is removed instead (see \a load). On load,
-  /// if this member has a value, the client slides every section by it (load
-  /// address = file address + \a load_address). If this member doesn't have a
-  /// value, then section load addresses can be specified in \a loaded_sections.
+  /// to the copy loaded at this slide. On load, if this member has a value, the
+  /// client slides every section by it (load address = file address +
+  /// \a load_address). If this member doesn't have a value, then section load
+  /// addresses can be specified in \a loaded_sections.
   /// If this doesn't have a value and \a loaded_sections is empty, then this
   /// library will be loaded at the file addresses found in the object file by
   /// setting the load address of each top level section with the file address
