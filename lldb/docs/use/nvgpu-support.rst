@@ -554,7 +554,14 @@ debugger API is older than 13.5, such as R615's. With several tests on the GPU
 at once, such a driver can lose a GPU stop or exception, and the test that
 waits for it times out, so lit runs the GPU tests one at a time and says so in
 a note. ``--param nvgpu-jobs=N`` runs N GPU tests at once with any driver, and
-``--param nvgpu-jobs=1`` one at a time.
+``--param nvgpu-jobs=1`` one at a time, which shows whether a test that fails
+in a parallel run fails only beside other tests.
+
+The GPU tests run with ``NV_TIMEOUTS_SCALING=8``, which multiplies the CUDA
+debugger backend's timeouts. The backend gives up waiting for a warp step after
+a short timeout, and when the GPU is busy, as when another test's program
+raises a GPU exception, the step's completion is lost: the step never stops, or
+the warp runs on past the instruction.
 
 Run the GPU tests through lit. ``lldb-dotest`` does not pass them the plugin,
 the nvcc, or the environment that lit does, so a test run with it alone fails

@@ -307,12 +307,17 @@ class TestNVGPUGating(TestBase):
             for config in configs:
                 nvgpu_host.lit_local_config(config, lit_config)
         # Both NVIDIA directories share lit_config: one probe and one note, and
-        # each directory's tests get the GPU info.
+        # each directory's tests get the GPU info and the debugger backend's
+        # timeout scaling.
         self.assertEqual(len(probes), 1)
         self.assertEqual([level for level, _ in lit_config.messages], ["note"])
         for config in configs:
             published = config.environment[nvgpu_host.GPU_INFO_ENV]
             self.assertEqual(json.loads(published), gpu_info(TWO_GPUS, MAJOR))
+            self.assertEqual(
+                config.environment[nvgpu_host.TIMEOUTS_SCALING_ENV],
+                nvgpu_host.TIMEOUTS_SCALING,
+            )
 
     def test_lit_local_config_no_device_param(self):
         seen = []

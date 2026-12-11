@@ -17,6 +17,15 @@ at once, such a driver can lose a GPU stop or exception, and the test that
 waits for it times out, so lit runs them one at a time. --param nvgpu-jobs=N
 runs N of them at a time with any driver.
 
+lit_local_config() also sets NV_TIMEOUTS_SCALING in the tests' environment,
+which reaches lldb-server and the test programs. The CUDA debugger backend
+gives up waiting for a warp step after a short timeout, and when the GPU is
+busy, as when another test's program raises a GPU exception, the step's
+completion is lost: the step never stops, or the warp runs on past the
+instruction. NV_TIMEOUTS_SCALING multiplies the backend's timeouts, and with
+TIMEOUTS_SCALING the GPU tests no longer lose steps when lit runs them in
+parallel.
+
 lit loads this file by path, before lldb's Python module can be imported, so it
 imports nothing from lldb or lldbsuite. The probe sees only the machine that
 runs lit, and the tests rely on lit's environment, which does not reach a
@@ -40,6 +49,11 @@ PARALLELISM_GROUP = "nvgpu"
 # tests stop their GPUs at once; R620's 620.72 and bugfix_main's 630.09 (API
 # 13.5) do not.
 PARALLEL_DEBUGGER_API = (13, 5)
+# The GPU tests run with the CUDA debugger backend's timeouts multiplied by
+# TIMEOUTS_SCALING; the module docstring says why. Drop it once the backend in
+# the drivers that the tests support no longer loses those steps.
+TIMEOUTS_SCALING_ENV = "NV_TIMEOUTS_SCALING"
+TIMEOUTS_SCALING = "8"
 NVCC_REMEDY = (
     "set NVGPU_NVCC_PATH to an nvcc that can and reconfigure, or pass "
     f"--param {NO_DEVICE_PARAM} to run only the GPU-free tests"
@@ -332,7 +346,8 @@ def parallel_jobs(jobs, info):
 
 def lit_local_config(config, lit_config):
     """Set up the GPU checks for the test directory that `config` describes,
-    and how many of its tests run at once.
+    how many of its tests run at once, and the debugger backend's timeout
+    scaling for them.
 
     The probe runs in `config.environment` as it is when this is called.
     Both NVIDIA directories share `lit_config`, which keeps the GPU info, so
@@ -343,6 +358,7 @@ def lit_local_config(config, lit_config):
     if no_device:
         # Hide the GPUs from the probe and from every test program.
         config.environment["CUDA_VISIBLE_DEVICES"] = ""
+    config.environment[TIMEOUTS_SCALING_ENV] = TIMEOUTS_SCALING
     info = getattr(lit_config, "nvgpu_test_gpu_info", None)
     if info is None:
         major = build_major(config.lldb_src_root)
