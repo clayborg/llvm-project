@@ -47,6 +47,21 @@ class TestDAP_disconnect(lldbdap_testcase.DAPTestCaseBase):
         self.assertFalse(os.path.exists(program + ".side_effect"))
 
     @skipIfWindows
+    def test_detach_by_command(self):
+        """
+        Detaching from the process with a debugger command, not with a
+        disconnect request, leaves the session without a process, so the
+        client gets a terminated event.
+        """
+        program = self.getBuildArtifact("a.out")
+        self.build_and_launch(program, stopOnEntry=True, disconnectAutomatically=False)
+
+        self.dap_server.request_evaluate("`process detach", context="repl")
+        self.dap_server.wait_for_terminated()
+
+        self.dap_server.request_disconnect()
+
+    @skipIfWindows
     @expectedFailureNetBSD
     def test_attach(self):
         """
