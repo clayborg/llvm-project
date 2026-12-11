@@ -67,8 +67,8 @@ protected:
 
   void ClearNextBranchBreakpoint();
 
-  /// Clear the cached next-branch breakpoint if the process has stopped since
-  /// it was created.
+  /// Discard a cached next-branch breakpoint after an intervening stop,
+  /// unless the active lane is about to execute it.
   void ClearStaleNextBranchBreakpoint();
 
   void ClearNextBranchBreakpointExplainedStop();

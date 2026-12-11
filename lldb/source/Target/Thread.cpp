@@ -657,7 +657,7 @@ bool Thread::SetupToStepOverBreakpointIfNeeded(RunDirection direction) {
       // If we stopped at a breakpoint instruction/BreakpointSite location
       // without hitting it, and we're still at that same address on
       // resuming, then we want to hit the BreakpointSite when we resume.
-      if (bp_site_sp && m_stopped_at_unexecuted_bp != thread_pc) {
+      if (bp_site_sp && !IsStoppedAtUnexecutedBreakpoint(thread_pc)) {
         // Note, don't assume there's a ThreadPlanStepOverBreakpoint, the
         // target may not require anything special to step over a breakpoint.
 
