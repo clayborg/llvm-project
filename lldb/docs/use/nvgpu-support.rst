@@ -296,10 +296,15 @@ has that axis and its value is equal. When an entire block or thread-index
 group is unconstrained, a thread may match even if that group is unavailable.
 The first matching thread in process order is selected.
 
-When only ``--threadidx`` is supplied, LLDB also uses the selected thread's
-entire block index when it is available. When only ``--blockidx`` is supplied,
-it similarly uses the selected thread's entire thread index. If the selected
-thread does not have the inherited group, that group stays unconstrained.
+When only ``--threadidx`` is supplied, LLDB also uses the entire block index of
+the command's thread when it is available. When only ``--blockidx`` is
+supplied, it similarly uses that thread's entire thread index. If that thread
+does not have the inherited group, that group stays unconstrained. The
+command's thread is the selected thread, except in three cases: a breakpoint
+command runs for the thread that hit the breakpoint, a stop hook runs for each
+thread that stopped, and a command passed to
+``SBCommandInterpreter.HandleCommand`` with an ``SBExecutionContext`` runs for
+that context's thread, if it has one.
 
 ``SBThread.GetSIMD()`` returns an ID that the threads of a warp share. The ID
 belongs to the warp's place on the device (its device, SM and warp index), so

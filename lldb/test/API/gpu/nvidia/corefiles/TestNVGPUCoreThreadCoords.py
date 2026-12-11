@@ -423,6 +423,33 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
             process.GetSelectedThread().GetThreadID(), second.GetThreadID()
         )
 
+    def test_thread_selection_inherits_from_the_command_thread(self):
+        _, process = self.generate_and_load_artificial_core(
+            self._build_core(), "context-selection.nvcudmp"
+        )
+        first = self._thread(process, self.THREAD_IDX[0])
+        second = self._thread(process, self.THREAD_IDX[1])
+
+        def select_block_in(scope):
+            result = lldb.SBCommandReturnObject()
+            self.dbg.GetCommandInterpreter().HandleCommand(
+                "thread select --blockidx '(x=8)'",
+                lldb.SBExecutionContext(scope),
+                result,
+            )
+            self.assertCommandReturn(result)
+            return process.GetSelectedThread().GetThreadID()
+
+        # The omitted threadIdx comes from the thread the command runs for, as
+        # a breakpoint command runs for a thread that hit the breakpoint, not
+        # from the selected thread.
+        self.assertTrue(process.SetSelectedThread(first))
+        self.assertEqual(select_block_in(second), second.GetThreadID())
+
+        # A context without a thread falls back to the selected thread.
+        self.assertTrue(process.SetSelectedThread(second))
+        self.assertEqual(select_block_in(process), second.GetThreadID())
+
     def test_stop_attribution_precedence_and_active_lane_gating(self):
         builder = NVGPUCoreBuilder()
         device = builder.add_device(num_regs_per_lane=1)

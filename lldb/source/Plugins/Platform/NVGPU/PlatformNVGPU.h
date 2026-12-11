@@ -89,7 +89,8 @@ public:
                             std::optional<lldb::StopReason> stop_reason_filter =
                                 std::nullopt) override;
 
-  lldb::ThreadSP FindGPUThread(Process &process, const GPUDim3 &block_idx,
+  lldb::ThreadSP FindGPUThread(const ExecutionContext &exe_ctx,
+                               const GPUDim3 &block_idx,
                                const GPUDim3 &thread_idx) override;
 
   /// Disable \a bp_loc if it is in the host code that nvcc generates to

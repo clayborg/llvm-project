@@ -23,6 +23,7 @@
 #include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Symbol/Symtab.h"
 #include "lldb/Target/ABI.h"
+#include "lldb/Target/ExecutionContext.h"
 #include "lldb/Target/Language.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
@@ -1601,27 +1602,34 @@ CoordinateGroupMatches(const std::optional<nvgpu::Dim3u> &actual,
          CoordinateMatches(actual->z, requested.z);
 }
 
-lldb::ThreadSP PlatformNVGPU::FindGPUThread(Process &process,
+lldb::ThreadSP PlatformNVGPU::FindGPUThread(const ExecutionContext &exe_ctx,
                                             const GPUDim3 &block_idx,
                                             const GPUDim3 &thread_idx) {
+  Process *process = exe_ctx.GetProcessPtr();
+  if (!process)
+    return nullptr;
+
+  // An omitted group comes from the command's thread. Breakpoint commands,
+  // stop hooks and commands run with an explicit execution context have one
+  // that need not be the selected thread.
+  ThreadSP source_thread_sp = exe_ctx.GetThreadSP();
   llvm::SmallVector<ThreadSP, 64> threads;
-  ThreadSP selected_thread_sp;
-  ThreadList &thread_list = process.GetThreadList();
+  ThreadList &thread_list = process->GetThreadList();
   {
     std::lock_guard<std::recursive_mutex> guard(thread_list.GetMutex());
     const uint32_t num_threads = thread_list.GetSize();
     threads.reserve(num_threads);
     for (uint32_t i = 0; i < num_threads; ++i)
       threads.push_back(thread_list.GetThreadAtIndex(i));
-    selected_thread_sp = thread_list.GetSelectedThread();
+    if (!source_thread_sp)
+      source_thread_sp = thread_list.GetSelectedThread();
   }
 
   CUDARegisterReader cuda_registers;
   std::optional<nvgpu::Dim3u> inherited_block_idx;
   std::optional<nvgpu::Dim3u> inherited_thread_idx;
-  if (selected_thread_sp && block_idx.IsEmpty() != thread_idx.IsEmpty()) {
-    if (RegisterContextSP reg_ctx_sp =
-            selected_thread_sp->GetRegisterContext()) {
+  if (source_thread_sp && block_idx.IsEmpty() != thread_idx.IsEmpty()) {
+    if (RegisterContextSP reg_ctx_sp = source_thread_sp->GetRegisterContext()) {
       if (block_idx.IsEmpty())
         inherited_block_idx = cuda_registers.ReadBlockIdx(*reg_ctx_sp);
       else

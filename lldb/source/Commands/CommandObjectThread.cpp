@@ -1235,9 +1235,9 @@ protected:
       }
 
       // Pass the requested patterns unchanged. The GPU platform applies any
-      // inheritance of coordinates from the selected thread.
+      // inheritance of coordinates from the command's thread.
       ThreadSP new_thread_sp = platform_sp->FindGPUThread(
-          *process, m_options.m_block_idx, m_options.m_thread_idx);
+          m_exe_ctx, m_options.m_block_idx, m_options.m_thread_idx);
       if (!new_thread_sp) {
         result.AppendError(
             "no GPU thread found matching the specified coordinates");

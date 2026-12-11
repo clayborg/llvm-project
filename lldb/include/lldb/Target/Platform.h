@@ -1067,11 +1067,12 @@ public:
   /// This method searches for a GPU thread matching the specified block and
   /// thread coordinates. Platform implementations may apply context-based
   /// defaults to the input patterns, such as inheriting an omitted coordinate
-  /// group from the selected GPU thread. The default implementation returns
-  /// nullptr.
+  /// group from the thread of \a exe_ctx, or from the selected thread when
+  /// \a exe_ctx has no thread. The default implementation returns nullptr.
   ///
-  /// \param[in] process
-  ///     The process to search for threads.
+  /// \param[in] exe_ctx
+  ///     The execution context of the command: the process to search for
+  ///     threads, and the thread that context-based defaults come from.
   ///
   /// \param[in] block_idx
   ///     The block index pattern to match. Unspecified dimensions within a
@@ -1086,7 +1087,7 @@ public:
   /// \return
   ///     The matching thread, or nullptr if not found or if this platform
   ///     does not support GPU thread selection by coordinates.
-  virtual lldb::ThreadSP FindGPUThread(Process &process,
+  virtual lldb::ThreadSP FindGPUThread(const ExecutionContext &exe_ctx,
                                        const GPUDim3 &block_idx,
                                        const GPUDim3 &thread_idx) {
     return nullptr;
