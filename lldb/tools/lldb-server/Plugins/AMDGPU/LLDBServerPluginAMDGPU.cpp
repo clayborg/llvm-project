@@ -203,6 +203,7 @@ Status LLDBServerPluginAMDGPU::AttachAmdDbgApi() {
         "Failed to attach to process with AMD debug API", status);
   }
   m_amd_dbg_api_state = AmdDbgApiState::Attached;
+  m_native_pid = GetNativeProcess()->GetID();
 
   // Get the process notifier
   status =
@@ -309,6 +310,56 @@ Status LLDBServerPluginAMDGPU::DetachAmdDbgApi() {
 
   m_amd_dbg_api_state = AmdDbgApiState::Detached;
   return Status();
+}
+
+void LLDBServerPluginAMDGPU::StopDebuggingGPU() {
+  if (m_amd_dbg_api_state != AmdDbgApiState::Attached &&
+      m_amd_dbg_api_state != AmdDbgApiState::RuntimeLoaded)
+    return;
+  // Without a GPU process, the client has detached from it, which detached it
+  // from the library too.
+  if (ProcessAMDGPU *gpu_process = GetGPUProcess()) {
+    if (Status error = gpu_process->DetachFromLibrary(); error.Fail()) {
+      LLDB_LOGF(GetLog(GDBRLog::Plugin), "%s: %s", __FUNCTION__,
+                error.AsCString());
+      SetErrorState();
+      return;
+    }
+    // A client ends the GPU process that it debugs, so don't report an exit
+    // for it. With no client, no one knows about the GPU process.
+    if (!m_is_connected)
+      m_gdb_server->RemoveProcess(gpu_process->GetID());
+  }
+  m_gpu_internal_bp.reset();
+  m_wait_for_gpu_internal_bp_stop = false;
+  m_native_pid = LLDB_INVALID_PROCESS_ID;
+  m_amd_dbg_api_state = AmdDbgApiState::Initialized;
+}
+
+void LLDBServerPluginAMDGPU::NativeProcessDidExec(
+    NativeProcessProtocol &process) {
+  // The GPU code and breakpoints went away with the old program image. Detach
+  // from the AMD debug library, which is all that it allows after an exec.
+  StopDebuggingGPU();
+}
+
+void LLDBServerPluginAMDGPU::NativeProcessWillDetach(
+    NativeProcessProtocol &process) {
+  // Stop debugging the GPU of the native process that the GDB server detaches
+  // from, such as the parent when lldb follows the child of a fork, and attach
+  // to the child at its next stop.
+  if (process.GetID() != m_native_pid)
+    return;
+  LLDB_LOGF(GetLog(GDBRLog::Plugin), "%s: stop debugging the GPU of %" PRIu64,
+            __FUNCTION__, process.GetID());
+  StopDebuggingGPU();
+}
+
+void LLDBServerPluginAMDGPU::ClientDidDisconnect() {
+  // Let a new GPU process connect, as after an exec or a fork.
+  std::lock_guard<std::mutex> guard(m_connect_mutex);
+  m_is_connected = false;
+  m_is_listening = false;
 }
 
 void LLDBServerPluginAMDGPU::HandleNotifierDataReady() {
@@ -477,7 +528,11 @@ Status LLDBServerPluginAMDGPU::CreateGpuProcess(
 }
 
 bool LLDBServerPluginAMDGPU::ReadyToAttachDebugLibrary() {
-  return m_amd_dbg_api_state == AmdDbgApiState::Initialized;
+  // The GDB server debugs one GPU process at a time. After an exec or a fork,
+  // attach to the new program image or the child once the GPU process of the
+  // old one is gone.
+  return m_amd_dbg_api_state == AmdDbgApiState::Initialized &&
+         !GetGPUProcess();
 }
 
 bool LLDBServerPluginAMDGPU::ReadyToSetGpuLoaderBreakpointByAddress() {
@@ -488,6 +543,24 @@ GPUActions LLDBServerPluginAMDGPU::SetConnectionInfo() {
   GPUActions actions = GetNewGPUAction();
   actions.connect_info = CreateConnection();
   actions.session_name = GetSessionName();
+  return actions;
+}
+
+std::optional<GPUActions> LLDBServerPluginAMDGPU::ConnectAfterAttach() {
+  ProcessAMDGPU *gpu_process = GetGPUProcess();
+  // The library reports changes to the code object list, not the code objects
+  // loaded before the attach, so read the list now.
+  gpu_process->UpdateCodeObjectList();
+  // Don't connect to a GPU process whose waves may still be running. The
+  // attach then debugs only the native process.
+  if (Status error = gpu_process->StopWavesAfterAttach(); error.Fail()) {
+    LLDB_LOGF(GetLog(GDBRLog::Plugin),
+              "%s: failed to stop the waves, not connecting: %s", __FUNCTION__,
+              error.AsCString());
+    return std::nullopt;
+  }
+  GPUActions actions = SetConnectionInfo();
+  actions.load_libraries = gpu_process->HasDyldChangesToReport();
   return actions;
 }
 
@@ -524,6 +597,12 @@ std::optional<GPUActions> LLDBServerPluginAMDGPU::NativeProcessIsStopping() {
                 error.AsCString());
       return std::nullopt;
     }
+    // A program that ran before the debugger attached loaded its runtime and
+    // code objects already, so the loader breakpoint that creates the GPU
+    // connection is not hit for them. Like ROCgdb, take the code objects and
+    // stop the waves now.
+    if (m_amd_dbg_api_state == AmdDbgApiState::RuntimeLoaded)
+      return ConnectAfterAttach();
   }
 
   if (ReadyToSetGpuLoaderBreakpointByAddress()) {
@@ -694,10 +773,10 @@ LLDBServerPluginAMDGPU::GetGPUDynamicLoaderLibraryInfos(
 
 void LLDBServerPluginAMDGPU::NativeProcessDidExit(
     const WaitStatus &exit_status) {
-  // Bare bones implementation for exit behavior if GPU process exits.
-  ProcessAMDGPU *gpu_process = GetGPUProcess();
-  if (gpu_process)
-    gpu_process->HandleNativeProcessExit(exit_status);
+  // lldb detaches from the GPU process when the native process exits, so don't
+  // report an exit that it didn't ask for.
+  if (ProcessAMDGPU *gpu_process = GetGPUProcess())
+    gpu_process->SetNativeProcessExited();
 }
 
 GPUActions LLDBServerPluginAMDGPU::GetInitializeActions() {

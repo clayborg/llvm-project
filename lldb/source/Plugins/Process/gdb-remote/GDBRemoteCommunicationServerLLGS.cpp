@@ -1237,6 +1237,13 @@ void GDBRemoteCommunicationServerLLGS::HandleInferiorState_Exited(
     // the notification queue.
     if (m_debugged_processes.empty() && !m_non_stop && !vkilled &&
         !m_plugin_instance) {
+      // A client still has to detach from a GPU process, which needs this
+      // server. It ends once no plug-in debugs a GPU process.
+      if (IsPluginDebugging()) {
+        m_waiting_for_plugins = true;
+        return;
+      }
+
       // Close the pipe to the inferior terminal i/o if we launched it and set
       // one up.
       MaybeCloseInferiorTerminalConnection();
@@ -1312,6 +1319,8 @@ void GDBRemoteCommunicationServerLLGS::ProcessStateChanged(
 
 void GDBRemoteCommunicationServerLLGS::DidExec(NativeProcessProtocol *process) {
   ClearProcessSpecificData();
+  for (auto &plugin_up : m_plugins)
+    plugin_up->NativeProcessDidExec(*process);
 }
 
 void GDBRemoteCommunicationServerLLGS::NewSubprocess(
@@ -1363,12 +1372,47 @@ void GDBRemoteCommunicationServerLLGS::HandlePluginClientDisconnect() {
   m_network_handle_up.reset();
   Disconnect();
   m_plugin_instance->ClientDidDisconnect();
+  m_plugin_instance->DidStopDebuggingGPUProcess();
+}
+
+void GDBRemoteCommunicationServerLLGS::RemoveProcess(lldb::pid_t pid) {
+  std::lock_guard<std::recursive_mutex> guard(m_debugged_process_mutex);
+  auto it = m_debugged_processes.find(pid);
+  if (it == m_debugged_processes.end())
+    return;
+  if (it->second.process_up.get() == m_current_process)
+    m_current_process = nullptr;
+  if (it->second.process_up.get() == m_continue_process)
+    m_continue_process = nullptr;
+  m_debugged_processes.erase(it);
+}
+
+bool GDBRemoteCommunicationServerLLGS::IsPluginDebugging() {
+  return llvm::any_of(m_plugins, [](const auto &plugin_up) {
+    return plugin_up->IsDebuggingGPUProcess();
+  });
+}
+
+void GDBRemoteCommunicationServerLLGS::PluginStoppedDebugging() {
+  // The plug-in's server can still be replying to the packet that detached
+  // its GPU process, so decide once the main loop gets back here.
+  m_mainloop.AddPendingCallback([this](MainLoopBase &loop) {
+    if (!m_waiting_for_plugins || IsPluginDebugging())
+      return;
+    m_waiting_for_plugins = false;
+    MaybeCloseInferiorTerminalConnection();
+    m_exit_now = true;
+    loop.RequestTermination();
+  });
 }
 
 Status GDBRemoteCommunicationServerLLGS::InitializeConnection(
     std::unique_ptr<Connection> connection) {
   IOObjectSP read_object_sp = connection->GetReadObject();
   GDBRemoteCommunicationServer::SetConnection(std::move(connection));
+  // A new client starts in ack mode, even if an earlier client turned acks
+  // off.
+  m_send_acks = true;
 
   Status error;
   m_network_handle_up = m_mainloop.RegisterReadObject(
@@ -3859,6 +3903,8 @@ GDBRemoteCommunicationServerLLGS::Handle_D(StringExtractorGDBRemote &packet) {
     if (pid == LLDB_INVALID_PROCESS_ID || pid == it->first) {
       LLDB_LOGF(log, "GDBRemoteCommunicationServerLLGS::%s detaching %" PRId64,
                 __FUNCTION__, it->first);
+      for (auto &plugin_up : m_plugins)
+        plugin_up->NativeProcessWillDetach(*it->second.process_up);
       if (llvm::Error e = it->second.process_up->Detach().ToError())
         detach_error = llvm::joinErrors(std::move(detach_error), std::move(e));
       else {
@@ -3879,6 +3925,8 @@ GDBRemoteCommunicationServerLLGS::Handle_D(StringExtractorGDBRemote &packet) {
   if (!detached)
     return SendErrorResponse(
         Status::FromErrorStringWithFormat("PID %" PRIu64 " not traced", pid));
+  if (m_plugin_instance)
+    m_plugin_instance->DidStopDebuggingGPUProcess();
   return SendOKResponse();
 }
 

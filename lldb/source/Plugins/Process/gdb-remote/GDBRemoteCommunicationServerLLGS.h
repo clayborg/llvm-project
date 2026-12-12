@@ -137,6 +137,20 @@ public:
   void QueueInterrupt(lldb::StopReason stop_reason,
                       llvm::StringRef plugin_name);
 
+  /// Whether this server debugs a process for a connected client.
+  bool IsDebuggingForClient() {
+    return IsConnected() && !m_debugged_processes.empty();
+  }
+
+  /// Stop debugging the process \a pid without detaching from it or telling
+  /// the client, for a process that no client knows about.
+  void RemoveProcess(lldb::pid_t pid);
+
+  /// Get notified by a GPU plug-in that it no longer debugs a GPU process for
+  /// its client, which detached from it or disconnected. If the native process
+  /// has exited, this server ends once no plug-in debugs a GPU process.
+  void PluginStoppedDebugging();
+
   PacketResult SendONotification(const char *buffer, uint32_t len);
 
 protected:
@@ -395,6 +409,14 @@ private:
   /// Close the connection of a GPU plug-in's server once its client has gone,
   /// and tell the plug-in, which decides whether its main loop ends.
   void HandlePluginClientDisconnect();
+
+  /// Whether a GPU plug-in debugs a GPU process for a connected client, which
+  /// has to detach from it. This server stays up for that after the native
+  /// process exits.
+  bool IsPluginDebugging();
+
+  /// The native process exited while a GPU plug-in debugged a GPU process.
+  bool m_waiting_for_plugins = false;
 
   void SendProcessOutput();
 

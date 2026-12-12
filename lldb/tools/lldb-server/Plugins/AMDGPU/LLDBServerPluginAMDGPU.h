@@ -59,11 +59,14 @@ public:
   GPUActions GetInitializeActions() override;
   std::optional<struct GPUActions> NativeProcessIsStopping() override;
   void NativeProcessDidExit(const WaitStatus &exit_status) override;
+  void NativeProcessDidExec(NativeProcessProtocol &process) override;
+  void NativeProcessWillDetach(NativeProcessProtocol &process) override;
   llvm::Expected<GPUPluginBreakpointHitResponse>
   BreakpointWasHit(GPUPluginBreakpointHitArgs &args) override;
   std::optional<LLDBSettings> GetLLDBSettings() override;
   std::optional<GPUDynamicLoaderResponse>
   GetGPUDynamicLoaderLibraryInfos(const GPUDynamicLoaderArgs &args) override;
+  void ClientDidDisconnect() override;
 
   /// Called by the GPU process once it has detached from the AMD debug
   /// library, which closes the notifier that the plug-in watches.
@@ -107,11 +110,22 @@ private:
   Status InitializeAmdDbgApi();
   Status AttachAmdDbgApi();
   Status DetachAmdDbgApi();
+  /// Stop debugging the GPU of the program image that an exec replaced, or of
+  /// the native process that the GDB server detaches from: detach the GPU
+  /// process from the AMD debug library, unless the client has detached from
+  /// it already. Without a client, remove the GPU process. The plug-in
+  /// attaches to the library again at the first native stop after the GPU
+  /// process is gone.
+  void StopDebuggingGPU();
   Status InstallAmdDbgApiNotifierOnMainLoop();
   Status CreateGpuProcess(amd_dbgapi_architecture_id_t architecture_id);
   std::optional<GPUPluginConnectionInfo> CreateConnection();
   GPUActions SetGpuLoaderBreakpointByAddress();
   GPUActions SetConnectionInfo();
+  /// Create the GPU connection for a program that ran before the debugger
+  /// attached, with its code objects loaded and its waves stopping. Returns
+  /// nothing if the waves can't be stopped.
+  std::optional<GPUActions> ConnectAfterAttach();
   Status HandleAmdDbgApiAttachError(llvm::StringRef error_msg,
                                     amd_dbgapi_status_t status);
 
@@ -138,6 +152,8 @@ private:
   std::shared_ptr<GPUIOObject> m_gpu_event_io_obj_sp;
 
   amd_dbgapi_process_id_t m_gpu_pid = AMD_DBGAPI_PROCESS_NONE;
+  /// The native process that the AMD debug library is attached to.
+  lldb::pid_t m_native_pid = LLDB_INVALID_PROCESS_ID;
   static constexpr int INVALID_NOTIFIER_ID = -1;
   int m_notifier_fd = INVALID_NOTIFIER_ID;
   enum class AmdDbgApiState {

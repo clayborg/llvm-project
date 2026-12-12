@@ -49,6 +49,13 @@ public:
   /// Check if we are already connected.
   bool IsConnected() const { return m_is_connected; }
 
+  /// Whether this plug-in debugs a GPU process for a connected client.
+  bool IsDebuggingGPUProcess();
+
+  /// Tell the native process's GDB server that this plug-in no longer debugs a
+  /// GPU process for its client.
+  void DidStopDebuggingGPUProcess();
+
   /// Create a new GPUActions with the next unique identifier and plugin name.
   GPUActions GetNewGPUAction() {
     return GPUActions(GetPluginName(), ++m_gpu_action_identifier);
@@ -89,6 +96,17 @@ public:
   ///
   /// \param[in] exit_status The exit status of the native process.
   virtual void NativeProcessDidExit(const WaitStatus &exit_status) = 0;
+
+  /// Get the GPU plug-in notified when a native process execs, before the exec
+  /// stop is reported. Don't report an exit for a GPU process that a client
+  /// debugs: the client ends it.
+  virtual void NativeProcessDidExec(NativeProcessProtocol &process) {}
+
+  /// Get the GPU plug-in notified before the GDB server detaches from a native
+  /// process, such as the parent when lldb follows the child of a fork. Don't
+  /// report an exit for a GPU process that a client debugs: the client ends
+  /// it.
+  virtual void NativeProcessWillDetach(NativeProcessProtocol &process) {}
 
   /// Get the GPU plug-in notified when lldb disconnects from its GDB server.
   ///

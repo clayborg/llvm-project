@@ -609,6 +609,17 @@ private:
   ///     without a debugger.
   llvm::Error DetachGPUPluginTargets(bool keep_stopped);
 
+  /// Kill the processes of this target's GPU plugin targets when the program
+  /// whose GPU they debug goes away from this process, as at an exit, an exec,
+  /// or a fork whose child this process follows. A GPU process decides whether
+  /// a kill detaches from it instead. The targets stay, with their
+  /// breakpoints, for the GPU processes that come next.
+  void KillGPUPluginTargets();
+
+  /// Have the GPU plug-ins set up this process as a new one: replace their
+  /// breakpoints in it with the ones they ask for now.
+  void InitializeGPUPlugins();
+
   // ContinueDelegate interface
   void HandleAsyncStdout(llvm::StringRef out) override;
   void HandleAsyncMisc(llvm::StringRef data) override;

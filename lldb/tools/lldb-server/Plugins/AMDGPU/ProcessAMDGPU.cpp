@@ -198,11 +198,24 @@ Status ProcessAMDGPU::Halt() {
 Status ProcessAMDGPU::Detach() {
   // Detaching from the AMD debug library resumes every stopped wave, as
   // ROCgdb's detach does. The native process stays under the debugger.
+  if (IsAttachedToLibrary()) {
+    if (Status error = DetachFromLibrary(); error.Fail())
+      return error;
+  } else if (m_native_process_exited) {
+    // The library has nothing left to detach, but the plug-in still watches
+    // its notifier.
+    m_debugger->GpuProcessDidDetach();
+  }
+  SetState(StateType::eStateDetached, true);
+  return Status();
+}
+
+Status ProcessAMDGPU::DetachFromLibrary() {
   if (llvm::Error err = RunAmdDbgApiCommand(
           [&] { return amd_dbgapi_process_detach(GetDbgApiProcessID()); }))
     return Status::FromError(std::move(err));
+  m_detached_from_library = true;
   m_debugger->GpuProcessDidDetach();
-  SetState(StateType::eStateDetached, true);
   return Status();
 }
 
@@ -225,6 +238,10 @@ Status ProcessAMDGPU::Signal(int signo) {
 Status ProcessAMDGPU::Interrupt() {
   if (!IsRunning() || m_interrupt_pending)
     return Status();
+  // The waves went away with the native process or with the program image
+  // that an exec replaced.
+  if (!IsAttachedToLibrary())
+    return Halt();
 
   m_interrupt_pending = true;
   llvm::Expected<bool> all_waves_stopped = AdvanceStopAllWaves();
@@ -484,6 +501,12 @@ Status ProcessAMDGPU::SetBreakpoint(lldb::addr_t addr, uint32_t size,
 }
 
 Status ProcessAMDGPU::RemoveBreakpoint(lldb::addr_t addr, bool hardware) {
+  // The GPU memory went away with the native process or with the program
+  // image that an exec replaced.
+  if (!IsAttachedToLibrary()) {
+    m_software_breakpoints.erase(addr);
+    return Status();
+  }
   return NativeProcessProtocol::RemoveBreakpoint(addr, hardware);
 }
 
@@ -770,50 +793,11 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     break;
   }
 
-  case AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED: {
+  case AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED:
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Code object event received");
-
-    amd_dbgapi_code_object_id_t *code_object_list;
-    size_t count;
-
-    amd_dbgapi_process_id_t gpu_pid{GetID()};
-    amd_dbgapi_status_t status = amd_dbgapi_process_code_object_list(
-        gpu_pid, &count, &code_object_list, nullptr);
-    if (status != AMD_DBGAPI_STATUS_SUCCESS) {
-      LLDB_LOGF(GetLog(GDBRLog::Plugin), "Failed to get code object list: %d",
-                status);
+    if (!UpdateCodeObjectList())
       return result;
-    }
-
-    DbgApiClientMemoryPtr<amd_dbgapi_code_object_id_t>
-        code_objects_list_deleter(code_object_list);
-    m_gpu_module_manager.BeginCodeObjectListUpdate();
-    for (size_t i = 0; i < count; ++i) {
-      uint64_t l_addr;
-      char *uri_bytes;
-
-      status = amd_dbgapi_code_object_get_info(
-          code_object_list[i], AMD_DBGAPI_CODE_OBJECT_INFO_LOAD_ADDRESS,
-          sizeof(l_addr), &l_addr);
-      if (status != AMD_DBGAPI_STATUS_SUCCESS)
-        continue;
-
-      status = amd_dbgapi_code_object_get_info(
-          code_object_list[i], AMD_DBGAPI_CODE_OBJECT_INFO_URI_NAME,
-          sizeof(uri_bytes), &uri_bytes);
-      if (status != AMD_DBGAPI_STATUS_SUCCESS)
-        continue;
-
-      DbgApiClientMemoryPtr<char> uri_bytes_deleter(uri_bytes);
-      LLDB_LOGF(GetLog(GDBRLog::Plugin),
-                "Code object %zu: %s at address %" PRIu64, i, uri_bytes,
-                l_addr);
-
-      m_gpu_module_manager.CodeObjectIsLoaded(uri_bytes, l_addr);
-    }
-    m_gpu_module_manager.EndCodeObjectListUpdate();
     break;
-  }
 
   default:
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Unknown event kind: %d", eventKind);
@@ -824,6 +808,54 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     amd_dbgapi_event_processed(eventId);
 
   return result;
+}
+
+bool ProcessAMDGPU::UpdateCodeObjectList() {
+  amd_dbgapi_code_object_id_t *code_object_list;
+  size_t count;
+
+  amd_dbgapi_process_id_t gpu_pid{GetID()};
+  amd_dbgapi_status_t status = amd_dbgapi_process_code_object_list(
+      gpu_pid, &count, &code_object_list, nullptr);
+  if (status != AMD_DBGAPI_STATUS_SUCCESS) {
+    LLDB_LOGF(GetLog(GDBRLog::Plugin), "Failed to get code object list: %d",
+              status);
+    return false;
+  }
+
+  DbgApiClientMemoryPtr<amd_dbgapi_code_object_id_t> code_objects_list_deleter(
+      code_object_list);
+  m_gpu_module_manager.BeginCodeObjectListUpdate();
+  for (size_t i = 0; i < count; ++i) {
+    uint64_t l_addr;
+    char *uri_bytes;
+
+    status = amd_dbgapi_code_object_get_info(
+        code_object_list[i], AMD_DBGAPI_CODE_OBJECT_INFO_LOAD_ADDRESS,
+        sizeof(l_addr), &l_addr);
+    if (status != AMD_DBGAPI_STATUS_SUCCESS)
+      continue;
+
+    status = amd_dbgapi_code_object_get_info(
+        code_object_list[i], AMD_DBGAPI_CODE_OBJECT_INFO_URI_NAME,
+        sizeof(uri_bytes), &uri_bytes);
+    if (status != AMD_DBGAPI_STATUS_SUCCESS)
+      continue;
+
+    DbgApiClientMemoryPtr<char> uri_bytes_deleter(uri_bytes);
+    LLDB_LOGF(GetLog(GDBRLog::Plugin),
+              "Code object %zu: %s at address %" PRIu64, i, uri_bytes, l_addr);
+
+    m_gpu_module_manager.CodeObjectIsLoaded(uri_bytes, l_addr);
+  }
+  m_gpu_module_manager.EndCodeObjectListUpdate();
+  return true;
+}
+
+Status ProcessAMDGPU::StopWavesAfterAttach() {
+  // The waves were running, so stop them as an interrupt would.
+  SetState(StateType::eStateRunning, true);
+  return Interrupt();
 }
 
 void ProcessAMDGPU::UpdateThreadListFromWaves() {
