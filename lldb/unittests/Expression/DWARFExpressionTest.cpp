@@ -210,9 +210,12 @@ private:
 
 class MockRegisterContext : public RegisterContext {
 public:
-  MockRegisterContext(Thread &thread, const RegisterValue &reg_value)
+  /// Every register reads as \p reg_value in this frame and, if given, as
+  /// \p caller_reg_value in the caller's frame.
+  MockRegisterContext(Thread &thread, const RegisterValue &reg_value,
+                      std::optional<RegisterValue> caller_reg_value = {})
       : RegisterContext(thread, 0 /*concrete_frame_idx*/),
-        m_reg_value(reg_value) {}
+        m_reg_value(reg_value), m_caller_reg_value(caller_reg_value) {}
 
   void InvalidateAllRegisters() override {}
 
@@ -241,6 +244,14 @@ public:
     return false;
   }
 
+  bool ReadCallerRegister(const RegisterInfo *reg_info,
+                          RegisterValue &reg_value) override {
+    if (!m_caller_reg_value)
+      return false;
+    reg_value = *m_caller_reg_value;
+    return true;
+  }
+
   uint32_t ConvertRegisterKindToRegisterNumber(lldb::RegisterKind kind,
                                                uint32_t num) override {
     return num;
@@ -249,6 +260,7 @@ public:
 private:
   RegisterInfo m_reg_info{};
   RegisterValue m_reg_value{};
+  std::optional<RegisterValue> m_caller_reg_value;
 };
 
 /// Mock type system for testing.
@@ -1642,5 +1654,198 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_offset_uconst) {
   EXPECT_THAT_EXPECTED(
       Eval({DW_OP_reg0, DW_OP_constu, 0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
             0x80, 0x20, DW_OP_LLVM_user, DW_OP_LLVM_offset}),
+      llvm::Failed());
+}
+
+TEST_F(DWARFExpressionMockProcessTest, address_space_reads) {
+  // Address 0x10 holds different bytes in address space 1 and in the default
+  // address space.
+  MockMemory::Map memory = {
+      {{0x10, 4, 1}, {0x11, 0x22, 0x33, 0x44}},
+      {{0x10, 4}, {0xaa, 0xbb, 0xcc, 0xdd}},
+  };
+  TestContext test_ctx;
+  ASSERT_TRUE(
+      CreateTestContext(&test_ctx, "i386-pc-linux", {}, std::move(memory)));
+  ExecutionContext exe_ctx(test_ctx.process_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  auto Eval = [&](llvm::ArrayRef<uint8_t> expr_data) {
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx);
+  };
+
+  // DW_OP_deref_size reads in the address's address space.
+  llvm::Expected<Value> value =
+      Eval({DW_OP_lit16, DW_OP_lit1, DW_OP_LLVM_user,
+            DW_OP_LLVM_form_aspace_address, DW_OP_deref_size, 4});
+  ASSERT_THAT_EXPECTED(value, llvm::Succeeded());
+  EXPECT_EQ(value->GetScalar().ULongLong(), 0x44332211u);
+  // The value it read is not an address in address space 1.
+  EXPECT_FALSE(value->GetAddressSpaceId().has_value());
+
+  // So does DW_OP_piece.
+  EXPECT_THAT_EXPECTED(Eval({DW_OP_lit16, DW_OP_lit1, DW_OP_LLVM_user,
+                             DW_OP_LLVM_form_aspace_address, DW_OP_piece, 4}),
+                       ExpectHostAddress({0x11, 0x22, 0x33, 0x44}));
+}
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_call_frame_entry_reg) {
+  TestContext test_ctx;
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux"));
+  ExecutionContext exe_ctx(test_ctx.process_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  // r0 is 0x11 in this frame and was 0x8877665544332211 on entry.
+  auto reg_ctx_sp = std::make_shared<MockRegisterContext>(
+      *test_ctx.thread_sp, RegisterValue(uint64_t(0x11)),
+      RegisterValue(uint64_t(0x8877665544332211)));
+  auto Eval = [&](llvm::ArrayRef<uint8_t> expr_data, RegisterContext *reg_ctx) {
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx, reg_ctx);
+  };
+
+  // A location that holds r0's value on entry.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_LLVM_user, DW_OP_LLVM_call_frame_entry_reg, 0},
+           reg_ctx_sp.get()),
+      ExpectScalar(64, 0x8877665544332211, false,
+                   Value::ContextType::RegisterInfo));
+  // Reading the low 4 bytes of that value.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_LLVM_user, DW_OP_LLVM_call_frame_entry_reg, 0,
+            DW_OP_deref_size, 4},
+           reg_ctx_sp.get()),
+      ExpectLoadAddress(0x44332211, Value::ContextType::Invalid));
+
+  // A register context that doesn't unwind can't tell.
+  auto live_reg_ctx_sp = std::make_shared<MockRegisterContext>(
+      *test_ctx.thread_sp, RegisterValue(uint64_t(0x11)));
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_LLVM_user, DW_OP_LLVM_call_frame_entry_reg, 0},
+           live_reg_ctx_sp.get()),
+      llvm::Failed());
+}
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_select_bit_piece) {
+  // r0 holds the bytes 11 22 33 44, and address 0x10 in address space 1
+  // holds aa bb cc dd. Nothing is at 0x1f.
+  MockMemory::Map memory = {
+      {{0x10, 4, 1}, {0xaa, 0xbb, 0xcc, 0xdd}},
+  };
+  TestContext test_ctx;
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux",
+                                RegisterValue(uint32_t(0x44332211)),
+                                std::move(memory)));
+  ExecutionContext exe_ctx(test_ctx.process_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  auto Eval = [&](llvm::ArrayRef<uint8_t> expr_data) {
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx,
+                    test_ctx.reg_ctx_sp.get());
+  };
+  // Four 1-byte parts: part N is part N of the memory at 0x10 in address
+  // space 1 if bit N of the mask is set, and part N of r0 otherwise.
+  auto Select = [&](uint8_t mask_op) {
+    return Eval({DW_OP_reg0, DW_OP_lit16, DW_OP_lit1, DW_OP_LLVM_user,
+                 DW_OP_LLVM_form_aspace_address, mask_op, DW_OP_LLVM_user,
+                 DW_OP_LLVM_select_bit_piece, 8, 4});
+  };
+  EXPECT_THAT_EXPECTED(Select(DW_OP_lit5),
+                       ExpectHostAddress({0xaa, 0x22, 0xcc, 0x44}));
+  EXPECT_THAT_EXPECTED(Select(DW_OP_lit0),
+                       ExpectHostAddress({0x11, 0x22, 0x33, 0x44}));
+  EXPECT_THAT_EXPECTED(Select(DW_OP_lit15),
+                       ExpectHostAddress({0xaa, 0xbb, 0xcc, 0xdd}));
+
+  // A location that provides no part isn't read: 0x1f can't be read.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_lit31, DW_OP_reg0, DW_OP_lit15, DW_OP_LLVM_user,
+            DW_OP_LLVM_select_bit_piece, 8, 4}),
+      ExpectHostAddress({0x11, 0x22, 0x33, 0x44}));
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_lit31, DW_OP_reg0, DW_OP_lit14, DW_OP_LLVM_user,
+            DW_OP_LLVM_select_bit_piece, 8, 4}),
+      llvm::Failed());
+
+  // Two 2-byte parts.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_reg0, DW_OP_lit16, DW_OP_lit1, DW_OP_LLVM_user,
+            DW_OP_LLVM_form_aspace_address, DW_OP_lit1, DW_OP_LLVM_user,
+            DW_OP_LLVM_select_bit_piece, 16, 2}),
+      ExpectHostAddress({0xaa, 0xbb, 0x33, 0x44}));
+
+  auto SelectOf = [&](uint8_t mask_op, uint8_t part_bit_size, uint8_t count) {
+    return Eval({DW_OP_reg0, DW_OP_reg0, mask_op, DW_OP_LLVM_user,
+                 DW_OP_LLVM_select_bit_piece, part_bit_size, count});
+  };
+  EXPECT_THAT_EXPECTED(SelectOf(DW_OP_lit1, 8, 4),
+                       ExpectHostAddress({0x11, 0x22, 0x33, 0x44}));
+  // The parts must have a size, there must be some, and they must be whole
+  // bytes.
+  EXPECT_THAT_EXPECTED(SelectOf(DW_OP_lit1, 0, 4), llvm::Failed());
+  EXPECT_THAT_EXPECTED(SelectOf(DW_OP_lit1, 8, 0), llvm::Failed());
+  EXPECT_THAT_EXPECTED(SelectOf(DW_OP_lit1, 4, 8), llvm::Failed());
+  // The 32-bit mask needs a bit for each part.
+  EXPECT_THAT_EXPECTED(SelectOf(DW_OP_lit1, 8, 33), llvm::Failed());
+  // The 4 byte register can't provide 8 parts of a byte.
+  EXPECT_THAT_EXPECTED(SelectOf(DW_OP_lit1, 8, 8), llvm::Failed());
+  // It takes a mask and two locations.
+  EXPECT_THAT_EXPECTED(Eval({DW_OP_reg0, DW_OP_lit1, DW_OP_LLVM_user,
+                             DW_OP_LLVM_select_bit_piece, 8, 4}),
+                       llvm::Failed());
+}
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_select_bit_piece_composite) {
+  // r0 holds the bytes 11 22 33 44, and address 0x10 in address space 1
+  // holds aa bb cc dd.
+  MockMemory::Map memory = {
+      {{0x10, 4, 1}, {0xaa, 0xbb, 0xcc, 0xdd}},
+  };
+  TestContext test_ctx;
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux",
+                                RegisterValue(uint32_t(0x44332211)),
+                                std::move(memory)));
+  ExecutionContext exe_ctx(test_ctx.process_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  auto Eval = [&](std::vector<uint8_t> expr_data) {
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx,
+                    test_ctx.reg_ctx_sp.get());
+  };
+  // Pushes the composite aa 22 cc 44.
+  auto WithComposite = [](std::vector<uint8_t> expr_data) {
+    std::vector<uint8_t> composite = {DW_OP_reg0,
+                                      DW_OP_lit16,
+                                      DW_OP_lit1,
+                                      DW_OP_LLVM_user,
+                                      DW_OP_LLVM_form_aspace_address,
+                                      DW_OP_lit5,
+                                      DW_OP_LLVM_user,
+                                      DW_OP_LLVM_select_bit_piece,
+                                      8,
+                                      4};
+    composite.insert(composite.end(), expr_data.begin(), expr_data.end());
+    return composite;
+  };
+
+  // A composite can be a location DW_OP_LLVM_select_bit_piece selects from.
+  EXPECT_THAT_EXPECTED(
+      Eval(WithComposite({DW_OP_reg0, DW_OP_lit3, DW_OP_LLVM_user,
+                          DW_OP_LLVM_select_bit_piece, 8, 4})),
+      ExpectHostAddress({0x11, 0x22, 0xcc, 0x44}));
+
+  // Offsetting a composite drops its first bytes.
+  EXPECT_THAT_EXPECTED(
+      Eval(WithComposite({DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 1})),
+      ExpectHostAddress({0x22, 0xcc, 0x44}));
+  EXPECT_THAT_EXPECTED(
+      Eval(WithComposite({DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 4})),
+      llvm::Failed());
+
+  // Reading a composite reads its bytes.
+  EXPECT_THAT_EXPECTED(Eval(WithComposite({DW_OP_deref_size, 2})),
+                       ExpectLoadAddress(0x22aa));
+  EXPECT_THAT_EXPECTED(
+      Eval(WithComposite(
+          {DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 2, DW_OP_deref_size, 4})),
       llvm::Failed());
 }

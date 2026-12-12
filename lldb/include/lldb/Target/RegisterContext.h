@@ -56,6 +56,19 @@ public:
   virtual bool WriteRegister(const RegisterInfo *reg_info,
                              const RegisterValue &reg_value) = 0;
 
+  /// Read the value \p reg_info had on entry to the function of this frame,
+  /// which is its value in the caller's frame, as the call frame information
+  /// describes it.
+  ///
+  /// \return
+  ///     True if the value was read. Only register contexts that unwind can
+  ///     read it, so a thread's live register context, which frame 0 uses,
+  ///     returns false.
+  virtual bool ReadCallerRegister(const RegisterInfo *reg_info,
+                                  RegisterValue &reg_value) {
+    return false;
+  }
+
   virtual bool ReadAllRegisterValues(lldb::WritableDataBufferSP &data_sp) {
     return false;
   }

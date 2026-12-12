@@ -11,6 +11,7 @@
 
 #include "lldb/Symbol/CompilerType.h"
 #include "lldb/Utility/DataBufferHeap.h"
+#include "lldb/Utility/ProcessAddress.h"
 #include "lldb/Utility/Scalar.h"
 #include "lldb/Utility/Status.h"
 #include "lldb/lldb-enumerations.h"
@@ -18,6 +19,8 @@
 #include "lldb/lldb-private-types.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/Support/Error.h"
 
 #include <vector>
 
@@ -29,6 +32,7 @@ class DataExtractor;
 class ExecutionContext;
 class Module;
 class Stream;
+class Thread;
 class Type;
 class Variable;
 }
@@ -159,13 +163,29 @@ public:
   /// \returns The value as a uint64_t.
   uint64_t GetValueAsUnsigned(lldb::ByteOrder byte_order) const;
 
+  /// Write the first \p dst.size() bytes of this value to \p dst in
+  /// \p byte_order: the bytes of a composite location, which must have at
+  /// least that many, or else the scalar, truncated or zero extended.
+  llvm::Error GetBytes(llvm::MutableArrayRef<uint8_t> dst,
+                       lldb::ByteOrder byte_order) const;
+
   static ValueType GetValueTypeFromAddressType(AddressType address_type);
 
   void SetAddressSpaceId(uint64_t address_space_id) {
     m_address_space_id = address_space_id;
   }
 
-  std::optional<uint64_t> GetAddressSpaceId() { return m_address_space_id; }
+  /// Make the value's address, if it is one, an address in the default
+  /// address space.
+  void ClearAddressSpaceId() { m_address_space_id.reset(); }
+
+  std::optional<uint64_t> GetAddressSpaceId() const {
+    return m_address_space_id;
+  }
+
+  /// The address this value holds, in its address space. An address space can
+  /// belong to a thread: \p thread, if not null, is the thread it is for.
+  ProcessAddress GetProcessAddress(Thread *thread) const;
 
 protected:
   /// Represents a value, which can be a scalar, a load address, a file address,

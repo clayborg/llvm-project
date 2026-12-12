@@ -91,22 +91,11 @@ void DWARFExpression::SetRegisterKind(RegisterKind reg_kind) {
   m_reg_kind = reg_kind;
 }
 
-llvm::Error
-DWARFExpression::ReadRegisterValueAsScalar(RegisterContext *reg_ctx,
-                                           lldb::RegisterKind reg_kind,
-                                           lldb::regnum64_t reg_num, 
-                                           Value &value) {
-  if (reg_ctx == nullptr)
-    return llvm::createStringError("no register context in frame");
-
-  // Read the register kind + number via the register context to allow virtual
-  // register support.
-  RegisterValue reg_value;
-  llvm::Error error = reg_ctx->ReadRegister(reg_kind, reg_num, reg_value);
-  if (error)
-    return error;
-                                            
-  const RegisterInfo *reg_info = reg_ctx->GetRegisterInfo(reg_kind, reg_num);
+/// Make \p value a register location that holds \p reg_value, the value of the
+/// register \p reg_info.
+static llvm::Error SetRegisterLocation(Value &value,
+                                       const RegisterValue &reg_value,
+                                       const RegisterInfo *reg_info) {
   if (reg_value.GetScalarValue(value.GetScalar())) {
     value.SetValueType(Value::ValueType::Scalar);
     if (reg_info)
@@ -123,6 +112,21 @@ DWARFExpression::ReadRegisterValueAsScalar(RegisterContext *reg_ctx,
   else
     return llvm::createStringError(
         "register can't be converted to a scalar value");
+}
+
+llvm::Error DWARFExpression::ReadRegisterValueAsScalar(
+    RegisterContext *reg_ctx, lldb::RegisterKind reg_kind,
+    lldb::regnum64_t reg_num, Value &value) {
+  if (reg_ctx == nullptr)
+    return llvm::createStringError("no register context in frame");
+
+  // Read the register kind + number via the register context to allow virtual
+  // register support.
+  RegisterValue reg_value;
+  if (llvm::Error error = reg_ctx->ReadRegister(reg_kind, reg_num, reg_value))
+    return error;
+  return SetRegisterLocation(value, reg_value,
+                             reg_ctx->GetRegisterInfo(reg_kind, reg_num));
 }
 
 /// Return the length in bytes of the set of operands for \p op. No guarantees
@@ -899,6 +903,21 @@ static Scalar DerefSizeExtractDataHelper(uint8_t *addr_bytes,
   return addr_data.GetAddress(&addr_data_offset);
 }
 
+/// Read \p size bytes at the memory location \p location, in its address
+/// space, for the thread of \p exe_ctx.
+static llvm::Error ReadMemoryAtLocation(ExecutionContext *exe_ctx,
+                                        Process &process, const Value &location,
+                                        void *buf, size_t size) {
+  const ProcessAddress process_addr =
+      location.GetProcessAddress(exe_ctx ? exe_ctx->GetThreadPtr() : nullptr);
+  Status error;
+  if (process.ReadMemory(process_addr, buf, size, error) != size)
+    return llvm::createStringError(
+        "failed to read %zu bytes from 0x%" PRIx64 ": %s", size,
+        process_addr.GetValue(), error.AsCString("unknown error"));
+  return llvm::Error::success();
+}
+
 static llvm::Error Evaluate_DW_OP_deref_size(
     DWARFExpression::Stack &stack, ExecutionContext *exe_ctx,
     lldb::ModuleSP module_sp, Process *process, Target *target, uint8_t size,
@@ -934,6 +953,21 @@ static llvm::Error Evaluate_DW_OP_deref_size(
   Value::ValueType value_type = stack.back().GetValueType();
   switch (value_type) {
   case Value::ValueType::HostAddress: {
+    // Reading a composite location reads the bytes it holds.
+    if (stack.back().IsCompositeLocation()) {
+      const DataBufferHeap &buffer = stack.back().GetBuffer();
+      if (buffer.GetByteSize() < size)
+        return llvm::createStringError(
+            "DW_OP_deref_size of %u bytes from a %" PRIu64 " byte composite",
+            size, buffer.GetByteSize());
+      uint8_t bytes[8];
+      std::memcpy(bytes, buffer.GetBytes(), size);
+      stack.back() = Value(DerefSizeExtractDataHelper(
+          bytes, sizeof(bytes),
+          process ? process->GetByteOrder() : endian::InlHostByteOrder(),
+          size));
+      break;
+    }
     void *src = (void *)stack.back().GetScalar().ULongLong();
     intptr_t ptr;
     ::memcpy(&ptr, src, sizeof(void *));
@@ -1017,20 +1051,18 @@ static llvm::Error Evaluate_DW_OP_deref_size(
     if (!process)
       return llvm::createStringError("no process for DW_OP_deref_size");
 
-    lldb::addr_t pointer_addr =
-        stack.back().GetScalar().ULongLong(LLDB_INVALID_ADDRESS);
     uint8_t addr_bytes[sizeof(lldb::addr_t)];
-    Status error;
-
-    if (process->ReadMemory(pointer_addr, &addr_bytes, size, error) != size)
+    if (llvm::Error err = ReadMemoryAtLocation(exe_ctx, *process, stack.back(),
+                                               addr_bytes, size))
       return llvm::createStringError(
-          "failed to dereference pointer from 0x%" PRIx64
-          " for DW_OP_deref_size: %s\n",
-          pointer_addr, error.AsCString());
+          "failed to dereference pointer for DW_OP_deref_size: %s",
+          llvm::toString(std::move(err)).c_str());
 
     stack.back().GetScalar() = DerefSizeExtractDataHelper(
         addr_bytes, sizeof(addr_bytes), process->GetByteOrder(), size);
     stack.back().ClearContext();
+    // The value read is not an address in the address space it was read from.
+    stack.back().ClearAddressSpaceId();
   } break;
 
   case Value::ValueType::Invalid:
@@ -1040,12 +1072,43 @@ static llvm::Error Evaluate_DW_OP_deref_size(
   return llvm::Error::success();
 }
 
-static llvm::Error Evaluate_DW_OP_LLVM_user(DWARFExpression::Stack &stack,
-                                            ExecutionContext *exe_ctx,
-                                            RegisterContext *reg_ctx,
-                                            const DataExtractor &opcodes,
-                                            lldb::offset_t &opcode_offset,
-                                            Log *log) {
+/// Read the first \p bytes.size() bytes of \p location, an operand of
+/// DW_OP_LLVM_select_bit_piece: the bytes of a composite, the value of a
+/// register location, or the memory at a memory location.
+static llvm::Error ReadLocationBytes(ExecutionContext *exe_ctx,
+                                     Process *process, const Value &location,
+                                     lldb::ByteOrder byte_order,
+                                     llvm::MutableArrayRef<uint8_t> bytes) {
+  if (location.IsCompositeLocation())
+    return location.GetBytes(bytes, byte_order);
+
+  if (location.GetContextType() == Value::ContextType::RegisterInfo) {
+    if (location.GetScalar().GetByteSize() < bytes.size())
+      return llvm::createStringError(
+          "a %zu byte register location has fewer than %zu bytes",
+          location.GetScalar().GetByteSize(), bytes.size());
+    return location.GetBytes(bytes, byte_order);
+  }
+
+  switch (location.GetValueType()) {
+  case Value::ValueType::Scalar:
+  case Value::ValueType::LoadAddress:
+    if (!process)
+      return llvm::createStringError("no process to read memory from");
+    return ReadMemoryAtLocation(exe_ctx, *process, location, bytes.data(),
+                                bytes.size());
+  default:
+    return llvm::createStringError(
+        "a location that is a %s is not supported",
+        Value::GetValueTypeAsCString(location.GetValueType()));
+  }
+}
+
+static llvm::Error Evaluate_DW_OP_LLVM_user(
+    DWARFExpression::Stack &stack, ExecutionContext *exe_ctx,
+    RegisterContext *reg_ctx, Process *process, lldb::RegisterKind reg_kind,
+    const DataExtractor &opcodes, lldb::offset_t &opcode_offset,
+    LocationDescriptionKind &dwarf4_location_description_kind, Log *log) {
   uint64_t op = opcodes.GetULEB128(&opcode_offset);
   switch (op) {
   case DW_OP_LLVM_form_aspace_address: {
@@ -1083,6 +1146,20 @@ static llvm::Error Evaluate_DW_OP_LLVM_user(DWARFExpression::Stack &stack,
           "expression stack missing location for DW_OP_LLVM_offset");
 
     Value &location = stack.back();
+    if (location.IsCompositeLocation()) {
+      // Offset into a composite: keep its bytes from the offset on.
+      const DataBufferHeap &buffer = location.GetBuffer();
+      const uint64_t offset = byte_offset.ULongLong();
+      if (offset >= buffer.GetByteSize())
+        return llvm::createStringError("DW_OP_LLVM_offset of %" PRIu64
+                                       " bytes is past the end of a %" PRIu64
+                                       " byte composite",
+                                       offset, buffer.GetByteSize());
+      Value rest;
+      rest.SetBytes(buffer.GetBytes() + offset, buffer.GetByteSize() - offset);
+      location = rest;
+      break;
+    }
     if (location.GetContextType() != Value::ContextType::RegisterInfo) {
       // Offset a memory location.
       location.GetScalar() += byte_offset;
@@ -1119,6 +1196,110 @@ static llvm::Error Evaluate_DW_OP_LLVM_user(DWARFExpression::Stack &stack,
     // Extension:
     // https://llvm.org/docs/AMDGPUDwarfExtensionsForHeterogeneousDebugging.html
     // Standard: https://dwarfstd.org/issues/230524.1-orig.html
+    break;
+  }
+  case DW_OP_LLVM_call_frame_entry_reg: {
+    // Push a location holding the value register R had on entry to the
+    // current function, as the call frame information describes it. That is
+    // R's value in the caller's frame.
+    const uint64_t reg_num = opcodes.GetULEB128(&opcode_offset);
+    if (!reg_ctx)
+      return llvm::createStringError(
+          "no register context for DW_OP_LLVM_call_frame_entry_reg");
+    const RegisterInfo *reg_info =
+        reg_num <= UINT32_MAX ? reg_ctx->GetRegisterInfo(reg_kind, reg_num)
+                              : nullptr;
+    if (!reg_info)
+      return llvm::createStringError(
+          "DW_OP_LLVM_call_frame_entry_reg of unknown register %" PRIu64,
+          reg_num);
+    // TODO: If the register's rule is undefined, push an undefined location
+    // instead of failing.
+    RegisterValue reg_value;
+    if (!reg_ctx->ReadCallerRegister(reg_info, reg_value))
+      return llvm::createStringError(
+          "unable to read the value register %" PRIu64
+          " had on entry to the function",
+          reg_num);
+    Value value;
+    if (llvm::Error err = SetRegisterLocation(value, reg_value, reg_info))
+      return err;
+    stack.push_back(value);
+    dwarf4_location_description_kind = Register;
+    break;
+  }
+  case DW_OP_LLVM_select_bit_piece: {
+    // Pop a mask M, a location L1 and a location L0, and push a composite of
+    // `count` parts of `part_bit_size` bits each. Part N is part N of L1 if
+    // bit N of M is set, and part N of L0 otherwise. For example, the
+    // caller's value of a register whose parts were saved in different places
+    // depending on a mask.
+    const uint64_t part_bit_size = opcodes.GetULEB128(&opcode_offset);
+    const uint64_t count = opcodes.GetULEB128(&opcode_offset);
+    if (part_bit_size == 0 || count == 0)
+      return llvm::createStringError(
+          "DW_OP_LLVM_select_bit_piece needs a part size and a part count "
+          "that are not 0");
+    if (part_bit_size % 8 != 0)
+      return llvm::createStringError(
+          "DW_OP_LLVM_select_bit_piece with %" PRIu64
+          " bit parts is not supported, the parts must be whole bytes",
+          part_bit_size);
+    const uint64_t part_size = part_bit_size / 8;
+    if (count > RegisterValue::kMaxRegisterByteSize / part_size)
+      return llvm::createStringError("DW_OP_LLVM_select_bit_piece of %" PRIu64
+                                     " parts of %" PRIu64 " bits is too large",
+                                     count, part_bit_size);
+    const size_t size = count * part_size;
+    if (stack.size() < 3)
+      return llvm::createStringError(
+          "expression stack missing operands for DW_OP_LLVM_select_bit_piece");
+
+    const Scalar &mask_scalar = stack.back().GetScalar();
+    if (mask_scalar.GetType() != Scalar::e_int)
+      return llvm::createStringError(
+          "DW_OP_LLVM_select_bit_piece mask is not an integer");
+    const llvm::APInt mask = mask_scalar.GetAPSInt();
+    stack.pop_back();
+    if (mask.getBitWidth() < count)
+      return llvm::createStringError(
+          "DW_OP_LLVM_select_bit_piece mask has %u bits for %" PRIu64 " parts",
+          mask.getBitWidth(), count);
+    const Value one = stack.back();
+    stack.pop_back();
+    const Value zero = stack.back();
+    stack.pop_back();
+
+    // Only read the locations that provide a part.
+    const llvm::APInt parts_mask = llvm::APInt::getLowBitsSet(
+        mask.getBitWidth(), static_cast<unsigned>(count));
+    const bool use_one = (mask & parts_mask) != 0;
+    const bool use_zero = (mask & parts_mask) != parts_mask;
+    const lldb::ByteOrder byte_order =
+        process ? process->GetByteOrder() : endian::InlHostByteOrder();
+    llvm::SmallVector<uint8_t, 256> one_bytes(use_one ? size : 0);
+    llvm::SmallVector<uint8_t, 256> zero_bytes(use_zero ? size : 0);
+    if (use_one)
+      if (llvm::Error err =
+              ReadLocationBytes(exe_ctx, process, one, byte_order, one_bytes))
+        return err;
+    if (use_zero)
+      if (llvm::Error err =
+              ReadLocationBytes(exe_ctx, process, zero, byte_order, zero_bytes))
+        return err;
+
+    llvm::SmallVector<uint8_t, 256> bytes(size);
+    for (uint64_t part = 0; part < count; ++part) {
+      const llvm::SmallVector<uint8_t, 256> &from =
+          mask[static_cast<unsigned>(part)] ? one_bytes : zero_bytes;
+      std::memcpy(bytes.data() + part * part_size,
+                  from.data() + part * part_size, part_size);
+    }
+    Value composite;
+    composite.SetBytes(bytes.data(), size);
+    stack.push_back(composite);
+    // Like DW_OP_piece, the composite keeps its bytes in the value's buffer.
+    dwarf4_location_description_kind = Memory;
     break;
   }
   default:
@@ -2019,29 +2200,45 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
             }
             [[fallthrough]];
           case Value::ValueType::LoadAddress: {
-            if (target) {
-              if (curr_piece.ResizeData(piece_byte_size) == piece_byte_size) {
-                if (target->ReadMemory(addr, curr_piece.GetBuffer().GetBytes(),
-                                       piece_byte_size, error,
-                                       /*force_live_memory=*/false) !=
-                    piece_byte_size) {
-                  const char *addr_type = (curr_piece_source_value_type ==
-                                           Value::ValueType::LoadAddress)
-                                              ? "load"
-                                              : "file";
-                  return llvm::createStringError(
-                      "failed to read memory %s(%" PRIu64
-                      ") from %s address 0x%" PRIx64,
-                      is_bit_piece ? "DW_OP_bit_piece" : "DW_OP_piece",
-                      is_bit_piece ? piece_bit_size : piece_byte_size,
-                      addr_type, addr);
-                }
-              } else {
+            const std::optional<uint64_t> address_space =
+                curr_piece_source_value.GetAddressSpaceId();
+            if (target || address_space) {
+              if (curr_piece.ResizeData(piece_byte_size) != piece_byte_size)
                 return llvm::createStringError(
                     "failed to resize the piece memory buffer for "
                     "%s(%" PRIu64 ")",
                     is_bit_piece ? "DW_OP_bit_piece" : "DW_OP_piece",
                     is_bit_piece ? piece_bit_size : piece_byte_size);
+              if (address_space) {
+                // Read a piece in an address space from the process, in that
+                // address space.
+                llvm::Error err =
+                    process ? ReadMemoryAtLocation(
+                                  exe_ctx, *process, curr_piece_source_value,
+                                  curr_piece.GetBuffer().GetBytes(),
+                                  piece_byte_size)
+                            : llvm::createStringError("no process");
+                if (err)
+                  return llvm::createStringError(
+                      "failed to read memory %s(%" PRIu64
+                      ") in address space %" PRIu64 ": %s",
+                      is_bit_piece ? "DW_OP_bit_piece" : "DW_OP_piece",
+                      is_bit_piece ? piece_bit_size : piece_byte_size,
+                      *address_space, llvm::toString(std::move(err)).c_str());
+              } else if (target->ReadMemory(
+                             addr, curr_piece.GetBuffer().GetBytes(),
+                             piece_byte_size, error,
+                             /*force_live_memory=*/false) != piece_byte_size) {
+                const char *addr_type = (curr_piece_source_value_type ==
+                                         Value::ValueType::LoadAddress)
+                                            ? "load"
+                                            : "file";
+                return llvm::createStringError(
+                    "failed to read memory %s(%" PRIu64
+                    ") from %s address 0x%" PRIx64,
+                    is_bit_piece ? "DW_OP_bit_piece" : "DW_OP_piece",
+                    is_bit_piece ? piece_bit_size : piece_byte_size, addr_type,
+                    addr);
               }
             }
           } break;
@@ -2351,8 +2548,9 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
     }
 
     case DW_OP_LLVM_user: {
-      if (llvm::Error err = Evaluate_DW_OP_LLVM_user(stack, exe_ctx, reg_ctx,
-                                                     opcodes, offset, log))
+      if (llvm::Error err = Evaluate_DW_OP_LLVM_user(
+              stack, exe_ctx, reg_ctx, process, reg_kind, opcodes, offset,
+              dwarf4_location_description_kind, log))
         return llvm::createStringError("could not evaluate DW_OP_LLVM_user: %s",
                                        llvm::toString(std::move(err)).c_str());
       break;

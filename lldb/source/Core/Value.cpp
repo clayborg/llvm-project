@@ -167,6 +167,30 @@ uint64_t Value::GetValueAsUnsigned(lldb::ByteOrder byte_order) const {
   return m_value.ULongLong();
 }
 
+llvm::Error Value::GetBytes(llvm::MutableArrayRef<uint8_t> dst,
+                            lldb::ByteOrder byte_order) const {
+  if (IsCompositeLocation()) {
+    if (m_data_buffer.GetByteSize() < dst.size())
+      return llvm::createStringError("a %" PRIu64
+                                     " byte composite has fewer than %zu bytes",
+                                     m_data_buffer.GetByteSize(), dst.size());
+    std::memcpy(dst.data(), m_data_buffer.GetBytes(), dst.size());
+    return llvm::Error::success();
+  }
+  Status error;
+  m_value.GetAsMemoryData(dst.data(), dst.size(), byte_order, error);
+  return error.takeError();
+}
+
+ProcessAddress Value::GetProcessAddress(Thread *thread) const {
+  std::optional<lldb::tid_t> tid;
+  if (thread)
+    tid = thread->GetID();
+  return ProcessAddress(
+      m_value.ULongLong(LLDB_INVALID_ADDRESS),
+      m_address_space_id.value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID), tid);
+}
+
 size_t Value::AppendDataToHostBuffer(const Value &rhs) {
   if (this == &rhs)
     return 0;
