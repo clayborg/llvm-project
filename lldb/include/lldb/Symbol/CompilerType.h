@@ -160,6 +160,8 @@ public:
 
   bool IsMemberFunctionPointerType() const;
 
+  bool IsMemberDataPointerType() const;
+
   bool
   IsBlockPointerType(CompilerType *function_pointer_type_ptr = nullptr) const;
 
@@ -195,6 +197,12 @@ public:
   bool IsTypedefType() const;
 
   bool IsVoidType() const;
+
+  bool HasPointerAuthQualifier() const;
+
+  /// Return the target address space ID of this type, or std::nullopt if it is
+  /// in the default address space.
+  std::optional<lldb::addr_space_t> GetTargetAddressSpace() const;
 
   /// This is used when you don't care about the signedness of the integer.
   bool IsInteger() const;
@@ -389,6 +397,12 @@ public:
   /// supports ptrauth modifiers, else return an invalid type. Note that this
   /// does not check if this type is a pointer.
   CompilerType AddPtrAuthModifier(uint32_t payload) const;
+
+  /// Return this type qualified with target address space ID \p address_space.
+  /// Passing LLDB_DEFAULT_ADDRESS_SPACE_ID removes any existing target address
+  /// space qualifier.
+  llvm::Expected<CompilerType>
+  AddAddressSpaceModifier(lldb::addr_space_t address_space) const;
   /// \}
 
   /// Exploring the type.

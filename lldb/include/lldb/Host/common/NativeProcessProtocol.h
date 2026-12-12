@@ -17,6 +17,7 @@
 #include "lldb/Utility/AddressSpace.h"
 #include "lldb/Utility/ArchSpec.h"
 #include "lldb/Utility/Iterable.h"
+#include "lldb/Utility/ProcessAddress.h"
 #include "lldb/Utility/Status.h"
 #include "lldb/Utility/GPUGDBRemotePackets.h"
 #include "lldb/Utility/TraceGDBRemotePackets.h"
@@ -58,6 +59,10 @@ public:
       llvm::pointee_iterator<thread_collection::const_iterator>>
       ThreadIterable;
 
+  /// A resume-until-active action reports a trace stop on the requested
+  /// thread when it becomes active. If the thread is already active, report
+  /// the stop before executing instructions. An intervening stop keeps its
+  /// normal stop reason.
   virtual Status Resume(const ResumeActionList &resume_actions) = 0;
 
   virtual Status Halt() = 0;
@@ -113,20 +118,15 @@ public:
   virtual Status GetMemoryRegionInfo(lldb::addr_t load_addr,
                                      MemoryRegionInfo &range_info);
 
-  virtual Status ReadMemory(lldb::addr_t addr, void *buf, size_t size,
-                            size_t &bytes_read) = 0;
-
+  /// Served over the "jAddressSpacesInfo" packet.
   virtual std::vector<AddressSpaceInfo> GetAddressSpaces() { return {}; }
 
-  virtual Status ReadMemoryWithSpace(lldb::addr_t addr, uint64_t addr_space,
-                                     NativeThreadProtocol *thread,
-                                     void *buf, size_t size,
-                                     size_t &bytes_read) {
-    return Status::FromErrorString("ReadMemoryWithSpace not supported");
-  };
+  /// Plugins without address spaces should error on a non-default one.
+  virtual Status ReadMemory(const ProcessAddress &addr, void *buf, size_t size,
+                            size_t &bytes_read) = 0;
 
-  Status ReadMemoryWithoutTrap(lldb::addr_t addr, void *buf, size_t size,
-                               size_t &bytes_read);
+  Status ReadMemoryWithoutTrap(const ProcessAddress &addr, void *buf,
+                               size_t size, size_t &bytes_read);
 
   virtual Status ReadMemoryTags(int32_t type, lldb::addr_t addr, size_t len,
                                 std::vector<uint8_t> &tags);
@@ -358,7 +358,10 @@ public:
     gpu_plugins = (1u << 9),
     lldb_settings = (1u << 10),
     address_spaces = (1u << 11),
-    LLVM_MARK_AS_BITMASK_ENUM(address_spaces)
+    /// Resume accepts per-thread resume-until-active actions. This capability
+    /// must be stable for the lifetime of the remote connection.
+    resume_until_active = (1u << 12),
+    LLVM_MARK_AS_BITMASK_ENUM(resume_until_active)
   };
 
   class Manager {

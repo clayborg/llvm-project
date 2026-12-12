@@ -104,13 +104,6 @@ void GDBRemoteCommunicationServerLLGS::RegisterPacketHandlers() {
                                 &GDBRemoteCommunicationServerLLGS::Handle__M);
   RegisterMemberFunctionHandler(StringExtractorGDBRemote::eServerPacketType__m,
                                 &GDBRemoteCommunicationServerLLGS::Handle__m);
-  RegisterMemberFunctionHandler(
-    StringExtractorGDBRemote::eServerPacketType_qMemRead,
-    &GDBRemoteCommunicationServerLLGS::Handle_qMemRead);
-  RegisterMemberFunctionHandler(
-    StringExtractorGDBRemote::eServerPacketType_jAddressSpacesInfo,
-    &GDBRemoteCommunicationServerLLGS::Handle_jAddressSpacesInfo);
-                                
   RegisterMemberFunctionHandler(StringExtractorGDBRemote::eServerPacketType_p,
                                 &GDBRemoteCommunicationServerLLGS::Handle_p);
   RegisterMemberFunctionHandler(StringExtractorGDBRemote::eServerPacketType_P,
@@ -173,6 +166,9 @@ void GDBRemoteCommunicationServerLLGS::RegisterPacketHandlers() {
   RegisterMemberFunctionHandler(
       StringExtractorGDBRemote::eServerPacketType_jThreadExtendedInfo,
       &GDBRemoteCommunicationServerLLGS::Handle_jThreadExtendedInfo);
+  RegisterMemberFunctionHandler(
+      StringExtractorGDBRemote::eServerPacketType_jAddressSpacesInfo,
+      &GDBRemoteCommunicationServerLLGS::Handle_jAddressSpacesInfo);
   RegisterMemberFunctionHandler(
       StringExtractorGDBRemote::eServerPacketType_qWatchpointSupportInfo,
       &GDBRemoteCommunicationServerLLGS::Handle_qWatchpointSupportInfo);
@@ -971,6 +967,20 @@ GDBRemoteCommunicationServerLLGS::PrepareStopReplyPacketForThread(
   if (!thread.GetIsActive())
     response.PutCString("inactive:1;");
 
+  // Unlike "threads", this does not wait for QListThreadsInStopReply, because
+  // the client needs it to decide whether to stop.
+  bool listed_resumed_thread = false;
+  for (NativeThreadProtocol &listed_thread : process.Threads()) {
+    if (!listed_thread.GetImplicitlyResumed())
+      continue;
+    response.PutCString(listed_resumed_thread ? ","
+                                              : "implicitly_resumed_threads:");
+    response.Format("{0:x-}", listed_thread.GetID());
+    listed_resumed_thread = true;
+  }
+  if (listed_resumed_thread)
+    response.PutChar(';');
+
   // Include the thread name if there is one.
   const std::string thread_name = thread.GetName();
   if (!thread_name.empty()) {
@@ -1332,10 +1342,27 @@ void GDBRemoteCommunicationServerLLGS::DataAvailableCallback() {
                 "GDBRemoteCommunicationServerLLGS::%s processing a packet "
                 "failed: %s",
                 __FUNCTION__, error.AsCString());
-      m_mainloop.RequestTermination();
+      // A GPU plug-in's server can share its main loop with the native
+      // process's server, which has to keep running, so it only closes the
+      // connection and leaves the loop to the plug-in. Closing unregisters
+      // this callback, so it waits until the callback has returned.
+      if (m_plugin_instance) {
+        m_mainloop.AddPendingCallback(
+            [this](MainLoopBase &) { HandlePluginClientDisconnect(); });
+      } else {
+        m_mainloop.RequestTermination();
+      }
       break;
     }
   }
+}
+
+void GDBRemoteCommunicationServerLLGS::HandlePluginClientDisconnect() {
+  if (!m_network_handle_up)
+    return;
+  m_network_handle_up.reset();
+  Disconnect();
+  m_plugin_instance->ClientDidDisconnect();
 }
 
 Status GDBRemoteCommunicationServerLLGS::InitializeConnection(
@@ -1725,7 +1752,7 @@ GDBRemoteCommunicationServerLLGS::Handle_QListThreadsInStopReply(
   return SendOKResponse();
 }
 
-GDBRemoteCommunication::PacketResult
+std::optional<GDBRemoteCommunication::PacketResult>
 GDBRemoteCommunicationServerLLGS::ResumeProcess(
     NativeProcessProtocol &process, const ResumeActionList &actions) {
   Log *log = GetLog(LLDBLog::Process | LLDBLog::Thread);
@@ -1746,7 +1773,7 @@ GDBRemoteCommunicationServerLLGS::ResumeProcess(
 
   LLDB_LOG(log, "process {0} resumed", process.GetID());
 
-  return PacketResult::Success;
+  return std::nullopt;
 }
 
 GDBRemoteCommunication::PacketResult
@@ -1827,9 +1854,8 @@ GDBRemoteCommunicationServerLLGS::Handle_C(StringExtractorGDBRemote &packet) {
 
   // NB: this checks CanResume() twice but using a single code path for
   // resuming still seems worth it.
-  PacketResult resume_res = ResumeProcess(*m_continue_process, resume_actions);
-  if (resume_res != PacketResult::Success)
-    return resume_res;
+  if (auto error_response = ResumeProcess(*m_continue_process, resume_actions))
+    return *error_response;
 
   // Don't send an "OK" packet, except in non-stop mode;
   // otherwise, the response is the stopped/exited message.
@@ -1864,9 +1890,8 @@ GDBRemoteCommunicationServerLLGS::Handle_c(StringExtractorGDBRemote &packet) {
   ResumeActionList actions(StateType::eStateRunning,
                            LLDB_INVALID_SIGNAL_NUMBER);
 
-  PacketResult resume_res = ResumeProcess(*m_continue_process, actions);
-  if (resume_res != PacketResult::Success)
-    return resume_res;
+  if (auto error_response = ResumeProcess(*m_continue_process, actions))
+    return *error_response;
 
   return SendContinueSuccessResponse();
 }
@@ -1876,11 +1901,14 @@ GDBRemoteCommunicationServerLLGS::Handle_vCont_actions(
     StringExtractorGDBRemote &packet) {
   StreamString response;
   response.Printf("vCont;c;C;s;S;t");
+  if (bool(m_process_manager.GetSupportedExtensions() &
+           NativeProcessProtocol::Extension::resume_until_active))
+    response.PutCString(";v");
 
   return SendPacketNoLock(response.GetString());
 }
 
-static bool ResumeActionListStopsAllThreads(ResumeActionList &actions) {
+static bool ResumeActionListStopsAllThreads(const ResumeActionList &actions) {
   // We're doing a stop-all if and only if our only action is a "t" for all
   // threads.
   if (const ResumeAction *default_action =
@@ -1916,6 +1944,15 @@ GDBRemoteCommunicationServerLLGS::Handle_vCont(
   }
 
   std::unordered_map<lldb::pid_t, ResumeActionList> thread_actions;
+  auto append_action = [&](lldb::pid_t pid, const ResumeAction &action) {
+    ResumeActionList &actions = thread_actions[pid];
+    // An all-thread action shadows later actions for this process.
+    if (!actions.IsEmpty() &&
+        actions.GetActions().back().tid == LLDB_INVALID_THREAD_ID)
+      return;
+    actions.Append(action);
+  };
+  bool has_resume_until_active = false;
 
   while (packet.GetBytesLeft() && *packet.Peek() == ';') {
     // Skip the semi-colon.
@@ -1923,9 +1960,6 @@ GDBRemoteCommunicationServerLLGS::Handle_vCont(
 
     // Build up the thread action.
     ResumeAction thread_action;
-    thread_action.tid = LLDB_INVALID_THREAD_ID;
-    thread_action.state = eStateInvalid;
-    thread_action.signal = LLDB_INVALID_SIGNAL_NUMBER;
 
     const char action = packet.GetChar();
     switch (action) {
@@ -1958,6 +1992,15 @@ GDBRemoteCommunicationServerLLGS::Handle_vCont(
       thread_action.state = eStateSuspended;
       break;
 
+    case 'v':
+      if (!bool(m_process_manager.GetSupportedExtensions() &
+                NativeProcessProtocol::Extension::resume_until_active))
+        return SendIllFormedResponse(packet, "'v' action not supported");
+      thread_action.state = eStateRunning;
+      thread_action.resume_until_active = true;
+      has_resume_until_active = true;
+      break;
+
     default:
       return SendIllFormedResponse(packet, "Unsupported vCont action");
       break;
@@ -1985,6 +2028,9 @@ GDBRemoteCommunicationServerLLGS::Handle_vCont(
       return SendIllFormedResponse(
           packet, "'t' action not supported for individual threads");
     }
+    if (thread_action.resume_until_active &&
+        tid == StringExtractorGDBRemote::AllThreads)
+      return SendIllFormedResponse(packet, "'v' requires a concrete thread ID");
 
     // If we get TID without PID, it's the current process.
     if (pid == LLDB_INVALID_PROCESS_ID) {
@@ -1994,8 +2040,6 @@ GDBRemoteCommunicationServerLLGS::Handle_vCont(
       }
       pid = m_continue_process->GetID();
     }
-
-    assert(pid != LLDB_INVALID_PROCESS_ID);
     if (tid == StringExtractorGDBRemote::AllThreads)
       tid = LLDB_INVALID_THREAD_ID;
     thread_action.tid = tid;
@@ -2004,23 +2048,44 @@ GDBRemoteCommunicationServerLLGS::Handle_vCont(
       if (tid != LLDB_INVALID_THREAD_ID)
         return SendIllFormedResponse(
             packet, "vCont: p-1 is not valid with a specific tid");
-      for (auto &process_it : m_debugged_processes)
-        thread_actions[process_it.first].Append(thread_action);
-    } else
-      thread_actions[pid].Append(thread_action);
+      for (const auto &process_it : m_debugged_processes)
+        append_action(process_it.first, thread_action);
+    } else {
+      append_action(pid, thread_action);
+    }
   }
 
-  assert(thread_actions.size() >= 1);
+  if (packet.GetBytesLeft())
+    return SendIllFormedResponse(packet, "unexpected text after vCont action");
+  if (thread_actions.empty())
+    return SendErrorResponse(GDBRemoteServerError::eErrorNoProcess);
   if (thread_actions.size() > 1 && !m_non_stop)
     return SendIllFormedResponse(
         packet,
         "Resuming multiple processes is supported in non-stop mode only");
 
-  for (std::pair<lldb::pid_t, ResumeActionList> x : thread_actions) {
-    auto process_it = m_debugged_processes.find(x.first);
+  // Validate all targets before starting any process in a packet with an
+  // activation action.
+  if (has_resume_until_active) {
+    for (const auto &[pid, actions] : thread_actions) {
+      auto process_it = m_debugged_processes.find(pid);
+      if (process_it == m_debugged_processes.end())
+        return SendErrorResponse(GDBRemoteServerError::eErrorNoProcess);
+      NativeProcessProtocol &process = *process_it->second.process_up;
+      if (!ResumeActionListStopsAllThreads(actions) && !process.CanResume())
+        return SendErrorResponse(0x37);
+      for (const auto &action : actions.GetActions()) {
+        if (action.tid != LLDB_INVALID_THREAD_ID &&
+            !process.GetThreadByID(action.tid))
+          return SendErrorResponse(GDBRemoteServerError::eErrorResume);
+      }
+    }
+  }
+
+  for (const auto &[pid, actions] : thread_actions) {
+    auto process_it = m_debugged_processes.find(pid);
     if (process_it == m_debugged_processes.end()) {
-      LLDB_LOG(log, "vCont failed for process {0}: process not debugged",
-               x.first);
+      LLDB_LOG(log, "vCont failed for process {0}: process not debugged", pid);
       return SendErrorResponse(GDBRemoteServerError::eErrorResume);
     }
 
@@ -2037,29 +2102,27 @@ GDBRemoteCommunicationServerLLGS::Handle_vCont(
     //    and we return an error.
 
     assert(process_it->second.process_up);
-    if (ResumeActionListStopsAllThreads(x.second)) {
+    if (ResumeActionListStopsAllThreads(actions)) {
       if (process_it->second.process_up->IsRunning()) {
         assert(m_non_stop);
 
         Status error = process_it->second.process_up->Interrupt();
         if (error.Fail()) {
-          LLDB_LOG(log, "vCont failed to halt process {0}: {1}", x.first,
-                   error);
+          LLDB_LOG(log, "vCont failed to halt process {0}: {1}", pid, error);
           return SendErrorResponse(GDBRemoteServerError::eErrorResume);
         }
 
-        LLDB_LOG(log, "halted process {0}", x.first);
+        LLDB_LOG(log, "halted process {0}", pid);
 
         // hack to avoid enabling stdio forwarding after stop
         // TODO: remove this when we improve stdio forwarding for nonstop
-        assert(thread_actions.size() == 1);
-        return SendOKResponse();
+        if (thread_actions.size() == 1)
+          return SendOKResponse();
       }
     } else {
-      PacketResult resume_res =
-          ResumeProcess(*process_it->second.process_up, x.second);
-      if (resume_res != PacketResult::Success)
-        return resume_res;
+      if (auto error_response =
+              ResumeProcess(*process_it->second.process_up, actions))
+        return *error_response;
     }
   }
 
@@ -2716,6 +2779,25 @@ GDBRemoteCommunicationServerLLGS::Handle_memory_read(
     return SendOKResponse();
   }
 
+  // Optional "address_space:<hex-id>;" suffix, with "thread:<hex-tid>;" for a
+  // thread specific address space (see the "address-spaces" feature).
+  lldb::addr_space_t address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
+  std::optional<lldb::tid_t> tid;
+  if (m_address_space_suffix_supported && packet.GetBytesLeft() > 0 &&
+      packet.GetChar() == ';') {
+    llvm::StringRef name, value;
+    while (packet.GetNameColonValue(name, value)) {
+      if (name == "address_space" && value.getAsInteger(16, address_space))
+        return SendIllFormedResponse(packet, "invalid address_space suffix");
+      if (name == "thread") {
+        lldb::tid_t parsed_tid = LLDB_INVALID_THREAD_ID;
+        if (value.getAsInteger(16, parsed_tid))
+          return SendIllFormedResponse(packet, "invalid thread suffix");
+        tid = parsed_tid;
+      }
+    }
+  }
+
   // Allocate the response buffer.
   std::string buf(byte_count, '\0');
   if (buf.empty())
@@ -2724,11 +2806,13 @@ GDBRemoteCommunicationServerLLGS::Handle_memory_read(
   // Retrieve the process memory.
   size_t bytes_read = 0;
   Status error = m_current_process->ReadMemoryWithoutTrap(
-      read_addr, &buf[0], byte_count, bytes_read);
-  LLDB_LOG(
-      log,
-      "ReadMemoryWithoutTrap({0}) read {1} of {2} requested bytes (error: {3})",
-      read_addr, byte_count, bytes_read, error);
+      ProcessAddress(read_addr, address_space, tid), &buf[0], byte_count,
+      bytes_read);
+  LLDB_LOG(log,
+           "read {2} of {1} requested bytes at {0:x} in address_space {4} "
+           "thread {5} (error: {3})",
+           read_addr, byte_count, bytes_read, error, address_space,
+           tid ? *tid : LLDB_INVALID_THREAD_ID);
   if (bytes_read == 0)
     return SendErrorResponse(0x08);
 
@@ -3241,9 +3325,8 @@ GDBRemoteCommunicationServerLLGS::Handle_s(StringExtractorGDBRemote &packet) {
   // All other threads stop while we're single stepping a thread.
   actions.SetDefaultThreadActionIfNeeded(eStateStopped, 0);
 
-  PacketResult resume_res = ResumeProcess(*m_continue_process, actions);
-  if (resume_res != PacketResult::Success)
-    return resume_res;
+  if (auto error_response = ResumeProcess(*m_continue_process, actions))
+    return *error_response;
 
   // No response here, unless in non-stop mode.
   // Otherwise, the stop or exit will come from the resulting action.
@@ -4337,81 +4420,6 @@ GDBRemoteCommunicationServerLLGS::Handle_jAddressSpacesInfo(
 }
 
 GDBRemoteCommunication::PacketResult
-GDBRemoteCommunicationServerLLGS::Handle_qMemRead(
-    StringExtractorGDBRemote &packet) {
-
-  // Ensure we have a process.
-  if (!m_current_process ||
-      (m_current_process->GetID() == LLDB_INVALID_PROCESS_ID)) {
-    Log *log = GetLog(LLDBLog::Process);
-    LLDB_LOGF(
-        log,
-        "GDBRemoteCommunicationServerLLGS::%s failed, no process available",
-        __FUNCTION__);
-    return SendErrorResponse(Status::FromErrorString("invalid process"));        
-  }
-
-  // We are expecting
-  // qMemRead:<key>:<value>;<key>:<value>;...[;<key>:<value>;]
-
-  llvm::StringRef key;
-  llvm::StringRef value;
-  std::optional<lldb::addr_t> addr;
-  std::optional<uint64_t> space;
-  std::optional<uint64_t> length;
-  NativeThreadProtocol *thread = nullptr;
-
-  Log *log = GetLog(GDBRLog::Plugin);
-
-  packet.SetFilePos(::strlen("qMemRead:"));
-  uint64_t uval64;
-  while (packet.GetNameColonValue(key, value)) {
-    LLDB_LOG(log, "qMemRead key = \"{0}\", value = \"{1}\"", key, value);
-    if (key == "addr") {
-      if (value.getAsInteger(16, uval64))
-        return SendIllFormedResponse(packet, "invalid address value");
-      addr = uval64;
-    } else if (key == "length") {
-      if (value.getAsInteger(16, uval64))
-        return SendIllFormedResponse(packet, "invalid length value");
-      length = uval64;
-    } else if (key == "space") {
-      if (value.getAsInteger(16, uval64))
-        return SendIllFormedResponse(packet, "invalid address space value");
-      space = uval64;
-    } else if (key == "tid") {
-      if (value.getAsInteger(16, uval64))
-        return SendIllFormedResponse(packet, "invalid tid value");
-      thread = m_current_process->GetThreadByID(uval64);
-      if (!thread)
-        return SendErrorResponse(
-            Status::FromErrorString("Invalid thread ID"));
-    }
-  }
-
-  if (!addr)
-    return SendErrorResponse(
-        Status::FromErrorString("missing required \"addr\" key/value pair"));
-  if (!length)
-    return SendErrorResponse(
-        Status::FromErrorString("missing required \"length\" key/value pair"));
-
-  StreamGDBRemote response;
-  size_t bytes_read = 0;
-  std::string buf(*length, '\0');
-
-  Status error = m_current_process->ReadMemoryWithSpace(*addr, 
-                                                        space.value_or(0), 
-                                                        thread, buf.data(), 
-                                                        *length, bytes_read);
-  if (error.Fail())
-    return SendErrorResponse(error);
-
-  response.PutBytesAsRawHex8(buf.data(), bytes_read);
-  return SendPacketNoLock(response.GetString());
-}
-
-GDBRemoteCommunication::PacketResult
 GDBRemoteCommunicationServerLLGS::Handle_qSaveCore(
     StringExtractorGDBRemote &packet) {
   // Fail if we don't have a current process.
@@ -4736,8 +4744,10 @@ std::vector<std::string> GDBRemoteCommunicationServerLLGS::HandleFeatures(
     ret.push_back("gpu-plugins+");
   if (bool(plugin_features & Extension::lldb_settings))
     ret.push_back("lldb-settings+");
-  if (bool(plugin_features & Extension::address_spaces))
+  if (bool(plugin_features & Extension::address_spaces)) {
     ret.push_back("address-spaces+");
+    m_address_space_suffix_supported = true;
+  }
 
   // check for client features
   m_extensions_supported = {};

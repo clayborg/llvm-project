@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "lldb/Breakpoint/BreakpointList.h"
@@ -33,6 +34,7 @@
 #include "lldb/Target/SectionLoadHistory.h"
 #include "lldb/Target/Statistics.h"
 #include "lldb/Target/SyntheticFrameProvider.h"
+#include "lldb/Target/TargetGroupList.h"
 #include "lldb/Target/ThreadSpec.h"
 #include "lldb/Utility/ArchSpec.h"
 #include "lldb/Utility/Broadcaster.h"
@@ -41,6 +43,7 @@
 #include "lldb/Utility/Timeout.h"
 #include "lldb/lldb-public.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Casting.h"
 
 namespace lldb_private {
 
@@ -1282,7 +1285,9 @@ public:
 
   bool HasLoadedSections();
 
-  lldb::addr_t GetSectionLoadAddress(const lldb::SectionSP &section_sp);
+  /// The address \a section_sp is loaded at, or LLDB_INVALID_ADDRESS in the
+  /// default address space if it is not loaded.
+  ProcessAddress GetSectionLoadAddress(const lldb::SectionSP &section_sp);
 
   void ClearSectionLoadList();
 
@@ -1350,12 +1355,12 @@ public:
 
   bool ResolveFileAddress(lldb::addr_t load_addr, Address &so_addr);
 
-  bool ResolveLoadAddress(lldb::addr_t load_addr, Address &so_addr,
+  bool ResolveLoadAddress(const ProcessAddress &load_addr, Address &so_addr,
                           uint32_t stop_id = SectionLoadHistory::eStopIDNow,
                           bool allow_section_end = false);
 
   bool SetSectionLoadAddress(const lldb::SectionSP &section,
-                             lldb::addr_t load_addr,
+                             const ProcessAddress &load_addr,
                              bool warn_multiple = false);
 
   size_t UnloadModuleSections(const lldb::ModuleSP &module_sp);
@@ -1365,7 +1370,7 @@ public:
   bool SetSectionUnloaded(const lldb::SectionSP &section_sp);
 
   bool SetSectionUnloaded(const lldb::SectionSP &section_sp,
-                          lldb::addr_t load_addr);
+                          const ProcessAddress &load_addr);
 
   void ClearAllLoadedSections();
 
@@ -1720,13 +1725,50 @@ public:
   ///   The number of GPU plugin targets associated with this target.
   size_t GetNumGPUPluginTargets() const { return m_gpu_plugin_targets.size(); }
 
+  /// Return the target groups this target belongs to.
+  std::vector<lldb::TargetGroupSP> GetTargetGroups() const;
+
+  /// Return the first target group that can be cast to GroupT.
+  template <typename GroupT>
+  std::shared_ptr<GroupT> GetFirstTargetGroupOfType() const {
+    static_assert(std::is_base_of_v<TargetGroup, GroupT>,
+                  "GroupT must derive from TargetGroup");
+    for (const lldb::TargetGroupSP &group_sp : GetTargetGroups()) {
+      if (GroupT *group = llvm::dyn_cast<GroupT>(group_sp.get()))
+        return std::shared_ptr<GroupT>(group_sp, group);
+    }
+    return {};
+  }
+
+protected:
+  friend class TargetGroup;
+  friend class TargetGroupList;
+
+  /// Called only by TargetGroup::AddTarget to record group membership.
+  void AddTargetGroup(const lldb::TargetGroupSP &group_sp);
+  /// Called only by TargetGroup::RemoveTarget to remove group membership.
+  void RemoveTargetGroup(const TargetGroup *group);
+
+public:
+
   /// \return
   ///   Any GPU plugin target associated with this target, or null if there are
   ///   no GPU plugin targets.
   lldb::TargetSP GetAnyGPUPluginTarget() {
-    if (m_gpu_plugin_targets.empty())
-      return lldb::TargetSP();
-    return m_gpu_plugin_targets.begin()->second.lock();
+    for (const auto &[gpu_plugin_name, target_wp] : m_gpu_plugin_targets)
+      if (lldb::TargetSP target_sp = GetGPUPluginTarget(gpu_plugin_name))
+        return target_sp;
+    return lldb::TargetSP();
+  }
+
+  /// \return
+  ///   The GPU plugin targets associated with this target.
+  std::vector<lldb::TargetSP> GetGPUPluginTargets() {
+    std::vector<lldb::TargetSP> targets;
+    for (const auto &entry : m_gpu_plugin_targets)
+      if (lldb::TargetSP target_sp = GetGPUPluginTarget(entry.first()))
+        targets.push_back(target_sp);
+    return targets;
   }
 
   /// \return
@@ -1736,7 +1778,13 @@ public:
     auto it = m_gpu_plugin_targets.find(plugin_name);
     if (it == m_gpu_plugin_targets.end())
       return lldb::TargetSP();
-    return it->second.lock();
+    // A GPU plugin target stays here after it is deleted, and still exists
+    // while something else, such as lldb-dap, refers to it.
+    const auto &[gpu_plugin_name, target_wp] = *it;
+    lldb::TargetSP target_sp = target_wp.lock();
+    if (!target_sp || !target_sp->IsValid())
+      return lldb::TargetSP();
+    return target_sp;
   }
 
   /// Assign a GPU plugin target to this target.
@@ -1867,6 +1915,8 @@ protected:
   /// native target to resume as well, we can use this to make this happen.
   lldb::TargetWP m_native_target_gpu_wp;
   bool m_is_cpu_target = true;
+  /// Every target group this target belongs to.
+  TargetGroupList m_target_groups;
 
   static void ImageSearchPathsChanged(const PathMappingList &path_list,
                                       void *baton);

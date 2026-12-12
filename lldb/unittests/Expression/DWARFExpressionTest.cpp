@@ -142,7 +142,7 @@ private:
   std::unordered_map<Request, std::vector<uint8_t>, Request::Hash> m_memory;
 };
 
-/// A Process whose `ReadMemory` override queries MockMemory.
+/// A Process whose `DoReadMemory` override queries MockMemory.
 struct MockProcess : Process {
   using addr_t = lldb::addr_t;
 
@@ -168,20 +168,15 @@ struct MockProcess : Process {
     std::memcpy(buf, expected_memory->data(), expected_memory->size());
     return size;
   }
-  size_t DoReadMemory(addr_t vm_addr, void *buf, size_t size,
-                      Status &error) override {
-    return DoReadMemoryImpl(vm_addr, {}, buf, size, error);
+  size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
+                      size_t size, Status &error) override {
+    std::optional<uint64_t> address_space;
+    if (!process_addr.IsInDefaultAddressSpace())
+      address_space = process_addr.GetAddressSpace();
+    return DoReadMemoryImpl(process_addr.GetValue(), address_space, buf, size,
+                            error);
   }
-  size_t DoReadMemory(const AddressSpec &addr_spec,
-                      const AddressSpaceInfo &info, void *buf, size_t size,
-                      Status &error) override {
-    return DoReadMemoryImpl(addr_spec.GetValue(), addr_spec.GetSpaceId(), buf,
-                            size, error);
-  }
-  size_t ReadMemory(addr_t addr, void *buf, size_t size,
-                    Status &status) override {
-    return DoReadMemory(addr, buf, size, status);
-  }
+  bool ShouldUseMemoryCache(const ProcessAddress &) override { return false; }
   bool CanDebug(lldb::TargetSP, bool) override { return true; }
   Status DoDestroy() override { return Status(); }
   llvm::StringRef GetPluginName() override { return ""; }
@@ -1542,6 +1537,54 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_form_aspace_address) {
               testing::ContainerEq(memory[{8, 4, 5}]));
 }
 
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_stack_value_load_addr) {
+  // A file address that becomes a value must be relocated to where its section
+  // is loaded. AMDGPU describes globals this way:
+  //   DW_OP_addrx, DW_OP_stack_value, DW_OP_deref_size 8, DW_OP_lit0,
+  //   DW_OP_LLVM_form_aspace_address
+  const char *yamldata = R"(
+--- !ELF
+FileHeader:
+  Class:   ELFCLASS32
+  Data:    ELFDATA2LSB
+  Type:    ET_DYN
+  Machine: EM_386
+Sections:
+  - Name:         .data
+    Type:         SHT_PROGBITS
+    Flags:        [ SHF_ALLOC, SHF_WRITE ]
+    Address:      0x1000
+    AddressAlign: 0x4
+    Size:         0x10
+)";
+  SubsystemRAII<ObjectFileELF> subsystems;
+  llvm::Expected<TestFile> file = TestFile::fromYaml(yamldata);
+  ASSERT_THAT_EXPECTED(file, llvm::Succeeded());
+  auto module_sp = std::make_shared<Module>(file->moduleSpec());
+  lldb::SectionSP data_sp =
+      module_sp->GetSectionList()->FindSectionByName(ConstString(".data"));
+  ASSERT_TRUE(data_sp);
+
+  TestContext test_ctx;
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux"));
+  test_ctx.target_sp->SetSectionLoadAddress(data_sp, 0x7000);
+  ExecutionContext exe_ctx(test_ctx.process_sp);
+
+  EXPECT_THAT_EXPECTED(
+      Evaluate({DW_OP_addr, 0x04, 0x10, 0x00, 0x00, DW_OP_stack_value},
+               module_sp, {}, &exe_ctx),
+      ExpectScalar(0x7004));
+
+  llvm::Expected<Value> value = Evaluate(
+      {DW_OP_addr, 0x04, 0x10, 0x00, 0x00, DW_OP_stack_value, DW_OP_deref_size,
+       4, DW_OP_lit0, DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address},
+      module_sp, {}, &exe_ctx);
+  ASSERT_THAT_EXPECTED(value, llvm::Succeeded());
+  EXPECT_EQ(value->GetScalar().ULongLong(), 0x7004u);
+  // Address space 0 (DW_ASPACE_LLVM_none) is the default address space.
+  EXPECT_FALSE(value->GetAddressSpaceId().has_value());
+}
+
 TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_offset) {
   TestContext test_ctx;
   ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux"));
@@ -1556,4 +1599,48 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_offset) {
   llvm::Expected<Value> value =
       Eval({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user, DW_OP_LLVM_offset});
   ASSERT_THAT_EXPECTED(value, ExpectLoadAddress(13));
+}
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_offset_uconst) {
+  TestContext test_ctx;
+  constexpr uint64_t reg_value = 0x8877665544332211;
+  ASSERT_TRUE(
+      CreateTestContext(&test_ctx, "i386-pc-linux", RegisterValue(reg_value)));
+  ExecutionContext exe_ctx(test_ctx.process_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  auto Eval = [&](llvm::ArrayRef<uint8_t> expr_data) {
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx,
+                    test_ctx.reg_ctx_sp.get());
+  };
+
+  // Offset a memory location.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_lit8, DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 5}),
+      ExpectLoadAddress(13));
+
+  // Offset into a register: the location starts 2 bytes into r0.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_reg0, DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 2}),
+      ExpectScalar(64, 0x887766554433, false,
+                   Value::ContextType::RegisterInfo));
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_reg0, DW_OP_lit2, DW_OP_LLVM_user, DW_OP_LLVM_offset}),
+      ExpectScalar(64, 0x887766554433, false,
+                   Value::ContextType::RegisterInfo));
+
+  // An offset past the end of the register is an error.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_reg0, DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 8}),
+      llvm::Failed());
+  // So is one whose size in bits doesn't fit in 64 bits: 2^61 bytes is 2^64
+  // bits, which would wrap to 0.
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_reg0, DW_OP_LLVM_user, DW_OP_LLVM_offset_uconst, 0x80, 0x80,
+            0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20}),
+      llvm::Failed());
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_reg0, DW_OP_constu, 0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+            0x80, 0x20, DW_OP_LLVM_user, DW_OP_LLVM_offset}),
+      llvm::Failed());
 }

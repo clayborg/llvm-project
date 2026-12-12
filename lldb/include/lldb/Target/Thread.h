@@ -219,6 +219,14 @@ public:
   // sure to call it.
   virtual void DidResume();
 
+  /// Notifies the thread at a stop that the last resume ran it although it
+  /// was suspended for that resume, as a GPU lane runs when another lane of
+  /// its SIMD group runs. The thread's stop info is then computed afresh, and
+  /// unless the user suspended the thread, it takes part in deciding whether
+  /// the process stops, as if it had been resumed. If you subclass this, be
+  /// sure to call it.
+  virtual void DidImplicitlyResume();
+
   // This notifies the thread when a private stop occurs.
   virtual void DidStop();
 
@@ -625,6 +633,13 @@ public:
   /// \return
   ///     An error that describes anything that went wrong
   virtual Status StepOut(uint32_t frame_idx = 0);
+
+  /// Start a resume operation that stops when this thread becomes active.
+  ///
+  /// \return
+  ///     An error if the target does not support this operation or cannot
+  ///     resume the thread.
+  virtual Status StepUntilActive();
 
   /// Retrieves the per-thread data area.
   /// Most OSs maintain a per-thread pointer (e.g. the FS register on

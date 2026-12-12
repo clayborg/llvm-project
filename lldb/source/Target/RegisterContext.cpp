@@ -305,8 +305,8 @@ bool RegisterContext::ClearHardwareWatchpoint(uint32_t hw_index) {
 bool RegisterContext::HardwareSingleStep(bool enable) { return false; }
 
 Status RegisterContext::ReadRegisterValueFromMemory(
-    const RegisterInfo *reg_info, lldb::addr_t src_addr, uint32_t src_len,
-    RegisterValue &reg_value) {
+    const RegisterInfo *reg_info, const ProcessAddress &src_addr,
+    uint32_t src_len, RegisterValue &reg_value) {
   Status error;
   if (!reg_info)
     return Status::FromErrorString("invalid register info argument.");
@@ -343,13 +343,13 @@ Status RegisterContext::ReadRegisterValueFromMemory(
     // Check if the ABI specifies a default address space for saved registers
     size_t bytes_read = 0;
     if (ABI *abi = process_sp->GetABI().get()) {
-      if (std::optional<uint64_t> default_addr_space =
-              abi->GetDefaultAddressSpaceForSavedRegisters()) {
+      std::optional<uint64_t> default_addr_space =
+          abi->GetDefaultAddressSpaceForSavedRegisters();
+      if (default_addr_space && src_addr.IsInDefaultAddressSpace()) {
         // Use the ABI-specified address space
-        ThreadSP thread_sp = m_thread.shared_from_this();
-        AddressSpec addr_spec(src_addr, *default_addr_space, thread_sp);
-        bytes_read =
-            process_sp->ReadMemory(addr_spec, src.data(), src_len, error);
+        ProcessAddress addr(src_addr.GetValue(), *default_addr_space,
+                            m_thread.GetID());
+        bytes_read = process_sp->ReadMemory(addr, src.data(), src_len, error);
       } else {
         // Standard memory read for architectures without special address spaces
         bytes_read =
@@ -384,8 +384,8 @@ Status RegisterContext::ReadRegisterValueFromMemory(
 }
 
 Status RegisterContext::WriteRegisterValueToMemory(
-    const RegisterInfo *reg_info, lldb::addr_t dst_addr, uint32_t dst_len,
-    const RegisterValue &reg_value) {
+    const RegisterInfo *reg_info, const ProcessAddress &dst_addr,
+    uint32_t dst_len, const RegisterValue &reg_value) {
   Status error;
   ProcessSP process_sp(m_thread.GetProcess());
 
@@ -410,8 +410,12 @@ Status RegisterContext::WriteRegisterValueToMemory(
     if (bytes_copied == 0) {
       return Status::FromErrorString("byte copy failed.");
     } else {
-      const uint32_t bytes_written =
-          process_sp->WriteMemory(dst_addr, dst.data(), bytes_copied, error);
+      // The process can only write memory in the default address space.
+      if (!dst_addr.IsInDefaultAddressSpace())
+        return Status::FromErrorString(
+            "address is not in the default address space");
+      const uint32_t bytes_written = process_sp->WriteMemory(
+          dst_addr.GetValue(), dst.data(), bytes_copied, error);
       if (bytes_written != bytes_copied) {
         if (error.Success()) {
           // This might happen if we read _some_ bytes but not all

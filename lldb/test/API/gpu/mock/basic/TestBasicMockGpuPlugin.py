@@ -3,6 +3,7 @@ Basic tests for the Mock GPU Plugin.
 """
 
 import json
+import os
 import re
 
 import lldb
@@ -38,9 +39,11 @@ def get_sent_symbols(log_file):
 
 
 class BasicMockGpuTestCase(GpuTestCaseBase):
-    def common_setup(self):
+    def common_setup(self, multi_thread=False):
         """Build the test program and run to the CPU breakpoint."""
         super().setUp()
+        if multi_thread:
+            self.set_plugin_env("LLDB_MOCK_GPU_MULTI_THREAD", "1")
         self.build()
         self.source_spec = lldb.SBFileSpec(SOURCE_FILE, False)
         (cpu_target, cpu_process, cpu_thread, cpu_bkpt) = lldbutil.run_to_source_breakpoint(
@@ -75,6 +78,68 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
             "Mock GPU Thread Name",
             "GPU thread has the right name",
         )
+
+    def set_plugin_env(self, name, value):
+        """Set an environment variable the Mock GPU plug-in reads, restoring
+        it after the test. lldb-server inherits it from this process."""
+        previous = os.environ.get(name)
+        os.environ[name] = value
+
+        def restore():
+            if previous is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = previous
+
+        self.addTearDownHook(restore)
+
+    def test_mock_gpu_target_group(self):
+        """
+        Verify that the CPU and GPU targets are in one target group once the
+        GPU connects, and that deleting both targets removes the group.
+        """
+        self.common_setup()
+        self.expect("target groups list", substrs=["No target groups."])
+
+        # Continue to the breakpoint after GPU is initialized.
+        lldbutil.continue_to_source_breakpoint(self, self.cpu_process, CPU_AFTER_BREAKPOINT_COMMENT, self.source_spec)
+        self.expect(
+            "target groups list",
+            substrs=[
+                "group #0: CPU and accelerator targets",
+                "target #0: CPU",
+                "target #1: accelerator",
+            ],
+        )
+
+        # Deleting a target takes it out of the group, and deleting the last
+        # target removes the group.
+        cpu_target = self.cpu_target
+        self.assertTrue(self.dbg.DeleteTarget(self.gpu_target))
+        self.expect(
+            "target groups list",
+            substrs=["group #0: CPU and accelerator targets", "target #0: CPU"],
+        )
+        self.expect("target groups list", substrs=["target #1"], matching=False)
+        self.assertTrue(self.dbg.DeleteTarget(cpu_target))
+        self.expect("target groups list", substrs=["No target groups."])
+
+    def test_mock_gpu_connection_failure_removes_target_group(self):
+        """
+        Verify that when lldb can't connect to the GPU, the target group it
+        formed for the CPU and GPU targets is removed again.
+        """
+        self.set_plugin_env("LLDB_MOCK_GPU_CONNECT_URL", "connect://localhost:0")
+        # Don't use common_setup(): it calls setUp() again, which drops the
+        # tearDown hook that restores the environment.
+        self.build()
+        source_spec = lldb.SBFileSpec(SOURCE_FILE, False)
+        lldbutil.run_to_source_breakpoint(self, CPU_BEFORE_BREAKPOINT_COMMENT, source_spec)
+
+        # The connection fails at gpu_initialize, and the CPU process keeps
+        # running.
+        lldbutil.continue_to_source_breakpoint(self, self.cpu_process, CPU_AFTER_BREAKPOINT_COMMENT, source_spec)
+        self.expect("target groups list", substrs=["No target groups."])
 
     def test_mock_gpu_register_read(self):
         """
@@ -203,6 +268,31 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
 
         self.runCmd("target switch cpu")
         self.assertTrue(self.dbg.GetSelectedTarget() == self.cpu_target)
+
+    def test_mock_gpu_target_delete_keeps_cpu_process(self):
+        """
+        Test that deleting the GPU target leaves the CPU target running and no
+        longer paired with it.
+        """
+        self.common_setup()
+        lldbutil.continue_to_source_breakpoint(
+            self, self.cpu_process, CPU_AFTER_BREAKPOINT_COMMENT, self.source_spec
+        )
+
+        # Another reference, such as lldb-dap's, can keep a deleted target
+        # alive, so the CPU target has to forget it.
+        held = lldb.SBTarget(self.gpu_target)
+        self.assertTrue(self.dbg.DeleteTarget(self.gpu_target))
+        self.assertFalse(held.IsValid())
+        self.assertEqual(self.dbg.GetNumTargets(), 1)
+        self.select_cpu()
+        self.expect("target switch", error=True, substrs=["No GPU targets found."])
+
+        cpu_process = self.cpu_process
+        self.assertSuccess(cpu_process.Continue())
+        self.assertState(cpu_process.GetState(), lldb.eStateExited)
+        self.assertEqual(cpu_process.GetExitStatus(), 0)
+
     def test_mock_gpu_first_breakpoint_hit(self):
         """
         Test that we can hit the first breakpoint on the cpu target,
@@ -244,6 +334,78 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
         self.assertTrue(cpu_thread.IsValid())
         self.assertEqual(cpu_thread.GetLaneID(), lldb.LLDB_INVALID_LANE_ID)
         self.assertEqual(cpu_thread.GetSIMD(), lldb.LLDB_INVALID_SIMD_ID)
+
+    def test_mock_gpu_vcont_step_until_active(self):
+        self.common_setup()
+        lldbutil.continue_to_source_breakpoint(
+            self, self.cpu_process, CPU_AFTER_BREAKPOINT_COMMENT, self.source_spec
+        )
+
+        self.select_gpu()
+        thread = self.gpu_process.GetThreadAtIndex(0)
+        self.assertTrue(thread.IsValid())
+        self.assertFalse(thread.IsActive())
+        tid = thread.GetThreadID()
+        self.expect(
+            "process plugin packet send 'vCont?'",
+            patterns=[r"response: vCont(?:;[^;\n]+)*;v(?:;|\n)"],
+        )
+
+        for action in (
+            "v",
+            "v:0",
+            "v:-1",
+            f"v:{tid:x}junk",
+            f"v:{tid:x};c:{tid:x}junk",
+            f"c:{tid:x};v:0",
+        ):
+            self.expect(
+                f"process plugin packet send 'vCont;{action}'",
+                patterns=[r"response: E03(?:;|\n)"],
+            )
+
+        pid = self.gpu_process.GetProcessID()
+        for thread_id in (f"{tid:x}", f"p{pid:x}.{tid:x}"):
+            self.expect(
+                f"process plugin packet send 'vCont;v:{thread_id}'",
+                patterns=[rf"response: T[0-9a-f]{{2}}thread:{tid:x};.*reason:trace;"],
+            )
+            self.assertNotIn("inactive:1;", self.res.GetOutput())
+
+    def test_mock_gpu_vcont_mixed_actions(self):
+        self.common_setup(multi_thread=True)
+        lldbutil.continue_to_source_breakpoint(
+            self, self.cpu_process, CPU_AFTER_BREAKPOINT_COMMENT, self.source_spec
+        )
+        self.select_gpu()
+
+        self.assertEqual(self.gpu_process.GetNumThreads(), 3)
+        inactive1, inactive2, active = list(self.gpu_process)
+        self.assertFalse(inactive1.IsActive())
+        self.assertFalse(inactive2.IsActive())
+        self.assertTrue(active.IsActive())
+        first_tid = inactive1.GetThreadID()
+        second_tid = inactive2.GetThreadID()
+        active_tid = active.GetThreadID()
+        first_pc = inactive1.GetFrameAtIndex(0).GetPC()
+        second_pc = inactive2.GetFrameAtIndex(0).GetPC()
+        active_pc = active.GetFrameAtIndex(0).GetPC()
+
+        for actions, stop_tid, active_thread_pc in (
+            (f"v:{first_tid:x};v:{active_tid:x}", active_tid, active_pc),
+            (f"v:{first_tid:x};s:{active_tid:x}", active_tid, active_pc + 1),
+            (f"v:{first_tid:x};c:{active_tid:x}", first_tid, active_pc + 1),
+            (f"c:{active_tid:x};v:{second_tid:x}", second_tid, active_pc + 1),
+        ):
+            self.expect(
+                f"process plugin packet send 'vCont;{actions}'",
+                patterns=[
+                    rf"response: T[0-9a-f]{{2}}thread:{stop_tid:x};"
+                    rf".*;thread-pcs:{first_pc:016x},{second_pc:016x},"
+                    rf"{active_thread_pc:016x};.*reason:trace;"
+                ],
+            )
+            self.assertNotIn("inactive:1;", self.res.GetOutput())
 
     def test_mock_gpu_requested_symbols(self):
         """

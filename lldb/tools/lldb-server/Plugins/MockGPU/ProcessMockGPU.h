@@ -11,6 +11,8 @@
 
 #include "lldb/Host/common/NativeProcessProtocol.h"
 #include "lldb/Utility/ProcessInfo.h"
+#include <memory>
+#include <optional>
 
 namespace lldb_private {
 namespace lldb_server {
@@ -19,9 +21,18 @@ namespace lldb_server {
 /// Abstract class that extends \a NativeProcessProtocol for a mock GPU. This
 /// class is used to unit testing the GPU plugins in lldb-server.
 class ProcessMockGPU : public NativeProcessProtocol {
+  struct ResumeStop {
+    lldb::tid_t tid;
+    std::optional<lldb::addr_t> pc_after_step;
+  };
+
   // TODO: change NativeProcessProtocol::GetArchitecture() to return by value
   mutable ArchSpec m_arch;
   ProcessInstanceInfo m_process_info;
+  MainLoop &m_main_loop;
+  // Guarded by m_state_mutex.
+  std::shared_ptr<ResumeStop> m_pending_resume_stop;
+  bool m_detach_failed = false;
 
 public:
 
@@ -40,8 +51,9 @@ class Manager : public NativeProcessProtocol::Manager {
   
     Extension GetSupportedExtensions() const override;
   };
-  
-  ProcessMockGPU(lldb::pid_t pid, NativeDelegate &delegate);
+
+  ProcessMockGPU(lldb::pid_t pid, NativeDelegate &delegate,
+                 MainLoop &main_loop);
 
   Status Resume(const ResumeActionList &resume_actions) override;
 
@@ -67,14 +79,10 @@ class Manager : public NativeProcessProtocol::Manager {
 
   Status Kill() override;
 
-  Status ReadMemory(lldb::addr_t addr, void *buf, size_t size,
+  Status ReadMemory(const ProcessAddress &process_addr, void *buf, size_t size,
                     size_t &bytes_read) override;
 
   std::vector<AddressSpaceInfo> GetAddressSpaces() override;
-
-  Status ReadMemoryWithSpace(lldb::addr_t addr, uint64_t addr_space, 
-                             NativeThreadProtocol *thread, void *buf, 
-                             size_t size, size_t &bytes_read) override;
 
   Status WriteMemory(lldb::addr_t addr, const void *buf, size_t size,
                      size_t &bytes_written) override;

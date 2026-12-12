@@ -179,6 +179,8 @@ public:
   virtual bool
   IsMemberFunctionPointerType(lldb::opaque_compiler_type_t type) = 0;
 
+  virtual bool IsMemberDataPointerType(lldb::opaque_compiler_type_t type) = 0;
+
   virtual bool IsBlockPointerType(lldb::opaque_compiler_type_t type,
                                   CompilerType *function_pointer_type_ptr) = 0;
 
@@ -203,6 +205,17 @@ public:
   virtual bool IsScalarType(lldb::opaque_compiler_type_t type) = 0;
 
   virtual bool IsVoidType(lldb::opaque_compiler_type_t type) = 0;
+
+  virtual bool HasPointerAuthQualifier(lldb::opaque_compiler_type_t type) {
+    return false;
+  }
+
+  /// Return the target address space ID of \p type, or std::nullopt if it is in
+  /// the default address space.
+  virtual std::optional<lldb::addr_space_t>
+  GetTargetAddressSpace(lldb::opaque_compiler_type_t type) const {
+    return std::nullopt;
+  }
 
   virtual bool CanPassInRegisters(const CompilerType &type) = 0;
 
@@ -300,6 +313,10 @@ public:
 
   virtual CompilerType AddPtrAuthModifier(lldb::opaque_compiler_type_t type,
                                           uint32_t payload);
+
+  virtual llvm::Expected<CompilerType>
+  AddAddressSpaceModifier(lldb::opaque_compiler_type_t type,
+                          lldb::addr_space_t address_space);
 
   /// \param opaque_payload      The m_payload field of Type, which may
   /// carry TypeSystem-specific extra information.
