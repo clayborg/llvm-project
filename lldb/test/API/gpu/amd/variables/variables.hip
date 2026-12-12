@@ -88,6 +88,14 @@ __global__ void test_variables_kernel(int *output, int num_elements) {
   int global_array_value = g_array[tid % 4];
   Point global_struct_value = g_struct;
 
+  // ====== POINTERS ======
+  // Generic pointers into private and shared memory.
+  int *thread_ptr = &thread_array[2];
+  int *shared_ptr = &shared_array[5];
+  // Null pointers: dereferencing them must be an error, not a read of 0.
+  int *null_ptr = nullptr;
+  Point *null_struct = nullptr;
+
   // ====== COMPUTE OUTPUT ======
   // Combine all variable types for demonstration
   int result = 0;
@@ -132,9 +140,14 @@ int main() {
   // Allocate host memory
   int *h_output = new int[num_elements]; // CPU BREAKPOINT - BEFORE LAUNCH
 
-  // Allocate device memory
+  // Allocate device memory and fill it with known values (5000 + i) so the
+  // debugger can read it through the kernel's pointer argument.
   int *d_output;
   HIP_CHECK(hipMalloc(&d_output, num_elements * sizeof(int)));
+  for (int i = 0; i < num_elements; i++)
+    h_output[i] = 5000 + i;
+  HIP_CHECK(hipMemcpy(d_output, h_output, num_elements * sizeof(int),
+                      hipMemcpyHostToDevice));
 
   // Launch kernel
   hipLaunchKernelGGL(test_variables_kernel, dim3(num_blocks),

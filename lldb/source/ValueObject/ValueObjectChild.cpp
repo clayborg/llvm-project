@@ -99,6 +99,25 @@ LazyBool ValueObjectChild::CanUpdateWithInvalidExecutionContext() {
                this->ValueObject::CanUpdateWithInvalidExecutionContext());
 }
 
+/// Whether address 0 in \a address_space is a null pointer. It is in the
+/// default and generic address spaces; in others, such as AMDGPU private and
+/// local memory, 0 is a valid offset.
+static bool IsNullAddressSpace(ValueObject &parent,
+                               lldb::addr_space_t address_space) {
+  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID)
+    return true;
+  lldb::ProcessSP process_sp = parent.GetProcessSP();
+  if (!process_sp)
+    return false;
+  llvm::Expected<AddressSpaceInfo> generic =
+      process_sp->GetAddressSpaceInfo("generic");
+  if (!generic) {
+    llvm::consumeError(generic.takeError());
+    return false;
+  }
+  return generic->space_id == address_space;
+}
+
 bool ValueObjectChild::UpdateValue() {
   m_error.Clear();
   SetValueIsValid(false);
@@ -149,10 +168,10 @@ bool ValueObjectChild::UpdateValue() {
       case Value::ValueType::FileAddress:
       case Value::ValueType::HostAddress: {
         lldb::addr_t addr = m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS);
-        std::optional<uint64_t> address_space = parent->GetValue().GetAddressSpaceId();
+        lldb::addr_space_t address_space = parent->GetChildAddressSpace();
         if (addr == LLDB_INVALID_ADDRESS) {
           m_error = Status::FromErrorString("parent address is invalid.");
-        } else if (addr == 0 && !address_space) {
+        } else if (addr == 0 && IsNullAddressSpace(*parent, address_space)) {
           m_error = Status::FromErrorString("parent is NULL");
         } else {
           // If a bitfield doesn't fit into the child_byte_size'd window at
@@ -182,8 +201,8 @@ bool ValueObjectChild::UpdateValue() {
           // Set this object's scalar value to the address of its value by
           // adding its byte offset to the parent address
           m_value.GetScalar() += m_byte_offset;
-          if (address_space)
-            m_value.SetAddressSpaceId(*address_space);
+          if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID)
+            m_value.SetAddressSpaceId(address_space);
         }
       } break;
 

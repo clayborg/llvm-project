@@ -589,6 +589,21 @@ public:
   /// pointee's address space.
   AddrAndType MapPointerToLoadAddress(AddrAndType pointer);
 
+  /// The address space this value is stored in. LLDB_DEFAULT_ADDRESS_SPACE_ID
+  /// for the default address space or a value that is not in target memory.
+  virtual lldb::addr_space_t GetAddressSpace();
+
+  /// The address space this value's children are read from. Unless set with
+  /// SetChildAddressSpace(), the children of a pointer or reference live where
+  /// it points, in the process's generic address space if it has one (AMDGPU
+  /// flat addresses can point into global, local or private memory), and other
+  /// children, such as members and elements, live where this value is stored.
+  lldb::addr_space_t GetChildAddressSpace();
+
+  void SetChildAddressSpace(lldb::addr_space_t address_space) {
+    m_child_address_space = address_space;
+  }
+
   lldb::ValueObjectSP GetSyntheticChild(ConstString key) const;
 
   lldb::ValueObjectSP GetSyntheticArrayMember(size_t index, bool can_create);
@@ -999,6 +1014,8 @@ protected:
   lldb::SyntheticChildrenSP m_synthetic_children_sp;
   ProcessModID m_user_id_of_forced_summary;
   AddressType m_address_type_of_ptr_or_ref_children = eAddressTypeInvalid;
+  /// See SetChildAddressSpace(). LLDB_INVALID_ADDRESS_SPACE_ID if not set.
+  lldb::addr_space_t m_child_address_space = LLDB_INVALID_ADDRESS_SPACE_ID;
 
   llvm::SmallVector<uint8_t, 16> m_value_checksum;
 

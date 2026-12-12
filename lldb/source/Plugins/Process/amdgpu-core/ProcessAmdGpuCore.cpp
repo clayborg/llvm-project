@@ -301,8 +301,13 @@ static amd_dbgapi_status_t amd_dbgapi_xfer_global_memory_callback(
   }
   size_t ret = cpu_process_sp->ReadMemory(global_address, read_buffer,
                                           *value_size, error);
-  if (error.Fail() || ret != *value_size)
-    return AMD_DBGAPI_STATUS_ERROR_NOT_AVAILABLE;
+  // dbgapi expects MEMORY_ACCESS when no bytes were read. It answers other
+  // error statuses with AMD_DBGAPI_STATUS_FATAL.
+  if (ret == 0 && *value_size > 0) {
+    *value_size = 0;
+    return AMD_DBGAPI_STATUS_ERROR_MEMORY_ACCESS;
+  }
+  *value_size = ret;
   return AMD_DBGAPI_STATUS_SUCCESS;
 }
 
@@ -375,8 +380,11 @@ bool ProcessAmdGpuCore::initRocm() {
   }
   m_architecture_id = *architecture_id;
 
+  // Pointers without an address space hold generic (flat) addresses.
   m_address_spaces.push_back({"generic", (uint64_t)DW_ASPACE_AMDGPU::generic,
-                              /*is_thread_specific=*/true});
+                              /*is_thread_specific=*/true,
+                              /*flat_aperture=*/std::nullopt,
+                              /*is_pointee_default=*/true});
   m_address_spaces.push_back({"region", (uint64_t)DW_ASPACE_AMDGPU::region,
                               /*is_thread_specific=*/false});
   m_address_spaces.push_back({"local", (uint64_t)DW_ASPACE_AMDGPU::local,
@@ -796,6 +804,54 @@ size_t ProcessAmdGpuCore::DoReadMemory(const ProcessAddress &process_addr,
   }
 
   return size;
+}
+
+// Converts with dbgapi in the wave and lane DoReadMemory reads in: the thread
+// the address belongs to, else the selected thread, and lane 0.
+llvm::Expected<lldb::addr_t>
+ProcessAmdGpuCore::ConvertAddressSpace(const ProcessAddress &addr,
+                                       lldb::addr_space_t to_space) {
+  llvm::Expected<AddressSpaceInfo> from_info =
+      GetAddressSpaceInfo(addr.GetAddressSpace());
+  if (!from_info)
+    return from_info.takeError();
+  amd_dbgapi_address_space_id_t from_id;
+  amd_dbgapi_address_space_id_t to_id;
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_dwarf_address_space_to_address_space(
+            m_architecture_id, from_info->space_id, &from_id);
+      }))
+    return std::move(err);
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_dwarf_address_space_to_address_space(
+            m_architecture_id, to_space, &to_id);
+      }))
+    return std::move(err);
+
+  ThreadSP thread_sp;
+  if (std::optional<lldb::tid_t> tid = addr.GetThreadID())
+    thread_sp = GetThreadList().FindThreadByID(*tid);
+  if (!thread_sp)
+    thread_sp = Process::m_thread_list_real.GetSelectedThread();
+  amd_dbgapi_wave_id_t wave_id = AMD_DBGAPI_WAVE_NONE;
+  amd_dbgapi_lane_id_t lane_id = AMD_DBGAPI_LANE_NONE;
+  if (thread_sp) {
+    wave_id = static_cast<ThreadAMDGPU *>(thread_sp.get())
+                  ->GetWaveId()
+                  .value_or(AMD_DBGAPI_WAVE_NONE);
+    if (wave_id.handle != AMD_DBGAPI_WAVE_NONE.handle)
+      lane_id = 0; // DoReadMemory reads lane 0 too.
+  }
+
+  amd_dbgapi_segment_address_t converted = 0;
+  amd_dbgapi_size_t contiguous_bytes = 0;
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_convert_address_space(wave_id, lane_id, from_id,
+                                                addr.GetValue(), to_id,
+                                                &converted, &contiguous_bytes);
+      }))
+    return std::move(err);
+  return converted;
 }
 
 void ProcessAmdGpuCore::AddThread(amd_dbgapi_wave_id_t wave_id) {}

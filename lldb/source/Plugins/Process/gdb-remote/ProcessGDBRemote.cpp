@@ -3646,6 +3646,19 @@ llvm::Error ProcessGDBRemote::ParseMultiMemReadPacket(
   return llvm::Error::success();
 }
 
+// Converts on the server, which knows how the address spaces map.
+llvm::Expected<lldb::addr_t>
+ProcessGDBRemote::ConvertAddressSpace(const ProcessAddress &addr,
+                                      lldb::addr_space_t to_space) {
+  // Reject an unknown address space before asking the server.
+  llvm::Expected<AddressSpaceInfo> info =
+      GetAddressSpaceInfo(addr.GetAddressSpace());
+  if (!info)
+    return info.takeError();
+  return m_gdb_comm.ConvertAddressSpace(addr.GetValue(), info->space_id,
+                                        to_space, addr.GetThreadID());
+}
+
 bool ProcessGDBRemote::SupportsMemoryTagging() {
   return m_gdb_comm.GetMemoryTaggingSupported();
 }

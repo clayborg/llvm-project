@@ -4642,3 +4642,36 @@ llvm::Expected<int> GDBRemoteCommunicationClient::KillProcess(lldb::pid_t pid) {
 }
 
 void GDBRemoteCommunicationClient::SetFilePassingFD(int fd) {}
+
+llvm::Expected<lldb::addr_t> GDBRemoteCommunicationClient::ConvertAddressSpace(
+    lldb::addr_t addr, uint64_t from_space, uint64_t to_space,
+    std::optional<lldb::tid_t> tid) {
+  if (!m_supports_address_spaces)
+    return llvm::createStringError("address spaces are not supported");
+  StreamString packet;
+  packet.PutCString("qConvertAddressSpace:addr:");
+  packet.PutHex64(addr);
+  packet.PutCString(";from:");
+  packet.PutHex64(from_space);
+  packet.PutCString(";to:");
+  packet.PutHex64(to_space);
+  packet.PutChar(';');
+  if (tid) {
+    packet.PutCString("tid:");
+    packet.PutHex64(*tid);
+    packet.PutChar(';');
+  }
+  StringExtractorGDBRemote response;
+  if (SendPacketAndWaitForResponse(packet.GetString(), response) !=
+      PacketResult::Success)
+    return llvm::createStringError(
+        "failed to send qConvertAddressSpace packet");
+  if (response.IsUnsupportedResponse())
+    return llvm::createStringError("address space conversion not supported");
+  if (response.IsErrorResponse())
+    return response.GetStatus().ToError();
+  lldb::addr_t converted = response.GetHexMaxU64(false, LLDB_INVALID_ADDRESS);
+  if (converted == LLDB_INVALID_ADDRESS || response.GetBytesLeft())
+    return llvm::createStringError("malformed qConvertAddressSpace response");
+  return converted;
+}

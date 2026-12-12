@@ -68,6 +68,10 @@ public:
 
   std::vector<AddressSpaceInfo> GetAddressSpaces() override;
 
+  llvm::Expected<lldb::addr_t>
+  ConvertAddressSpace(lldb::addr_t addr, uint64_t from_space, uint64_t to_space,
+                      NativeThreadProtocol *thread) override;
+
   lldb::addr_t GetSharedLibraryInfoAddress() override;
 
   size_t UpdateThreads() override;

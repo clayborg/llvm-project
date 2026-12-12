@@ -142,3 +142,71 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
             "global_struct_value",
             ["global_struct_value.x = 50", "global_struct_value.y = 60"],
         )
+
+    def test_pointers(self):
+        """Test reading memory through pointers into each address space."""
+        gpu_threads = self.run_to_first_gpu_breakpoint()
+        lane_1 = gpu_threads[1]
+
+        # output points to hipMalloc'd global memory filled with 5000 + i.
+        self.check_variable(lane_1, "*output", "*(output) = 5000")
+        self.check_variable(lane_1, "output[1]", "= 5001")
+
+        # thread_ptr points to this lane's thread_array[2] in private memory.
+        self.check_variable(lane_1, "*thread_ptr", "*(thread_ptr) = 3")
+
+        # shared_ptr points to shared_array[5] in shared memory.
+        self.check_variable(lane_1, "*shared_ptr", "*(shared_ptr) = 5")
+
+        # &x is the generic address a pointer to x holds, and reading that
+        # address in the generic address space reads x.
+        frame = lane_1.GetFrameAtIndex(0)
+        for pointer, array, index, expected in [
+            ("thread_ptr", "thread_array", 2, 3),
+            ("shared_ptr", "shared_array", 5, 5),
+        ]:
+            address = (
+                frame.FindVariable(array).GetChildAtIndex(index).AddressOf()
+            ).GetValueAsUnsigned()
+            self.assertEqual(
+                address,
+                frame.FindVariable(pointer).GetValueAsUnsigned(),
+                f"&{array}[{index}] == {pointer}",
+            )
+            error = lldb.SBError()
+            generic = self.gpu_process.GetAddressSpaceID("generic", error)
+            self.assertSuccess(error, "generic address space")
+            data = self.gpu_process.ReadMemory(
+                lldb.SBProcessAddress(address, generic, lane_1), 4, error
+            )
+            self.assertSuccess(error, f"read &{array}[{index}] as generic")
+            self.assertEqual(int.from_bytes(data, "little"), expected)
+            # Private and shared memory aren't host memory: a plain read of
+            # their generic address fails instead of returning zeros.
+            self.expect(f"memory read -s 4 -c 1 {address:#x}", error=True)
+
+        # Dereferencing &x reads x.
+        self.check_variable(lane_1, "*&thread_array[2]", "*(&[2]) = 3")
+        self.check_variable(lane_1, "*&shared_array[5]", "*(&[5]) = 5")
+        self.check_variable(lane_1, "(&thread_struct)->y", "&thread_struct->y = 20")
+
+        # output is stored in private memory and points to global memory.
+        self.check_variable(lane_1, "**&output", "*(*(&output)) = 5000")
+
+        # A cast of &x still points to x.
+        uchar_ptr = self.gpu_target.GetBasicType(
+            lldb.eBasicTypeUnsignedChar
+        ).GetPointerType()
+        for array, index, expected in [("thread_array", 2, 3), ("shared_array", 5, 5)]:
+            element = frame.FindVariable(array).GetChildAtIndex(index)
+            pointee = element.AddressOf().Cast(uchar_ptr).Dereference()
+            self.assertSuccess(pointee.GetError(), f"(uchar *)&{array}[{index}]")
+            self.assertEqual(
+                pointee.GetValueAsUnsigned(), expected, f"*(uchar *)&{array}[{index}]"
+            )
+
+        # Dereferencing a null pointer is an error, not a read of address 0.
+        self.check_variable(lane_1, "*null_ptr", "*(null_ptr) = <parent is NULL>")
+        self.check_variable(
+            lane_1, "null_struct->y", "null_struct->y = <parent is NULL>"
+        )

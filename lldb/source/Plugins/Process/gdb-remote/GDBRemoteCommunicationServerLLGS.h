@@ -330,6 +330,8 @@ protected:
 
   
 
+  PacketResult Handle_qConvertAddressSpace(StringExtractorGDBRemote &packet);
+
   PacketResult Handle_T(StringExtractorGDBRemote &packet);
 
   PacketResult Handle_jGPUPluginInitialize(StringExtractorGDBRemote &packet);

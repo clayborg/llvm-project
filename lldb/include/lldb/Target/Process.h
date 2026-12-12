@@ -2904,6 +2904,21 @@ void PruneThreadPlans();
     return m_address_spaces; 
   }
 
+  /// The address space pointers point into: the one the process marks with
+  /// AddressSpaceInfo::is_pointee_default, such as AMDGPU's generic address
+  /// space, else the default address space.
+  lldb::addr_space_t GetPointeeAddressSpace();
+
+  /// Convert \a addr, an address in a non-default address space, to the
+  /// address of the same memory in address space \a to_space, such as a GPU
+  /// variable's offset in private memory to the generic address a pointer to
+  /// it holds. A thread-specific space is converted as the address's thread
+  /// sees it.
+  virtual llvm::Expected<lldb::addr_t>
+  ConvertAddressSpace(const ProcessAddress &addr, lldb::addr_space_t to_space) {
+    return llvm::createStringError("address space conversion not supported");
+  }
+
 protected:
   friend class Trace;
 

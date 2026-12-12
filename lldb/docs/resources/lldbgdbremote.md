@@ -1298,6 +1298,30 @@ This is a binary "is it supported" query. Return OK if you support
 otherwise no support is needed since the standard "I don't recognize this packet"
 response will do the right thing.
 
+## qConvertAddressSpace
+
+Convert an address in one address space to the address of the same memory in
+another address space, such as a GPU variable's offset in private memory to the
+generic (flat) address that a pointer to it holds. Address spaces are the
+integers `jAddressSpacesInfo` reports. `tid` is needed when either address space
+is thread specific.
+
+```
+send packet: qConvertAddressSpace:addr:0000000000000048;from:0000000000000005;to:0000000000000001;tid:0000000000000003;
+read packet: 0002000000000048
+```
+
+The response is either:
+* `<unsigned-hex64>` - the converted address
+* `EXX` - the address can't be converted, or the server can't convert addresses
+
+In `jAddressSpacesInfo`, the optional key `is_pointee_default` (boolean) marks
+the address space that pointers point into when their type names no address
+space.
+
+**Priority To Implement:** Low. Only needed by servers that report address
+spaces.
+
 ## qFileLoadAddress:\<file_path\>
 
 Get the load address of a memory mapped file.

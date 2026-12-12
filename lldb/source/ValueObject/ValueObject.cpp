@@ -1684,6 +1684,23 @@ ValueObject::MapPointerToLoadAddress(AddrAndType pointer) {
   return pointer;
 }
 
+lldb::addr_space_t ValueObject::GetAddressSpace() {
+  return m_value.GetAddressSpaceId().value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID);
+}
+
+lldb::addr_space_t ValueObject::GetChildAddressSpace() {
+  if (m_child_address_space != LLDB_INVALID_ADDRESS_SPACE_ID)
+    return m_child_address_space;
+  // A pointer's type doesn't say where it points: HIP DWARF records no
+  // address space on pointer types, and the value is a generic address.
+  if (!GetCompilerType().ShouldTreatScalarValueAsAddress())
+    return GetAddressSpace();
+  lldb::ProcessSP process_sp = GetProcessSP();
+  if (!process_sp)
+    return LLDB_DEFAULT_ADDRESS_SPACE_ID;
+  return process_sp->GetPointeeAddressSpace();
+}
+
 ValueObject::AddrAndType ValueObject::GetPointerValue() {
   if (!UpdateValueIfNeeded(false))
     return {};
@@ -2938,8 +2955,37 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
         name.append(m_name.AsCString(""));
         ExecutionContext exe_ctx(GetExecutionContextRef());
 
+        // A pointer holds an address in the space pointers point into, such
+        // as a generic address on AMDGPU. Convert the address of a value in
+        // another space, such as private or local memory, so that &x is the
+        // value a pointer to x holds.
+        lldb::addr_space_t address_space = GetAddressSpace();
+        bool pointee_in_own_space = false;
+        if (lldb::ProcessSP process_sp = exe_ctx.GetProcessSP()) {
+          lldb::addr_space_t pointee_space =
+              process_sp->GetPointeeAddressSpace();
+          if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID &&
+              address_space != pointee_space) {
+            std::optional<lldb::tid_t> tid;
+            if (Thread *thread = exe_ctx.GetThreadPtr())
+              tid = thread->GetID();
+            llvm::Expected<lldb::addr_t> converted =
+                process_sp->ConvertAddressSpace(
+                    ProcessAddress(addr, address_space, tid), pointee_space);
+            if (converted) {
+              addr = *converted;
+            } else {
+              // Keep the address in its own space and read the pointee there.
+              LLDB_LOG_ERROR(GetLog(LLDBLog::Types), converted.takeError(),
+                             "can't convert the address of {1}: {0}",
+                             GetName());
+              pointee_in_own_space = true;
+            }
+          }
+        }
+
         // The resulting pointer holds the target's pointer encoding of addr.
-        if (address_type == eAddressTypeLoad) {
+        if (address_type == eAddressTypeLoad && !pointee_in_own_space) {
           if (Process *process = exe_ctx.GetProcessPtr()) {
             llvm::Expected<ProcessAddress> ptr_addr =
                 process->LoadAddressToPointer(
@@ -2960,6 +3006,8 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
             exe_ctx.GetBestExecutionContextScope(),
             compiler_type.GetPointerType(), ConstString(name.c_str()), buffer,
             endian::InlHostByteOrder(), exe_ctx.GetAddressByteSize());
+        if (pointee_in_own_space)
+          m_addr_of_valobj_sp->SetChildAddressSpace(address_space);
       }
     } break;
     default:
@@ -3003,8 +3051,15 @@ ValueObjectSP ValueObject::Cast(const CompilerType &compiler_type) {
               .value_or(0) <=
           llvm::expectedToOptional(GetCompilerType().GetByteSize(exe_scope))
               .value_or(0) ||
-      m_value.GetValueType() == Value::ValueType::LoadAddress)
-    return DoCast(compiler_type);
+      m_value.GetValueType() == Value::ValueType::LoadAddress) {
+    lldb::ValueObjectSP cast_sp = DoCast(compiler_type);
+    // A pointer cast keeps the address, so the new pointer points into the
+    // same address space, such as the one AddressOf recorded.
+    if (cast_sp && m_child_address_space != LLDB_INVALID_ADDRESS_SPACE_ID &&
+        compiler_type.ShouldTreatScalarValueAsAddress())
+      cast_sp->SetChildAddressSpace(m_child_address_space);
+    return cast_sp;
+  }
 
   error = Status::FromErrorString(
       "Can only cast to a type that is equal to or smaller "
