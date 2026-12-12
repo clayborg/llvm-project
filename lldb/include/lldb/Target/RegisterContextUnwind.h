@@ -18,6 +18,7 @@
 #include "lldb/Target/UnwindLLDB.h"
 #include "lldb/Utility/ProcessAddress.h"
 #include "lldb/lldb-private.h"
+#include "llvm/ADT/DenseSet.h"
 
 namespace lldb_private {
 
@@ -51,6 +52,9 @@ public:
 
   bool WriteRegister(const lldb_private::RegisterInfo *reg_info,
                      const lldb_private::RegisterValue &value) override;
+
+  bool ReadCallerRegister(const lldb_private::RegisterInfo *reg_info,
+                          lldb_private::RegisterValue &value) override;
 
   bool ReadAllRegisterValues(lldb::WritableDataBufferSP &data_sp) override;
 
@@ -126,6 +130,10 @@ private:
 
   SharedPtr GetPrevFrame() const;
 
+  /// The register context of the next frame, or the live register context
+  /// for frame 0. Null if the next frame's register context doesn't exist.
+  lldb_private::RegisterContext *GetNextFrameOrLiveRegisterContext();
+
   // A SkipFrame occurs when the unwind out of frame 0 didn't go right -- we've
   // got one bogus frame at frame #1.
   // There is a good chance we'll get back on track if we follow the frame
@@ -156,13 +164,15 @@ private:
   std::optional<UnwindPlan::Row::AbstractRegisterLocation>
   GetAbstractRegisterLocation(uint32_t lldb_regnum, lldb::RegisterKind &kind);
 
+  /// Read a register's value from \p regloc. A location that names another
+  /// register refers to that register in \p regs.
   bool ReadRegisterValueFromRegisterLocation(
-      lldb_private::UnwindLLDB::ConcreteRegisterLocation regloc,
+      const lldb_private::UnwindLLDB::ConcreteRegisterLocation &regloc,
       const lldb_private::RegisterInfo *reg_info,
-      lldb_private::RegisterValue &value);
+      lldb_private::RegisterValue &value, lldb_private::RegisterContext &regs);
 
   bool WriteRegisterValueToRegisterLocation(
-      lldb_private::UnwindLLDB::ConcreteRegisterLocation regloc,
+      const lldb_private::UnwindLLDB::ConcreteRegisterLocation &regloc,
       const lldb_private::RegisterInfo *reg_info,
       const lldb_private::RegisterValue &value);
 
@@ -259,6 +269,10 @@ private:
 
   std::map<uint32_t, lldb_private::UnwindLLDB::ConcreteRegisterLocation>
       m_registers; // where to find reg values for this frame
+
+  /// The registers (eRegisterKindLLDB) ReadCallerRegister is reading, to
+  /// catch call frame information whose rules need each other's caller value.
+  llvm::SmallDenseSet<uint32_t, 4> m_caller_registers_being_read;
 
   lldb_private::UnwindLLDB &m_parent_unwind; // The UnwindLLDB that is creating
                                              // this RegisterContextUnwind

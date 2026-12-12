@@ -216,8 +216,9 @@ UnwindPlanSP ArchitectureArm::GetArchitectureUnwindPlan(
   const RegisterInfo *reg_info = regctx->GetRegisterInfoAtIndex(ra_regnum_lldb);
   if (reg_info) {
     RegisterValue reg_value;
-    if (regctx->ReadRegisterValueFromRegisterLocation(regloc, reg_info,
-                                                      reg_value)) {
+    RegisterContext *regs = regctx->GetNextFrameOrLiveRegisterContext();
+    if (regs && regctx->ReadRegisterValueFromRegisterLocation(
+                    regloc, reg_info, reg_value, *regs)) {
       callers_return_address = reg_value.GetAsUInt32();
     }
   }

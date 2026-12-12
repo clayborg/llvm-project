@@ -57,10 +57,12 @@ protected:
                                      // an offset applied
       eRegisterSavedAtHostMemoryLocation, // register is saved at a word in
                                           // lldb's address space
-      eRegisterValueInferred,        // register val was computed (and is in
-                                     // inferred_value)
-      eRegisterInLiveRegisterContext // register value is in a live (stack frame
-                                     // #0) register
+      eRegisterValueInferred,         // register val was computed (and is in
+                                      // inferred_value)
+      eRegisterInLiveRegisterContext, // register value is in a live (stack
+                                      // frame #0) register
+      eRegisterValueInferredBytes // register val was computed and doesn't fit
+                                  // in inferred_value (see GetInferredBytes)
     };
     int type;
     union {
@@ -87,12 +89,28 @@ protected:
       type = eRegisterNotSaved;
       location.target_memory = {LLDB_INVALID_ADDRESS,
                                 LLDB_DEFAULT_ADDRESS_SPACE_ID};
+      inferred_bytes.reset();
     }
 
     /// The memory, in its address space, where the register is saved, or
     /// LLDB_INVALID_ADDRESS if it isn't saved in memory. \p thread is the
     /// thread whose address space it is.
     ProcessAddress GetAddress(Thread &thread) const;
+
+    /// Make this an eRegisterValueInferredBytes location whose value is
+    /// \p bytes.
+    void SetInferredBytes(lldb::DataBufferSP bytes) {
+      type = eRegisterValueInferredBytes;
+      inferred_bytes = std::move(bytes);
+    }
+
+    /// The value of an eRegisterValueInferredBytes location, or an empty array
+    /// for any other location.
+    llvm::ArrayRef<uint8_t> GetInferredBytes() const;
+
+  private:
+    /// Kept out of the union so that the union stays plain data.
+    lldb::DataBufferSP inferred_bytes;
   };
 
   void DoClear() override {

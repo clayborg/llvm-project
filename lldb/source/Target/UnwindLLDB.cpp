@@ -17,6 +17,7 @@
 #include "lldb/Target/RegisterContextUnwind.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Target/Thread.h"
+#include "lldb/Utility/DataBuffer.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
 
@@ -46,6 +47,14 @@ UnwindLLDB::ConcreteRegisterLocation::GetAddress(Thread &thread) const {
     return location.target_memory.addr;
   return ProcessAddress(location.target_memory.addr,
                         location.target_memory.address_space, thread.GetID());
+}
+
+llvm::ArrayRef<uint8_t>
+UnwindLLDB::ConcreteRegisterLocation::GetInferredBytes() const {
+  if (type != eRegisterValueInferredBytes || !inferred_bytes)
+    return {};
+  return {inferred_bytes->GetBytes(),
+          static_cast<size_t>(inferred_bytes->GetByteSize())};
 }
 
 uint32_t UnwindLLDB::DoGetFrameCount() {

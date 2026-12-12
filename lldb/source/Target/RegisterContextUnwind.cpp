@@ -37,6 +37,7 @@
 #include "lldb/Utility/RegisterValue.h"
 #include "lldb/Utility/VASPrintf.h"
 #include "lldb/lldb-private.h"
+#include "llvm/ADT/ScopeExit.h"
 
 #include <cassert>
 #include <memory>
@@ -1100,8 +1101,8 @@ uint32_t RegisterContextUnwind::ConvertRegisterKindToRegisterNumber(
 }
 
 bool RegisterContextUnwind::ReadRegisterValueFromRegisterLocation(
-    lldb_private::UnwindLLDB::ConcreteRegisterLocation regloc,
-    const RegisterInfo *reg_info, RegisterValue &value) {
+    const lldb_private::UnwindLLDB::ConcreteRegisterLocation &regloc,
+    const RegisterInfo *reg_info, RegisterValue &value, RegisterContext &regs) {
   if (!IsValid())
     return false;
   bool success = false;
@@ -1124,12 +1125,7 @@ bool RegisterContextUnwind::ReadRegisterValueFromRegisterLocation(
     if (!other_reg_info)
       return false;
 
-    if (IsFrameZero()) {
-      success =
-          m_thread.GetRegisterContext()->ReadRegister(other_reg_info, value);
-    } else {
-      success = GetNextFrame()->ReadRegister(other_reg_info, value);
-    }
+    success = regs.ReadRegister(other_reg_info, value);
   } break;
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterIsRegisterPlusOffset: {
     auto regnum = regloc.location.reg_plus_offset.register_number;
@@ -1139,12 +1135,7 @@ bool RegisterContextUnwind::ReadRegisterValueFromRegisterLocation(
     if (!other_reg_info)
       return false;
 
-    if (IsFrameZero()) {
-      success =
-          m_thread.GetRegisterContext()->ReadRegister(other_reg_info, value);
-    } else {
-      success = GetNextFrame()->ReadRegister(other_reg_info, value);
-    }
+    success = regs.ReadRegister(other_reg_info, value);
     if (success) {
       UnwindLogMsg("read (%d)'s location", regnum);
       value = value.GetAsUInt64(~0ull, &success) +
@@ -1156,6 +1147,15 @@ bool RegisterContextUnwind::ReadRegisterValueFromRegisterLocation(
     success =
         value.SetUInt(regloc.location.inferred_value, reg_info->byte_size);
     break;
+  case UnwindLLDB::ConcreteRegisterLocation::eRegisterValueInferredBytes: {
+    llvm::ArrayRef<uint8_t> bytes = regloc.GetInferredBytes();
+    ProcessSP process_sp = m_thread.GetProcess();
+    if (bytes.size() < reg_info->byte_size || !process_sp)
+      break;
+    value.SetBytes(bytes.data(), reg_info->byte_size,
+                   process_sp->GetByteOrder());
+    success = true;
+  } break;
 
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterNotSaved:
     break;
@@ -1173,7 +1173,7 @@ bool RegisterContextUnwind::ReadRegisterValueFromRegisterLocation(
 }
 
 bool RegisterContextUnwind::WriteRegisterValueToRegisterLocation(
-    lldb_private::UnwindLLDB::ConcreteRegisterLocation regloc,
+    const lldb_private::UnwindLLDB::ConcreteRegisterLocation &regloc,
     const RegisterInfo *reg_info, const RegisterValue &value) {
   if (!IsValid())
     return false;
@@ -1200,6 +1200,12 @@ bool RegisterContextUnwind::WriteRegisterValueToRegisterLocation(
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterIsRegisterPlusOffset:
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterValueInferred:
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterNotSaved:
+    break;
+  case UnwindLLDB::ConcreteRegisterLocation::eRegisterValueInferredBytes:
+    // Like eRegisterValueInferred, a computed value has no location to write
+    // to.
+    UnwindLogMsg("can't write %s: its value was computed by a DWARF expression",
+                 reg_info->name);
     break;
   case UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtHostMemoryLocation:
     llvm_unreachable("FIXME debugger inferior function call unwind");
@@ -1687,40 +1693,55 @@ RegisterContextUnwind::SavedLocationForRegister(
     if (!result) {
       LLDB_LOG_ERROR(log, result.takeError(),
                      "DWARF expression failed to evaluate: {0}");
-    } else {
-      addr_t val = result->GetValueAsUnsigned(process->GetByteOrder());
-      // Composite values from DW_OP_piece/DW_OP_bit_piece and values read
-      // from a register (e.g. "DW_OP_regx VGPR40, DW_OP_LLVM_offset_uconst 24")
-      // are the register's value, not an address to dereference.
-      const bool is_register_value =
-          result->GetContextType() == Value::ContextType::RegisterInfo;
-      if (result->IsCompositeLocation() || is_register_value ||
-          abs_regloc->IsDWARFExpression()) {
+      UnwindLogMsg("tried to use IsDWARFExpression or IsAtDWARFExpression for "
+                   "%s (%d) but failed",
+                   regnum.GetName(), regnum.GetAsKind(eRegisterKindLLDB));
+      return UnwindLLDB::RegisterSearchResult::eRegisterNotFound;
+    }
+    // Composite values from DW_OP_piece/DW_OP_bit_piece and values read
+    // from a register (e.g. "DW_OP_regx 5, DW_OP_LLVM_offset_uconst 4") are
+    // the register's value, not an address to dereference.
+    const bool is_register_value =
+        result->GetContextType() == Value::ContextType::RegisterInfo;
+    if (result->IsCompositeLocation() || is_register_value ||
+        abs_regloc->IsDWARFExpression()) {
+      const RegisterInfo *reg_info =
+          GetRegisterInfoAtIndex(regnum.GetAsKind(eRegisterKindLLDB));
+      if (reg_info &&
+          reg_info->byte_size > sizeof(regloc.location.inferred_value)) {
+        // Too big for inferred_value, e.g. a vector register.
+        auto bytes = std::make_shared<DataBufferHeap>(reg_info->byte_size, 0);
+        if (llvm::Error err =
+                result->GetBytes({bytes->GetBytes(), bytes->GetByteSize()},
+                                 process->GetByteOrder())) {
+          LLDB_LOG_ERROR(log, std::move(err),
+                         "DWARF expression value can't fill the register: {0}");
+          // The frames below don't have the caller's value either.
+          return UnwindLLDB::RegisterSearchResult::eRegisterIsVolatile;
+        }
+        regloc.SetInferredBytes(std::move(bytes));
+      } else {
         regloc.type =
             UnwindLLDB::ConcreteRegisterLocation::eRegisterValueInferred;
-        regloc.location.inferred_value = val;
-        m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
-        UnwindLogMsg("supplying caller's register %s (%d) via DWARF expression "
-                     "(IsDWARFExpression)",
-                     regnum.GetName(), regnum.GetAsKind(eRegisterKindLLDB));
-        return UnwindLLDB::RegisterSearchResult::eRegisterFound;
-      } else {
-        regloc.type = UnwindLLDB::ConcreteRegisterLocation::
-            eRegisterSavedAtMemoryLocation;
-        regloc.location.target_memory = {val,
-                                         result->GetAddressSpaceId().value_or(
-                                             LLDB_DEFAULT_ADDRESS_SPACE_ID)};
-        m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
-        UnwindLogMsg("supplying caller's register %s (%d) via DWARF expression "
-                     "(IsAtDWARFExpression)",
-                     regnum.GetName(), regnum.GetAsKind(eRegisterKindLLDB));
-        return UnwindLLDB::RegisterSearchResult::eRegisterFound;
+        regloc.location.inferred_value =
+            result->GetValueAsUnsigned(process->GetByteOrder());
       }
+      m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
+      UnwindLogMsg("supplying caller's register %s (%d) via DWARF expression "
+                   "(IsDWARFExpression)",
+                   regnum.GetName(), regnum.GetAsKind(eRegisterKindLLDB));
+      return UnwindLLDB::RegisterSearchResult::eRegisterFound;
     }
-    UnwindLogMsg("tried to use IsDWARFExpression or IsAtDWARFExpression for %s "
-                 "(%d) but failed",
+    regloc.type =
+        UnwindLLDB::ConcreteRegisterLocation::eRegisterSavedAtMemoryLocation;
+    regloc.location.target_memory = {
+        result->GetValueAsUnsigned(process->GetByteOrder()),
+        result->GetAddressSpaceId().value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID)};
+    m_registers[regnum.GetAsKind(eRegisterKindLLDB)] = regloc;
+    UnwindLogMsg("supplying caller's register %s (%d) via DWARF expression "
+                 "(IsAtDWARFExpression)",
                  regnum.GetName(), regnum.GetAsKind(eRegisterKindLLDB));
-    return UnwindLLDB::RegisterSearchResult::eRegisterNotFound;
+    return UnwindLLDB::RegisterSearchResult::eRegisterFound;
   }
 
   if (abs_regloc->IsConstant()) {
@@ -1828,7 +1849,9 @@ bool RegisterContextUnwind::TryFallbackUnwindPlan() {
         GetRegisterInfoAtIndex(pc_regnum.GetAsKind(eRegisterKindLLDB));
     if (reg_info) {
       RegisterValue reg_value;
-      if (ReadRegisterValueFromRegisterLocation(regloc, reg_info, reg_value)) {
+      RegisterContext *regs = GetNextFrameOrLiveRegisterContext();
+      if (regs && ReadRegisterValueFromRegisterLocation(regloc, reg_info,
+                                                        reg_value, *regs)) {
         old_caller_pc_value = reg_value.GetAsUInt64();
         if (ProcessSP process_sp = m_thread.GetProcess()) {
           if (ABISP abi_sp = process_sp->GetABI())
@@ -1890,8 +1913,9 @@ bool RegisterContextUnwind::TryFallbackUnwindPlan() {
           GetRegisterInfoAtIndex(pc_regnum.GetAsKind(eRegisterKindLLDB));
       if (reg_info) {
         RegisterValue reg_value;
-        if (ReadRegisterValueFromRegisterLocation(regloc, reg_info,
-                                                  reg_value)) {
+        RegisterContext *regs = GetNextFrameOrLiveRegisterContext();
+        if (regs && ReadRegisterValueFromRegisterLocation(regloc, reg_info,
+                                                          reg_value, *regs)) {
           new_caller_pc_value = reg_value.GetAsUInt64();
           if (process_sp)
             new_caller_pc_value =
@@ -2261,27 +2285,12 @@ bool RegisterContextUnwind::ReadGPRValue(lldb::RegisterKind register_kind,
     return false;
   }
 
-  bool pc_register = false;
-  if (generic_regnum != LLDB_INVALID_REGNUM &&
-      (generic_regnum == LLDB_REGNUM_GENERIC_PC ||
-       generic_regnum == LLDB_REGNUM_GENERIC_RA))
-    pc_register = true;
-
-  lldb_private::UnwindLLDB::ConcreteRegisterLocation regloc;
-  if (!m_parent_unwind.SearchForSavedLocationForRegister(
-          lldb_regnum, regloc, m_frame_number - 1, pc_register)) {
+  // The frame below knows where its caller's registers are.
+  SharedPtr next_frame = GetNextFrame();
+  if (!next_frame || !next_frame->ReadCallerRegister(reg_info, reg_value))
     return false;
-  }
-  if (ReadRegisterValueFromRegisterLocation(regloc, reg_info, reg_value)) {
-    value = reg_value.GetAsUInt64();
-    if (pc_register) {
-      if (ABISP abi_sp = m_thread.GetProcess()->GetABI()) {
-        value = abi_sp->FixCodeAddress(value);
-      }
-    }
-    return true;
-  }
-  return false;
+  value = reg_value.GetAsUInt64();
+  return true;
 }
 
 bool RegisterContextUnwind::ReadGPRValue(const RegisterNumber &regnum,
@@ -2308,6 +2317,31 @@ bool RegisterContextUnwind::ReadRegister(const RegisterInfo *reg_info,
     return m_thread.GetRegisterContext()->ReadRegister(reg_info, value);
   }
 
+  // The frame below knows where its caller's registers are.
+  SharedPtr next_frame = GetNextFrame();
+  return next_frame && next_frame->ReadCallerRegister(reg_info, value);
+}
+
+// Find the value of a register in the CALLER's frame, which is its value on
+// entry to THIS frame's function. The caller's register context may not exist
+// yet: this is how its CFA and registers are worked out.
+
+bool RegisterContextUnwind::ReadCallerRegister(const RegisterInfo *reg_info,
+                                               RegisterValue &value) {
+  if (!IsValid() || !reg_info)
+    return false;
+
+  const uint32_t lldb_regnum = reg_info->kinds[eRegisterKindLLDB];
+  // The call frame information is ill-formed if the rules of two registers
+  // need each other's caller value.
+  if (!m_caller_registers_being_read.insert(lldb_regnum).second) {
+    UnwindLogMsg("the caller's value of %s (%d) depends on itself",
+                 reg_info->name, lldb_regnum);
+    return false;
+  }
+  auto erase_register = llvm::make_scope_exit(
+      [&] { m_caller_registers_being_read.erase(lldb_regnum); });
+
   bool is_pc_regnum = false;
   if (reg_info->kinds[eRegisterKindGeneric] == LLDB_REGNUM_GENERIC_PC ||
       reg_info->kinds[eRegisterKindGeneric] == LLDB_REGNUM_GENERIC_RA) {
@@ -2315,12 +2349,14 @@ bool RegisterContextUnwind::ReadRegister(const RegisterInfo *reg_info,
   }
 
   lldb_private::UnwindLLDB::ConcreteRegisterLocation regloc;
-  // Find out where the NEXT frame saved THIS frame's register contents
+  // Find out where THIS frame, or a frame below it, saved the CALLER's register
+  // contents. A register that the location names is one of THIS frame's.
   if (!m_parent_unwind.SearchForSavedLocationForRegister(
-          lldb_regnum, regloc, m_frame_number - 1, is_pc_regnum))
+          lldb_regnum, regloc, m_frame_number, is_pc_regnum))
     return false;
 
-  bool result = ReadRegisterValueFromRegisterLocation(regloc, reg_info, value);
+  bool result =
+      ReadRegisterValueFromRegisterLocation(regloc, reg_info, value, *this);
   if (result) {
     if (is_pc_regnum && value.GetType() == RegisterValue::eTypeUInt64) {
       addr_t reg_value = value.GetAsUInt64(LLDB_INVALID_ADDRESS);
@@ -2393,6 +2429,12 @@ RegisterContextUnwind::SharedPtr RegisterContextUnwind::GetNextFrame() const {
 RegisterContextUnwind::SharedPtr RegisterContextUnwind::GetPrevFrame() const {
   RegisterContextUnwind::SharedPtr regctx;
   return m_parent_unwind.GetRegisterContextForFrameNum(m_frame_number + 1);
+}
+
+RegisterContext *RegisterContextUnwind::GetNextFrameOrLiveRegisterContext() {
+  if (IsFrameZero())
+    return m_thread.GetRegisterContext().get();
+  return GetNextFrame().get();
 }
 
 // Retrieve the address of the start of the function of THIS frame
