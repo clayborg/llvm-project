@@ -63,11 +63,12 @@
 #include "lldb/Target/Target.h"
 #include "lldb/Target/TargetList.h"
 #include "lldb/Target/Thread.h"
-#include "lldb/Target/ThreadGroupSIMD.h"
+#include "lldb/Target/ThreadGroup.h"
 #include "lldb/Target/ThreadPlan.h"
 #include "lldb/Target/ThreadPlanBase.h"
 #include "lldb/Target/ThreadPlanCallFunction.h"
 #include "lldb/Target/ThreadPlanStack.h"
+#include "lldb/Target/ThreadSuiteSIMD.h"
 #include "lldb/Target/UnixSignals.h"
 #include "lldb/Utility/AddressableBits.h"
 #include "lldb/Utility/Event.h"
@@ -3531,8 +3532,8 @@ Status Process::PrivateResume() {
       } else {
         {
           // A SIMD group holds the threads of one stop.
-          std::lock_guard<std::mutex> guard(m_simd_thread_group_map_mutex);
-          m_simd_thread_group_map.clear();
+          std::lock_guard<std::mutex> guard(m_simd_thread_suite_map_mutex);
+          m_simd_thread_suite_map.clear();
         }
         m_mod_id.BumpResumeID();
         error = DoResume(direction);
@@ -6069,6 +6070,39 @@ void Process::GetStatus(Stream &strm) {
   }
 }
 
+std::vector<ThreadGroupBy> Process::GetThreadGroupBys() {
+  if (PlatformSP platform_sp = GetTarget().GetPlatform())
+    return platform_sp->GetThreadGroupBys(*this);
+  return ThreadGroupList::GetGenericGroupBys();
+}
+
+llvm::Expected<ThreadGroupListSP>
+Process::GetThreadGroups(llvm::StringRef group_by) {
+  if (!StateIsStoppedState(GetState(), /*must_exist=*/true))
+    return llvm::createStringError("process is not stopped");
+  const std::vector<ThreadGroupBy> group_bys = GetThreadGroupBys();
+  if (group_bys.empty())
+    return llvm::createStringError("this process offers no thread group-bys");
+  if (group_by.empty())
+    group_by = group_bys.front().name;
+  else if (llvm::none_of(group_bys, [&](const ThreadGroupBy &offered) {
+             return offered.name == group_by;
+           })) {
+    std::string names;
+    for (const ThreadGroupBy &offered : group_bys) {
+      if (!names.empty())
+        names += ", ";
+      names += offered.name;
+    }
+    return llvm::createStringError(
+        llvm::formatv("unknown thread group-by '{0}'; this process offers: {1}",
+                      group_by, names));
+  }
+  if (PlatformSP platform_sp = GetTarget().GetPlatform())
+    return platform_sp->GetThreadGroups(*this, group_by);
+  return ThreadGroupList::Create(*this, group_by);
+}
+
 size_t Process::GetThreadStatus(Stream &strm,
                                 bool only_threads_with_stop_reason,
                                 uint32_t start_frame, uint32_t num_frames,
@@ -7148,20 +7182,20 @@ Process::GetAddressSpaceInfo(lldb::addr_space_t address_space_id) {
                                  address_space_id, ids.c_str());
 }
 
-lldb::ThreadGroupSP Process::GetSIMDThreadGroup(lldb::tid_t simd_id) {
-  std::lock_guard<std::mutex> guard(m_simd_thread_group_map_mutex);
-  auto pos = m_simd_thread_group_map.find(simd_id);
-  if (pos != m_simd_thread_group_map.end())
+lldb::ThreadSuiteSP Process::GetSIMDThreadSuite(lldb::tid_t simd_id) {
+  std::lock_guard<std::mutex> guard(m_simd_thread_suite_map_mutex);
+  auto pos = m_simd_thread_suite_map.find(simd_id);
+  if (pos != m_simd_thread_suite_map.end())
     return pos->second;
-  // If we don't have a thread group for this SIMD ID, create one.
-  lldb::ThreadGroupSP thread_group_sp(
-      new ThreadGroupSIMD(this->shared_from_this(), simd_id));
+  // If we don't have a thread suite for this SIMD ID, create one.
+  lldb::ThreadSuiteSP thread_suite_sp(
+      new ThreadSuiteSIMD(this->shared_from_this(), simd_id));
   for (auto thread_sp : m_process->Threads()) {
     if (thread_sp->GetSIMD() == simd_id)
-      thread_group_sp->AddThread(thread_sp);
+      thread_suite_sp->AddThread(thread_sp);
   }
-  m_simd_thread_group_map[simd_id] = thread_group_sp;
-  return thread_group_sp;
+  m_simd_thread_suite_map[simd_id] = thread_suite_sp;
+  return thread_suite_sp;
 }
 
 llvm::Expected<ProcessAddress>

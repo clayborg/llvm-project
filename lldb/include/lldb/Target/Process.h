@@ -1515,6 +1515,24 @@ public:
     return m_mod_id.GetLastNaturalStopID();
   }
 
+  /// The thread group-bys this process offers, the default first: those of
+  /// its target's platform (see Platform::GetThreadGroupBys).
+  std::vector<ThreadGroupBy> GetThreadGroupBys();
+
+  /// Describe the threads of this process, which must be stopped, as
+  /// groups.
+  ///
+  /// \param[in] group_by
+  ///     The name of one of the group-bys that GetThreadGroupBys returns.
+  ///     Empty means the first of them.
+  ///
+  /// \return
+  ///     The groups, or an error: the process is not stopped, or it does
+  ///     not offer \a group_by, in which case the message names the
+  ///     group-bys it does offer.
+  llvm::Expected<lldb::ThreadGroupListSP>
+  GetThreadGroups(llvm::StringRef group_by);
+
   lldb::EventSP GetStopEventForStopID(uint32_t stop_id) const {
     return m_mod_id.GetStopEventForStopID(stop_id);
   }
@@ -2348,10 +2366,10 @@ public:
 
   ThreadList &GetThreadList() { return m_thread_list; }
 
-  /// Given a thread ID, return the SIMD thread group that contains it.
-  /// If the thread is not in a SIMD thread group, return an invalid shared
+  /// Given a thread ID, return the SIMD thread suite that contains it.
+  /// If the thread is not in a SIMD thread suite, return an invalid shared
   /// pointer.
-  lldb::ThreadGroupSP GetSIMDThreadGroup(lldb::tid_t simd_id);
+  lldb::ThreadSuiteSP GetSIMDThreadSuite(lldb::tid_t simd_id);
 
   StopPointSiteList<lldb_private::WatchpointResource> &
   GetWatchpointResourceList() {
@@ -3435,8 +3453,8 @@ protected:
 
   std::vector<AddressSpaceInfo> m_address_spaces;
 
-  std::map<lldb::tid_t, lldb::ThreadGroupSP> m_simd_thread_group_map;
-  std::mutex m_simd_thread_group_map_mutex;
+  std::map<lldb::tid_t, lldb::ThreadSuiteSP> m_simd_thread_suite_map;
+  std::mutex m_simd_thread_suite_map_mutex;
 
   size_t RemoveBreakpointOpcodesFromBuffer(lldb::addr_t addr, size_t size,
                                            uint8_t *buf) const;

@@ -148,6 +148,7 @@ protected:
   friend class SBTarget;
   friend class SBProcess;
   friend class SBThread;
+  friend class SBThreadGroup;
   friend class SBThreadPlan;
   friend class SBBreakpoint;
   friend class SBBreakpointLocation;

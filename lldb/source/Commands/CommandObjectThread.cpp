@@ -26,11 +26,13 @@
 #include "lldb/Symbol/Function.h"
 #include "lldb/Symbol/LineEntry.h"
 #include "lldb/Symbol/LineTable.h"
+#include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
 #include "lldb/Target/SystemRuntime.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Target/Thread.h"
+#include "lldb/Target/ThreadGroup.h"
 #include "lldb/Target/ThreadPlan.h"
 #include "lldb/Target/ThreadPlanStepInRange.h"
 #include "lldb/Target/Trace.h"
@@ -1225,9 +1227,43 @@ protected:
 };
 
 // CommandObjectThreadList
+#define LLDB_OPTIONS_thread_list
+#include "CommandOptions.inc"
 
 class CommandObjectThreadList : public CommandObjectParsed {
 public:
+  class CommandOptions : public Options {
+  public:
+    CommandOptions() { OptionParsingStarting(nullptr); }
+
+    ~CommandOptions() override = default;
+
+    void OptionParsingStarting(ExecutionContext *execution_context) override {
+      m_group_by.clear();
+    }
+
+    Status SetOptionValue(uint32_t option_idx, llvm::StringRef option_arg,
+                          ExecutionContext *execution_context) override {
+      const int short_option = m_getopt_table[option_idx].val;
+      switch (short_option) {
+      case 'g':
+        if (option_arg.empty())
+          return Status::FromErrorString("--group-by needs a name");
+        m_group_by = option_arg.str();
+        break;
+      default:
+        llvm_unreachable("Unimplemented option");
+      }
+      return Status();
+    }
+
+    llvm::ArrayRef<OptionDefinition> GetDefinitions() override {
+      return llvm::ArrayRef(g_thread_list_options);
+    }
+
+    std::string m_group_by;
+  };
+
   CommandObjectThreadList(CommandInterpreter &interpreter)
       : CommandObjectParsed(
             interpreter, "thread list",
@@ -1240,11 +1276,65 @@ public:
 
   ~CommandObjectThreadList() override = default;
 
+  Options *GetOptions() override { return &m_options; }
+
 protected:
+  /// Print one row per group of the process's threads.
+  void ListThreadGroups(Process &process, CommandReturnObject &result) {
+    llvm::Expected<ThreadGroupListSP> list_sp =
+        process.GetThreadGroups(m_options.m_group_by);
+    if (!list_sp) {
+      result.AppendError(llvm::toString(list_sp.takeError()));
+      return;
+    }
+    Stream &strm = result.GetOutputStream();
+    process.GetStatus(strm);
+    for (const ThreadGroup &group : (*list_sp)->GetGroups()) {
+      const size_t num_threads = group.threads.size();
+      strm.Format("  group #{0}: {1} thread{2}", group.index, num_threads,
+                  num_threads == 1 ? "" : "s");
+      if (!group.name.empty())
+        strm.Format(", {0}", group.name);
+
+      // The stop description is the representative thread's, which every
+      // thread of the group shares when the group has one stop reason.
+      if (!group.stop_reason)
+        strm.PutCString(", stop reason = (mixed)");
+      else if (*group.stop_reason == eStopReasonNone)
+        strm.PutCString(", stop reason = none");
+      else if (ThreadSP thread_sp = process.GetThreadList().FindThreadByID(
+                   group.representative_tid))
+        strm.Format(", stop reason = {0}", thread_sp->GetStopDescription());
+
+      if (group.address.IsValid()) {
+        strm.PutCString(", ");
+        SymbolContext sc;
+        group.address.CalculateSymbolContext(&sc, eSymbolContextFunction |
+                                                      eSymbolContextSymbol);
+        if (ConstString function =
+                sc.GetFunctionName(Mangled::ePreferDemangled))
+          strm.PutCString(function.GetStringRef());
+        else
+          strm.Format("{0:x}",
+                      group.address.GetLoadAddress(&process.GetTarget()));
+        if (group.line_entry.IsValid())
+          strm.Format(" at {0}:{1}",
+                      group.line_entry.GetFile().GetFilename().GetStringRef(),
+                      group.line_entry.line);
+      }
+      strm.EOL();
+    }
+    result.SetStatus(eReturnStatusSuccessFinishResult);
+  }
+
   void DoExecute(Args &command, CommandReturnObject &result) override {
+    Process *process = m_exe_ctx.GetProcessPtr();
+    if (!m_options.m_group_by.empty()) {
+      ListThreadGroups(*process, result);
+      return;
+    }
     Stream &strm = result.GetOutputStream();
     result.SetStatus(eReturnStatusSuccessFinishNoResult);
-    Process *process = m_exe_ctx.GetProcessPtr();
     const bool only_threads_with_stop_reason = false;
     const uint32_t start_frame = 0;
     const uint32_t num_frames = 0;
@@ -1253,6 +1343,8 @@ protected:
     process->GetThreadStatus(strm, only_threads_with_stop_reason, start_frame,
                              num_frames, num_frames_with_source, false);
   }
+
+  CommandOptions m_options;
 };
 
 // CommandObjectThreadInfo

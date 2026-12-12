@@ -1,4 +1,4 @@
-//===-- ThreadGroupSIMD.cpp -----------------------------------------------===//
+//===-- ThreadSuiteSIMD.cpp -----------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "lldb/Target/ThreadGroupSIMD.h"
+#include "lldb/Target/ThreadSuiteSIMD.h"
 
 #include "lldb/Target/ABI.h"
 #include "lldb/Target/Process.h"
@@ -14,7 +14,7 @@
 using namespace lldb;
 using namespace lldb_private;
 
-void ThreadGroupSIMD::ThreadRegisterWasModified(const RegisterInfo *info) {
+void ThreadSuiteSIMD::ThreadRegisterWasModified(const RegisterInfo *info) {
   ABISP abi_sp = GetABI();
   // See if the register is SIMD scoped. If so, then every thread in SIMD group
   // needs to invalidate this register.

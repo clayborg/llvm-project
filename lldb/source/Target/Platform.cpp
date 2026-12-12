@@ -32,6 +32,7 @@
 #include "lldb/Target/Platform.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Target/Target.h"
+#include "lldb/Target/ThreadGroup.h"
 #include "lldb/Target/UnixSignals.h"
 #include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/FileSpec.h"
@@ -992,6 +993,15 @@ Status Platform::KillProcess(const lldb::pid_t pid) {
   }
   Host::Kill(pid, SIGKILL);
   return Status();
+}
+
+std::vector<ThreadGroupBy> Platform::GetThreadGroupBys(Process &process) {
+  return ThreadGroupList::GetGenericGroupBys();
+}
+
+llvm::Expected<lldb::ThreadGroupListSP>
+Platform::GetThreadGroups(Process &process, llvm::StringRef group_by) {
+  return ThreadGroupList::Create(process, group_by);
 }
 
 lldb::ProcessSP Platform::DebugProcess(ProcessLaunchInfo &launch_info,

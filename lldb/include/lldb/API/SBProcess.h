@@ -256,6 +256,40 @@ public:
 
   SBStructuredData GetExtendedCrashInformation();
 
+  /// Get the number of thread group-bys this process offers. A group-by is
+  /// a named rule for describing the threads of the process as groups, such
+  /// as "stop-reason", "location", "pc" or "stack". The platform of the
+  /// process can offer others.
+  uint32_t GetNumThreadGroupBys();
+
+  /// Get the name and description of a thread group-by this process offers.
+  /// The group-by at index 0 is the default.
+  ///
+  /// \param[in] idx
+  ///     The index of the group-by, less than GetNumThreadGroupBys().
+  ///
+  /// \return
+  ///     A dictionary with the string values "name" and "description", which
+  ///     is invalid when \a idx is out of range.
+  lldb::SBStructuredData GetThreadGroupByInfoAtIndex(uint32_t idx);
+
+  /// Describe the threads of this process, which must be stopped, as
+  /// groups.
+  ///
+  /// \param[in] group_by
+  ///     The name of a group-by this process offers. Null or empty means the
+  ///     default.
+  ///
+  /// \param[out] error
+  ///     Why there are no groups: the process is running, or it does not
+  ///     offer \a group_by, in which case the message lists the group-bys it
+  ///     does offer.
+  ///
+  /// \return
+  ///     The groups, which are invalid on failure.
+  lldb::SBThreadGroupList GetThreadGroups(const char *group_by,
+                                          lldb::SBError &error);
+
   uint32_t GetNumSupportedHardwareWatchpoints(lldb::SBError &error) const;
 
   /// Load a shared library into this process.
