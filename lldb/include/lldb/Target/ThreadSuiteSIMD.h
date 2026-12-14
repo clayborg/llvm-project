@@ -1,4 +1,4 @@
-//===-- ThreadGroupSIMD.h -------------------------------------------------===//
+//===-- ThreadSuiteSIMD.h -------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,10 +6,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef LLDB_TARGET_THREADGROUPSIMD_H
-#define LLDB_TARGET_THREADGROUPSIMD_H
+#ifndef LLDB_TARGET_THREADSUITESIMD_H
+#define LLDB_TARGET_THREADSUITESIMD_H
 
-#include "lldb/Target/ThreadGroup.h"
+#include "lldb/Target/ThreadSuite.h"
 
 namespace lldb_private {
 
@@ -21,14 +21,14 @@ namespace lldb_private {
 /// coordinated and acted upon as a group.  This class can be used to represent
 /// a group of threads that are part of a SIMD vector, or a group of threads
 /// the user has created.  The type of group is represented by the
-/// \a ThreadGroup::Type enum.
+/// \a ThreadSuite::Type enum.
 ///-----------------------------------------------------------------------------
-class ThreadGroupSIMD : public ThreadGroup {
+class ThreadSuiteSIMD : public ThreadSuite {
 public:
-  ThreadGroupSIMD(lldb::ProcessSP process_sp, lldb::user_id_t uid)
-      : ThreadGroup(process_sp, uid) {}
+  ThreadSuiteSIMD(lldb::ProcessSP process_sp, lldb::user_id_t uid)
+      : ThreadSuite(process_sp, uid) {}
 
-  virtual ~ThreadGroupSIMD() = default;
+  virtual ~ThreadSuiteSIMD() = default;
 
   /// When a register was modified, we might need to invalidate this same
   /// register in other threads in the SIMD group if the register is SIMD
@@ -38,4 +38,4 @@ public:
 
 } // namespace lldb_private
 
-#endif // LLDB_TARGET_THREADGROUPSIMD_H
+#endif // LLDB_TARGET_THREADSUITESIMD_H

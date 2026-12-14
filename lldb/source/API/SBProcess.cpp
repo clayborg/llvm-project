@@ -27,6 +27,7 @@
 #include "lldb/Target/SystemRuntime.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Target/Thread.h"
+#include "lldb/Target/ThreadGroup.h"
 #include "lldb/Utility/AddressSpace.h"
 #include "lldb/Utility/Args.h"
 #include "lldb/Utility/LLDBLog.h"
@@ -50,6 +51,7 @@
 #include "lldb/API/SBStructuredData.h"
 #include "lldb/API/SBThread.h"
 #include "lldb/API/SBThreadCollection.h"
+#include "lldb/API/SBThreadGroupList.h"
 #include "lldb/API/SBTrace.h"
 #include "lldb/API/SBUnixSignals.h"
 
@@ -1081,6 +1083,62 @@ bool SBProcess::GetDescription(SBStream &description) {
     strm.PutCString("No value");
 
   return true;
+}
+
+uint32_t SBProcess::GetNumThreadGroupBys() {
+  LLDB_INSTRUMENT_VA(this);
+
+  ProcessSP process_sp(GetSP());
+  if (!process_sp)
+    return 0;
+  std::lock_guard<std::recursive_mutex> guard(
+      process_sp->GetTarget().GetAPIMutex());
+  return process_sp->GetThreadGroupBys().size();
+}
+
+SBStructuredData SBProcess::GetThreadGroupByInfoAtIndex(uint32_t idx) {
+  LLDB_INSTRUMENT_VA(this, idx);
+
+  SBStructuredData data;
+  ProcessSP process_sp(GetSP());
+  if (!process_sp)
+    return data;
+  std::lock_guard<std::recursive_mutex> guard(
+      process_sp->GetTarget().GetAPIMutex());
+  const std::vector<ThreadGroupBy> group_bys = process_sp->GetThreadGroupBys();
+  if (idx >= group_bys.size())
+    return data;
+  auto dict_sp = std::make_shared<StructuredData::Dictionary>();
+  dict_sp->AddStringItem("name", group_bys[idx].name);
+  dict_sp->AddStringItem("description", group_bys[idx].description);
+  data.m_impl_up->SetObjectSP(dict_sp);
+  return data;
+}
+
+SBThreadGroupList SBProcess::GetThreadGroups(const char *group_by,
+                                             SBError &error) {
+  LLDB_INSTRUMENT_VA(this, group_by, error);
+
+  error.Clear();
+  ProcessSP process_sp(GetSP());
+  if (!process_sp) {
+    error = Status::FromErrorString("SBProcess is invalid");
+    return SBThreadGroupList();
+  }
+  Process::StopLocker stop_locker;
+  if (!stop_locker.TryLock(&process_sp->GetRunLock())) {
+    error = Status::FromErrorString("process is running");
+    return SBThreadGroupList();
+  }
+  std::lock_guard<std::recursive_mutex> guard(
+      process_sp->GetTarget().GetAPIMutex());
+  llvm::Expected<ThreadGroupListSP> list_sp =
+      process_sp->GetThreadGroups(llvm::StringRef(group_by));
+  if (!list_sp) {
+    error = Status::FromError(list_sp.takeError());
+    return SBThreadGroupList();
+  }
+  return SBThreadGroupList(*list_sp);
 }
 
 SBStructuredData SBProcess::GetExtendedCrashInformation() {

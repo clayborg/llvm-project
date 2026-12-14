@@ -2204,11 +2204,11 @@ lldb::ValueObjectSP Thread::GetSiginfoValue() {
   return ValueObjectConstResult::Create(&target, type, ConstString("__lldb_siginfo"), data_extractor);
 }
 
-lldb::ThreadGroupSP Thread::GetSIMDThreadGroup() const {
+lldb::ThreadSuiteSP Thread::GetSIMDThreadSuite() const {
   ProcessSP process_sp = GetProcess();
   if (process_sp) {
     if (std::optional<lldb::tid_t> simd_id = GetSIMD())
-      return process_sp->GetSIMDThreadGroup(*simd_id);
+      return process_sp->GetSIMDThreadSuite(*simd_id);
   }
   return {};
 }

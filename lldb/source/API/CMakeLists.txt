@@ -105,6 +105,8 @@ add_lldb_library(liblldb SHARED ${option_framework}
   SBTarget.cpp
   SBThread.cpp
   SBThreadCollection.cpp
+  SBThreadGroup.cpp
+  SBThreadGroupList.cpp
   SBThreadPlan.cpp
   SBTrace.cpp
   SBTraceCursor.cpp

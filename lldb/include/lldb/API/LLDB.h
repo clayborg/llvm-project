@@ -73,6 +73,8 @@
 #include "lldb/API/SBTarget.h"
 #include "lldb/API/SBThread.h"
 #include "lldb/API/SBThreadCollection.h"
+#include "lldb/API/SBThreadGroup.h"
+#include "lldb/API/SBThreadGroupList.h"
 #include "lldb/API/SBThreadPlan.h"
 #include "lldb/API/SBTrace.h"
 #include "lldb/API/SBType.h"

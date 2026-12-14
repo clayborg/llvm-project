@@ -16,7 +16,7 @@
 #include "lldb/Core/Architecture.h"
 #include "lldb/Target/ExecutionContext.h"
 #include "lldb/Target/Target.h"
-#include "lldb/Target/ThreadGroup.h"
+#include "lldb/Target/ThreadSuite.h"
 #include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/DataExtractor.h"
 #include "lldb/Utility/RegisterValue.h"
@@ -304,8 +304,8 @@ bool GDBRemoteRegisterContext::WriteRegister(const RegisterInfo *reg_info,
                                  DataExtractor &bytes) {
       if (!WriteRegisterBytes(info, bytes, 0))
         return false;
-      if (ThreadGroupSP group_sp = m_thread.GetSIMDThreadGroup())
-        group_sp->ThreadRegisterWasModified(info);
+      if (ThreadSuiteSP suite_sp = m_thread.GetSIMDThreadSuite())
+        suite_sp->ThreadRegisterWasModified(info);
       return true;
     };
 
