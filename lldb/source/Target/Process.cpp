@@ -7148,7 +7148,7 @@ Process::GetAddressSpaceInfo(lldb::addr_space_t address_space_id) {
                                  address_space_id, ids.c_str());
 }
 
-lldb::addr_space_t Process::GetPointeeAddressSpace() {
+lldb::addr_space_t Process::GetDefaultPointeeAddressSpace() {
   for (const AddressSpaceInfo &address_space_info : m_address_spaces)
     if (address_space_info.is_pointee_default)
       return address_space_info.space_id;

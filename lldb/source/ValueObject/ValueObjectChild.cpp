@@ -110,7 +110,8 @@ static bool IsNullAddressSpace(ValueObject &parent,
   if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID)
     return true;
   lldb::ProcessSP process_sp = parent.GetProcessSP();
-  return process_sp && process_sp->GetPointeeAddressSpace() == address_space;
+  return process_sp &&
+         process_sp->GetDefaultPointeeAddressSpace() == address_space;
 }
 
 /// The address of \a parent's pointee, a pointer into \a address_space, and

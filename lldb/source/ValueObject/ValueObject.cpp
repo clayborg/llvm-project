@@ -1702,7 +1702,7 @@ lldb::addr_space_t ValueObject::GetChildAddressSpace() {
   lldb::ProcessSP process_sp = GetProcessSP();
   if (!process_sp)
     return LLDB_DEFAULT_ADDRESS_SPACE_ID;
-  return process_sp->GetPointeeAddressSpace();
+  return process_sp->GetDefaultPointeeAddressSpace();
 }
 
 ValueObject::AddrAndType ValueObject::GetUnmappedPointerValue() {
