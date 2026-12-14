@@ -30,7 +30,8 @@ bool fromJSON(const json::Value &value, AddressSpaceInfo &data, Path path) {
   return o && o.map("name", data.name) && o.map("space_id", data.space_id) &&
          o.map("is_thread_specific", data.is_thread_specific) &&
          o.mapOptional("flat_aperture", data.flat_aperture) &&
-         o.mapOptional("is_pointee_default", data.is_pointee_default);
+         o.mapOptional("is_pointee_default", data.is_pointee_default) &&
+         o.mapOptional("null_address", data.null_address);
 }
 
 json::Value toJSON(const AddressSpaceInfo &data) {
@@ -42,6 +43,8 @@ json::Value toJSON(const AddressSpaceInfo &data) {
   // Only sent when set, so other servers' replies stay the same.
   if (data.is_pointee_default)
     object.try_emplace("is_pointee_default", true);
+  if (data.null_address != 0)
+    object.try_emplace("null_address", data.null_address);
   return json::Value(std::move(object));
 }
 

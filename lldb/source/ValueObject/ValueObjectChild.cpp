@@ -12,6 +12,7 @@
 #include "lldb/Symbol/CompilerType.h"
 #include "lldb/Target/ExecutionContext.h"
 #include "lldb/Target/Process.h"
+#include "lldb/Utility/AddressSpace.h"
 #include "lldb/Utility/Flags.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
@@ -101,17 +102,24 @@ LazyBool ValueObjectChild::CanUpdateWithInvalidExecutionContext() {
                this->ValueObject::CanUpdateWithInvalidExecutionContext());
 }
 
-/// Whether address 0 in \a address_space is a null pointer. It is in the
-/// default address space and in the process's default pointee address space,
-/// such as AMDGPU's generic address space; in others, such as AMDGPU private
-/// and local memory, 0 is a valid offset.
-static bool IsNullAddressSpace(ValueObject &parent,
-                               lldb::addr_space_t address_space) {
+/// Whether \a address in \a address_space is a null pointer: 0 in the default
+/// address space, else the null address the process reports for the address
+/// space, such as 0xFFFFFFFF in AMDGPU local and private memory, where 0 is a
+/// valid offset.
+static bool IsNullPointer(ValueObject &parent, lldb::addr_t address,
+                          lldb::addr_space_t address_space) {
   if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID)
-    return true;
+    return address == 0;
   lldb::ProcessSP process_sp = parent.GetProcessSP();
-  return process_sp &&
-         process_sp->GetDefaultPointeeAddressSpace() == address_space;
+  if (!process_sp)
+    return false;
+  llvm::Expected<AddressSpaceInfo> address_space_info =
+      process_sp->GetAddressSpaceInfo(address_space);
+  if (!address_space_info) {
+    llvm::consumeError(address_space_info.takeError());
+    return false;
+  }
+  return address == address_space_info->null_address;
 }
 
 /// The address of \a parent's pointee, a pointer into \a address_space, and
@@ -190,7 +198,7 @@ bool ValueObjectChild::UpdateValue() {
         lldb::addr_t addr = m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS);
         if (addr == LLDB_INVALID_ADDRESS) {
           m_error = Status::FromErrorString("parent address is invalid.");
-        } else if (addr == 0 && IsNullAddressSpace(*parent, address_space)) {
+        } else if (IsNullPointer(*parent, addr, address_space)) {
           m_error = Status::FromErrorString("parent is NULL");
         } else {
           // If a bitfield doesn't fit into the child_byte_size'd window at

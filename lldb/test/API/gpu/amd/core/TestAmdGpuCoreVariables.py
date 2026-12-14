@@ -203,3 +203,41 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
         data = var.GetData()
         self.assertTrue(data.IsValid())
         self.assertGreater(data.GetByteSize(), 0)
+
+    @skipIfRemote
+    def test_wave0_null_pointers(self):
+        """Each address space has its own null pointer."""
+        gpu_target, gpu_process = self.load_core()
+        frame = self.get_wave(gpu_process, 0).GetFrameAtIndex(0)
+        cpu_target = self.dbg.GetTargetAtIndex(0)
+        self.assertNotEqual(cpu_target, gpu_target)
+
+        # The GPU target's types can't name an address space, so make the
+        # pointer types in the CPU target.
+        def read_pointee(qualifier, address):
+            pointer_type = cpu_target.EvaluateExpression(f"({qualifier} int *)0")
+            self.assertSuccess(pointer_type.GetError(), f"({qualifier} int *)0")
+            data = lldb.SBData.CreateDataFromUInt64Array(
+                lldb.eByteOrderLittle, 8, [address]
+            )
+            # Any value in the GPU frame gives the pointer its thread.
+            pointer = frame.FindVariable("tid").CreateValueFromData(
+                "pointer", data, pointer_type.GetType()
+            )
+            return pointer.Dereference()
+
+        local = "__attribute__((address_space(3)))"
+        private = "__attribute__((address_space(5)))"
+        # A null pointer is 0 in generic memory and 0xFFFFFFFF in local and
+        # private memory.
+        for qualifier, address in [("", 0), (local, 0xFFFFFFFF), (private, 0xFFFFFFFF)]:
+            self.assertIn(
+                "parent is NULL",
+                str(read_pointee(qualifier, address).GetError()),
+                f"*({qualifier} int *){address:#x}",
+            )
+        # 0 is a valid offset in local and private memory.
+        for qualifier in [local, private]:
+            self.assertSuccess(
+                read_pointee(qualifier, 0).GetError(), f"*({qualifier} int *)0"
+            )

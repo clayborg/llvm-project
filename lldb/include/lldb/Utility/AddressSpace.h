@@ -48,6 +48,9 @@ struct AddressSpaceInfo {
   /// address in it. Addresses in the default address space name the same
   /// memory in it. At most one address space of a process sets this.
   bool is_pointee_default = false;
+  /// The value of a null pointer into this address space, such as 0xFFFFFFFF
+  /// in AMDGPU local and private memory, where 0 is a valid offset.
+  lldb::addr_t null_address = 0;
 };
 
 bool fromJSON(const llvm::json::Value &value, AddressSpaceInfo &data,
