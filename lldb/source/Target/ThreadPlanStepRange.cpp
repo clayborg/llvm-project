@@ -328,10 +328,10 @@ void ThreadPlanStepRange::ClearStaleNextBranchBreakpoint() {
   if (!m_next_branch_bp_sp || m_next_branch_bp_stop_id == m_process.GetStopID())
     return;
 
-  // When another warp hits the breakpoint, the stepping lane may already be
-  // at the same address. Keep the breakpoint so this lane hits it on resume.
+  // Another thread may have stopped the process before this thread hit
+  // its breakpoint. Keep the breakpoint so this thread hits it on resume.
   Thread &thread = GetThread();
-  if (thread.GetSIMD() && thread.GetIsActive()) {
+  if (thread.GetIsActive()) {
     BreakpointLocationSP location = m_next_branch_bp_sp->GetLocationAtIndex(0);
     addr_t pc = thread.GetRegisterContext()->GetPC();
     if (thread.IsStoppedAtUnexecutedBreakpoint(pc) && location &&
@@ -347,9 +347,8 @@ void ThreadPlanStepRange::ClearNextBranchBreakpointExplainedStop() {
 }
 
 bool ThreadPlanStepRange::SetNextBranchBreakpoint() {
-  // Stop processing can call this before GetPlanRunState().  Invalidate a
-  // breakpoint from an earlier stop so we compute a replacement from the
-  // current PC instead of treating the stale pointer as reusable.
+  // Stop processing can call this before GetPlanRunState(). Check for a
+  // stale breakpoint here too so we can replace it using the current PC.
   ClearStaleNextBranchBreakpoint();
   if (m_next_branch_bp_sp)
     return true;
@@ -516,7 +515,7 @@ bool ThreadPlanStepRange::NextRangeBreakpointExplainsStop(
 bool ThreadPlanStepRange::WillStop() { return true; }
 
 StateType ThreadPlanStepRange::GetPlanRunState() {
-  // Never let a breakpoint cached before an intervening stop select running.
+  // Check whether we can still run to the cached breakpoint.
   ClearStaleNextBranchBreakpoint();
   if (m_next_branch_bp_sp)
     return eStateRunning;
