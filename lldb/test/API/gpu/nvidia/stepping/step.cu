@@ -177,6 +177,19 @@ __global__ void OtherWarp(unsigned *output, volatile unsigned *release,
   output[threadIdx.x] += 1; // after waiting for the other warp
 }
 
+// The debugger releases warp 1 after warp 0 stops at the shared call.
+// Warp 0 can return from that call only after warp 1 passes it.
+__global__ void SharedBreakpoint(volatile unsigned *release) {
+  unsigned warp = threadIdx.x / 32;
+  if (warp == 1)
+    WaitFor(release, 1);
+  // A runtime-indexed local gives the caller a distinct stack frame.
+  volatile unsigned until[] = {2, 1};
+  WaitFor(release, until[warp]); // shared call
+  if (threadIdx.x == 32)         // after shared call
+    *release = 2;
+}
+
 // Each warp waits for its own phase. Both the kernel and the callee index
 // local arrays at runtime so the debugger can distinguish their stack frames.
 enum : unsigned { Waiting, SecondWarpPassed, HostAcknowledged, Failed };
@@ -260,6 +273,8 @@ int main(int argc, char **argv) {
     SourceSteps<<<1, 32>>>(output);
   else if (strcmp(kernel, "leaf") == 0)
     CallsLeaf<<<1, 32>>>(output);
+  else if (strcmp(kernel, "shared-breakpoint") == 0)
+    SharedBreakpoint<<<1, 64>>>(output + 64);
   else if (strcmp(kernel, "host-resume") == 0) {
     if (!RunHostResume(output + 64))
       return 1;

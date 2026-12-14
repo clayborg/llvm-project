@@ -357,6 +357,35 @@ class TestNVGPUSourceStepping(SteppingTestCase):
         self.continue_gpu_to_exit()
 
     @skipUnlessNVGPU(WARP_STEPPING)
+    def test_other_warp_hits_same_breakpoint_during_next(self):
+        """A step off a shared breakpoint stops when the second warp hits it.
+        Continuing completes the first warp's step over the call."""
+        breakpoint, thread = self.run_to_kernel_breakpoint(
+            "shared-breakpoint", "// shared call", keep_breakpoint=True
+        )
+        self.assertLess(self.thread_coords(thread)[1][0], 32)
+        pc = thread.frame[0].GetPC()
+        release = self.read_int_variable(thread.frame[0], "release")
+        self.memory_roundtrip(release, "global", 0, 1, thread)
+
+        step = self.start_gpu_step_over(thread)
+        self.wait_for_gpu_step(step)
+        self.assert_step_interrupted(thread, step)
+        stopped = self.assert_gpu_stop_at_breakpoint(breakpoint)
+        selected = self.gpu_process.GetSelectedThread()
+        self.assertIn(selected.GetThreadID(), [t.GetThreadID() for t in stopped])
+        self.assertGreaterEqual(self.thread_coords(selected)[1][0], 32)
+        self.assertEqual(selected.frame[0].GetPC(), pc)
+
+        self.continue_gpu_until_stop_reason(
+            lldb.eStopReasonPlanComplete, max_continues=1
+        )
+        self.assert_gpu_step_complete(
+            thread, step, line_number(SOURCE, "// after shared call")
+        )
+        self.continue_gpu_to_exit()
+
+    @skipUnlessNVGPU(WARP_STEPPING)
     def test_breakpoint_in_other_warp_stops_next(self):
         """While a `next` runs the GPU, another warp that hits a breakpoint
         stops the step, and the stop reports the breakpoint. A `continue` then
