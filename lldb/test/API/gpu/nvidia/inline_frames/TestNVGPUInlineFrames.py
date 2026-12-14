@@ -1,6 +1,7 @@
 """
 Test the inlined frames of a GPU core whose cubin has only a line table
-(-lineinfo), with NVIDIA's line-table inline information.
+(-lineinfo), which describes inlined calls with NVIDIA's encoding of the
+context and function_name registers of DWARF issue 140906.1.
 """
 
 import lldb

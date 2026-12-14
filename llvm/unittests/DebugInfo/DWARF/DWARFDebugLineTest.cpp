@@ -863,16 +863,17 @@ TEST_F(DebugLineBasicFixture, CallbackUsedForUnterminatedSequence) {
   EXPECT_EQ((*ExpectedLineTable)->Sequences.size(), 1u);
 }
 
-// The NVIDIA inline opcodes are decoded the way cuda-gdb decodes them: the
-// context counts the rows of the sequence, the current row included, and the
-// context and function name registers reset at the end of each sequence.
-TEST_F(DebugLineBasicFixture, ParserDecodesNVIDIAInlineInfo) {
+// NVIDIA's inline opcodes set the context and function_name registers of DWARF
+// issue 140906.1 (two-level line tables). The registers are 0 at the start of
+// each sequence, and only the inline opcodes change them. NVIDIA numbers the
+// rows of each sequence from 1, and only an earlier row is a calling context.
+TEST_F(DebugLineBasicFixture, ParserDecodesInlineRegisters) {
   if (!setupGenerator())
     GTEST_SKIP();
 
   LineTable &LT = Gen->addLineTable();
   LT.addExtendedOpcode(9, DW_LNE_set_address, {{0x1000, LineTable::Quad}});
-  // Row 0 is not inlined.
+  // Row 0 is not part of an inlined call.
   LT.addStandardOpcode(DW_LNS_copy, {});
   // Row 1 is called from row 0.
   LT.addExtendedOpcode(3, DW_LNE_NVIDIA_inlined_call,
@@ -883,20 +884,22 @@ TEST_F(DebugLineBasicFixture, ParserDecodesNVIDIAInlineInfo) {
   LT.addExtendedOpcode(2, DW_LNE_NVIDIA_set_function_name,
                        {{9, LineTable::ULEB}});
   LT.addStandardOpcode(DW_LNS_copy, {});
-  // Row 3 names itself, which cuda-gdb accepts.
+  // Row 3 comes from a special opcode, which keeps both registers.
+  LT.addByte(0x20);
+  // Row 4 names itself, so it has no calling context row.
   LT.addExtendedOpcode(3, DW_LNE_NVIDIA_inlined_call,
-                       {{4, LineTable::ULEB}, {7, LineTable::ULEB}});
+                       {{5, LineTable::ULEB}, {7, LineTable::ULEB}});
   LT.addStandardOpcode(DW_LNS_copy, {});
-  // Row 4 names a row past it, which cuda-gdb ignores.
+  // Row 5 names a later row, so it has no calling context row either.
   LT.addExtendedOpcode(3, DW_LNE_NVIDIA_inlined_call,
-                       {{6, LineTable::ULEB}, {7, LineTable::ULEB}});
+                       {{7, LineTable::ULEB}, {7, LineTable::ULEB}});
   LT.addStandardOpcode(DW_LNS_copy, {});
-  // Row 5 ends the sequence.
+  // Row 6 ends the sequence.
   LT.addExtendedOpcode(1, DW_LNE_end_sequence, {});
   LT.addExtendedOpcode(9, DW_LNE_set_address, {{0x2000, LineTable::Quad}});
-  // Row 6 starts with reset registers.
+  // Row 7 starts the next sequence with both registers 0.
   LT.addStandardOpcode(DW_LNS_copy, {});
-  // Row 7 is called from row 6: contexts count from the sequence start.
+  // Row 8 is called from row 7: rows are numbered from the sequence start.
   LT.addExtendedOpcode(3, DW_LNE_NVIDIA_inlined_call,
                        {{1, LineTable::ULEB}, {7, LineTable::ULEB}});
   LT.addStandardOpcode(DW_LNS_copy, {});
@@ -908,23 +911,22 @@ TEST_F(DebugLineBasicFixture, ParserDecodesNVIDIAInlineInfo) {
                                                     nullptr, RecordRecoverable);
   ASSERT_THAT_EXPECTED(ExpectedLineTable, Succeeded());
   const DWARFDebugLine::LineTable &Table = **ExpectedLineTable;
-  EXPECT_FALSE(Table.Prologue.NVIDIADebugStrBase);
-  ASSERT_EQ(Table.Rows.size(), 9u);
-  ASSERT_EQ(Table.NVIDIAInlineRows.size(), Table.Rows.size());
-  EXPECT_EQ(Table.getNVIDIAInlineInfo(9), nullptr);
+  EXPECT_FALSE(Table.Prologue.FunctionNameBase);
+  ASSERT_EQ(Table.Rows.size(), 10u);
+  ASSERT_EQ(Table.InlineRows.size(), Table.Rows.size());
+  EXPECT_EQ(Table.getInlineInfo(10), nullptr);
 
   struct {
     uint64_t Context;
     uint64_t FunctionNameOffset;
     std::optional<uint32_t> CallSiteRow;
-  } Expected[] = {
-      {0, 0, std::nullopt}, {1, 7, 0u},           {1, 9, 0u},
-      {4, 7, 3u},           {6, 7, std::nullopt}, {0, 0, std::nullopt},
-      {0, 0, std::nullopt}, {1, 7, 6u},           {0, 0, std::nullopt}};
+  } Expected[] = {{0, 0, std::nullopt}, {1, 7, 0u},           {1, 9, 0u},
+                  {1, 9, 0u},           {5, 7, std::nullopt}, {7, 7, std::nullopt},
+                  {0, 0, std::nullopt}, {0, 0, std::nullopt}, {1, 7, 7u},
+                  {0, 0, std::nullopt}};
   for (uint32_t I = 0; I != Table.Rows.size(); ++I) {
     SCOPED_TRACE("row " + std::to_string(I));
-    const DWARFDebugLine::LineTable::NVIDIAInlineInfo *Info =
-        Table.getNVIDIAInlineInfo(I);
+    const DWARFDebugLine::LineTable::InlineInfo *Info = Table.getInlineInfo(I);
     ASSERT_NE(Info, nullptr);
     EXPECT_EQ(Info->Context, Expected[I].Context);
     EXPECT_EQ(Info->FunctionNameOffset, Expected[I].FunctionNameOffset);
@@ -932,8 +934,8 @@ TEST_F(DebugLineBasicFixture, ParserDecodesNVIDIAInlineInfo) {
   }
 }
 
-// A table without the NVIDIA inline opcodes keeps no inline information.
-TEST_F(DebugLineBasicFixture, ParserKeepsNoNVIDIAInlineInfoWithoutOpcodes) {
+// A table that never sets the inline registers keeps no inline information.
+TEST_F(DebugLineBasicFixture, ParserKeepsNoInlineInfoWithoutOpcodes) {
   if (!setupGenerator())
     GTEST_SKIP();
 
@@ -947,8 +949,8 @@ TEST_F(DebugLineBasicFixture, ParserKeepsNoNVIDIAInlineInfoWithoutOpcodes) {
   auto ExpectedLineTable = Line.getOrParseLineTable(LineData, 0, *Context,
                                                     nullptr, RecordRecoverable);
   ASSERT_THAT_EXPECTED(ExpectedLineTable, Succeeded());
-  EXPECT_TRUE((*ExpectedLineTable)->NVIDIAInlineRows.empty());
-  EXPECT_EQ((*ExpectedLineTable)->getNVIDIAInlineInfo(0), nullptr);
+  EXPECT_TRUE((*ExpectedLineTable)->InlineRows.empty());
+  EXPECT_EQ((*ExpectedLineTable)->getInlineInfo(0), nullptr);
 }
 
 struct AdjustAddressFixtureBase : public CommonFixture {

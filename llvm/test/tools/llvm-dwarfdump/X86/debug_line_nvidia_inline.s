@@ -1,12 +1,14 @@
-## Check that llvm-dwarfdump decodes NVIDIA's inline extensions to the line
-## table the way cuda-gdb does:
-##   - a 4-byte .debug_str offset after the file name table, the base of the
-##     inlined function names;
-##   - DW_LNE_NVIDIA_inlined_call (0x90): context and function name (ULEB128);
-##   - DW_LNE_NVIDIA_set_function_name (0x91): function name (ULEB128).
-## The context is the 1-based index, within the sequence and counting the row
-## itself, of the row whose file and line are the call site. Both registers
-## persist until changed and reset at the end of a sequence.
+## Check that llvm-dwarfdump decodes NVIDIA's encoding of the inline registers
+## of DWARF issue 140906.1 (two-level line tables):
+##   - DW_LNE_NVIDIA_inlined_call (0x90), DW_LNS_inlined_call in the proposal:
+##     sets the context and function_name registers (ULEB128 each);
+##   - DW_LNE_NVIDIA_set_function_name (0x91), DW_LNE_set_function_name in the
+##     proposal: sets the function_name register (ULEB128);
+##   - a 4-byte .debug_str offset after the file name table, which function
+##     names are relative to.
+## The context is the number of the row that is the calling context, counted
+## from 1 within the sequence. Only an earlier row can be one. Both registers
+## are 0 at the start of each sequence and only the inline opcodes change them.
 
 # RUN: llvm-mc -filetype=obj -triple=x86_64-pc-linux %s -o %t.o
 # RUN: llvm-dwarfdump --debug-line %t.o 2>&1 \
@@ -18,7 +20,7 @@
 # CHECK-NEXT:            name: "inl.cu"
 # CHECK:      file_names[  2]:
 # CHECK-NEXT:            name: "inl.cuh"
-# CHECK:      nvidia_debug_str_base: 0x00000007
+# CHECK:      function_name_base: 0x00000007
 
 # CHECK:      0x0000000000001000      7      0      1
 # CHECK-NEXT: 0x0000000000001010      8      0      1
@@ -30,9 +32,9 @@
 # CHECK-NEXT:   inlined: _Z3midPi (context 3, called from file 2 line 5 column 0)
 # CHECK-NEXT: 0x0000000000001040      9      0      1
 # CHECK-NEXT: 0x0000000000001050     10      0      1
-# CHECK-NEXT:   inlined: _Z4leafPi (context 7, called from file 1 line 10 column 0)
+# CHECK-NEXT:   inlined: _Z4leafPi (context 7, not an earlier row)
 # CHECK-NEXT: 0x0000000000001060     11      0      1
-# CHECK-NEXT:   inlined: _Z4leafPi (context 99, out of range)
+# CHECK-NEXT:   inlined: _Z4leafPi (context 99, not an earlier row)
 # CHECK-NEXT: 0x0000000000001070     11      0      1 {{.*}} end_sequence
 # CHECK-NEXT: 0x0000000000002000     20      0      1
 # CHECK-NEXT: 0x0000000000002010     21      0      2
@@ -73,7 +75,7 @@
   .asciz "inl.cuh"                  # file_names[2]
   .byte 1, 0, 0
   .byte 0
-  .long .Lnames - .Lstr_start       # NVIDIA .debug_str base
+  .long .Lnames - .Lstr_start       # function name base
 .Lheader_end:
 
 ## First sequence.

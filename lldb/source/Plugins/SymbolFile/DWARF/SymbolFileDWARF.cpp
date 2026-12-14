@@ -329,9 +329,10 @@ struct lldb_private::plugin::dwarf::StandaloneDWARFLineTableInfo {
   DWARFDebugAranges aranges;
 
   bool HasLineTables();
-  /// True if a line table carries NVIDIA inline information, which is when
-  /// functions and inlined blocks are created from it.
-  bool HasNVIDIAInlineInfo();
+  /// True if a line table describes inlined calls with the context and
+  /// function_name registers of DWARF issue 140906.1 (two-level line tables),
+  /// which is when functions and inlined blocks are created from it.
+  bool HasInlineInfo();
   uint32_t CalculateNumCompileUnits() const;
   CompUnitSP ParseCompileUnitAtIndex(uint32_t cu_idx);
   bool ParseLineTable(CompileUnit &comp_unit);
@@ -487,9 +488,9 @@ StandaloneDWARFLineTableInfo::GetAranges(lldb::addr_t first_code_address) {
   return aranges;
 }
 
-bool StandaloneDWARFLineTableInfo::HasNVIDIAInlineInfo() {
+bool StandaloneDWARFLineTableInfo::HasInlineInfo() {
   return llvm::any_of(line_tables, [](LineTableEntry &entry) {
-    return entry.line_table && !entry.line_table->NVIDIAInlineRows.empty();
+    return entry.line_table && !entry.line_table->InlineRows.empty();
   });
 }
 
@@ -589,13 +590,13 @@ size_t StandaloneDWARFLineTableInfo::ParseFunctions(CompileUnit &comp_unit) {
     return 0;
   std::vector<FunctionEntry> &functions = m_functions[cu_idx];
 
-  // Only a table with NVIDIA inline information needs functions to hang its
-  // inlined blocks on; other line-table-only objects keep resolving through
-  // their symbols alone.
+  // Only a table with inlined calls needs functions to hang its inlined
+  // blocks on; other line-table-only objects keep resolving through their
+  // symbols alone.
   const llvm::DWARFDebugLine::LineTable *line_table = GetLineTable(cu_idx);
   ModuleSP module_sp = comp_unit.GetModule();
   Symtab *symtab = module_sp ? module_sp->GetSymtab() : nullptr;
-  if (!line_table || line_table->NVIDIAInlineRows.empty() || !symtab)
+  if (!line_table || line_table->InlineRows.empty() || !symtab)
     return 0;
   if (m_symfile.m_first_code_address == LLDB_INVALID_ADDRESS)
     m_symfile.InitializeFirstCodeAddress();
@@ -647,28 +648,31 @@ FunctionSP StandaloneDWARFLineTableInfo::FindFunction(CompileUnit &comp_unit,
   return {};
 }
 
-/// Build the inlined blocks of \p func from NVIDIA's line-table inline
-/// information (DW_LNE_NVIDIA_inlined_call), with every level of inlining.
+/// Build the inlined blocks of \p func from the inlined calls in its line
+/// table, with every level of inlining.
 ///
-/// The code at an address belongs to the last row there, as in LLDB's line
-/// table. A row with a context is code of an inlined function, and its context
-/// names the call-site row. That row's own context names the next call site
-/// out, and so on, up to a row without a context, which is code of \p func.
-/// Each inlined function gets one block per call-site row, inside the block of
-/// its caller, so a row's code is in every block of its chain.
+/// The line table follows DWARF issue 140906.1 (two-level line tables) with
+/// no actuals table, so each row is a logical statement. The code at an
+/// address belongs to the last row there, as in LLDB's line table. A row with
+/// a context is part of an inlined call: its function_name register names the
+/// inlined function, and its context names its calling context, the row of
+/// the call site. That row's own context names the next call site out, and so
+/// on, up to a row without a context, which is code of \p func. Each inlined
+/// function gets one block per call-site row, inside the block of its caller,
+/// so a row's code is in every block of its chain.
 ///
-/// In some cubins a row's context is the row itself or a later row, so
-/// following contexts as given can loop forever. Contexts are followed only to
-/// earlier rows: every step goes back in the sequence, so the walk always ends.
-/// When a row's context isn't an earlier row, its caller is unknown, and its
-/// inlined function gets a block directly in \p func, without a call site.
+/// The line table gives a row a call-site row only if its context is an
+/// earlier row, so every step goes back in the sequence and the walk always
+/// ends. Some cubins give a row itself as its context. That row's caller is
+/// unknown, and its inlined function gets a block directly in \p func, without
+/// a call site.
 size_t StandaloneDWARFLineTableInfo::ParseBlocksRecursive(Function &func) {
   CompileUnit *comp_unit = func.GetCompileUnit();
   if (!comp_unit)
     return 0;
   const llvm::DWARFDebugLine::LineTable *line_table =
       GetLineTable(comp_unit->GetID());
-  if (!line_table || line_table->NVIDIAInlineRows.empty())
+  if (!line_table || line_table->InlineRows.empty())
     return 0;
   AddressRanges func_ranges = func.GetAddressRanges();
   if (func_ranges.empty())
@@ -683,22 +687,20 @@ size_t StandaloneDWARFLineTableInfo::ParseBlocksRecursive(Function &func) {
   const DWARFDataExtractor &strings =
       m_symfile.GetDWARFContext().getOrLoadStrData();
   const uint64_t string_base =
-      line_table->Prologue.NVIDIADebugStrBase.value_or(0);
+      line_table->Prologue.FunctionNameBase.value_or(0);
   // The inlined function that row \p row is code of, or null if the row isn't
-  // inlined or the name isn't in .debug_str.
+  // part of an inlined call or the name isn't in .debug_str.
   auto inlined_function = [&](uint32_t row) -> const char * {
-    const auto *info = line_table->getNVIDIAInlineInfo(row);
+    const auto *info = line_table->getInlineInfo(row);
     if (!info || info->Context == 0)
       return nullptr;
     lldb::offset_t offset = string_base + info->FunctionNameOffset;
     return strings.GetCStr(&offset);
   };
-  // The call-site row of \p row, if it is an earlier row of the sequence.
+  // The call-site row of \p row, always an earlier row of the sequence.
   auto call_site_row = [&](uint32_t row) -> std::optional<uint32_t> {
-    const auto *info = line_table->getNVIDIAInlineInfo(row);
-    if (info && info->CallSiteRow && *info->CallSiteRow < row)
-      return info->CallSiteRow;
-    return std::nullopt;
+    const auto *info = line_table->getInlineInfo(row);
+    return info ? info->CallSiteRow : std::nullopt;
   };
 
   const SupportFileList &support_files = comp_unit->GetSupportFiles();
@@ -1156,9 +1158,9 @@ uint32_t SymbolFileDWARF::CalculateAbilities() {
         // A standalone line table still supplies enough information to create
         // compile units, even though there are no DIEs backing them.
         abilities |= CompileUnits | LineTables;
-        // NVIDIA's line-table inline information adds inlined blocks, on
-        // functions made from the symbol table.
-        if (info->HasNVIDIAInlineInfo())
+        // Inlined calls in the line table add inlined blocks, on functions
+        // made from the symbol table.
+        if (info->HasInlineInfo())
           abilities |= Functions | Blocks;
       }
     }
