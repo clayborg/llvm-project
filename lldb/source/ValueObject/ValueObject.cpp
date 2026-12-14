@@ -646,6 +646,16 @@ bool ValueObject::GetSummaryAsCString(std::string &destination,
   return GetSummaryAsCString(GetSummaryFormat().get(), destination, options);
 }
 
+/// The value of \a pointer as an address in its pointee's address space.
+/// GetPointerValue() rejects a pointer into an address space without a flat
+/// aperture, such as AMDGPU local or private memory named by the pointer's
+/// type, so take such a pointer's value as stored.
+static ValueObject::AddrAndType GetPointeeSpaceAddress(ValueObject &pointer) {
+  return pointer.GetChildAddressSpace() == LLDB_DEFAULT_ADDRESS_SPACE_ID
+             ? pointer.GetPointerValue()
+             : pointer.GetUnmappedPointerValue();
+}
+
 bool ValueObject::IsCStringContainer(bool check_pointer) {
   CompilerType pointee_or_element_compiler_type;
   const Flags type_flags(GetTypeInfo(&pointee_or_element_compiler_type));
@@ -657,7 +667,7 @@ bool ValueObject::IsCStringContainer(bool check_pointer) {
     return true;
   if (type_flags.Test(eTypeIsArray))
     return true;
-  addr_t cstr_address = GetPointerValue().address;
+  addr_t cstr_address = GetPointeeSpaceAddress(*this).address;
   return (cstr_address != LLDB_INVALID_ADDRESS);
 }
 
@@ -711,10 +721,7 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
     const lldb::addr_space_t address_space =
         is_pointer_type ? GetChildAddressSpace() : GetAddressSpace();
     auto [addr, addr_type] =
-        is_pointer_type ? (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID
-                               ? GetPointerValue()
-                               : GetUnmappedPointerValue())
-                        : GetAddressOf(true);
+        is_pointer_type ? GetPointeeSpaceAddress(*this) : GetAddressOf(true);
 
     switch (addr_type) {
     case eAddressTypeFile: {
@@ -962,8 +969,9 @@ ValueObject::ReadPointedString(lldb::WritableDataBufferSP &buffer_sp,
       }
       cstr_address = GetAddressOf(true);
     } else {
-      // We have a pointer
-      cstr_address = GetPointerValue();
+      // We have a pointer; GetPointeeData() reads in its pointee's address
+      // space.
+      cstr_address = GetPointeeSpaceAddress(*this);
     }
 
     if (cstr_address.address == 0 ||

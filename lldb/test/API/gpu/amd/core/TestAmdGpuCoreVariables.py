@@ -217,3 +217,25 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
             ("shared_str_ptr", '"ABCDEFG"'),
         ]:
             self.assertEqual(frame.FindVariable(name).GetSummary(), expected, name)
+
+        cpu_target = self.dbg.GetTargetAtIndex(0)
+        self.assertNotEqual(cpu_target, gpu_target)
+
+        # Through pointers whose type names the string's address space. The
+        # GPU target's types can't name an address space, so make the pointer
+        # types in the CPU target.
+        for name, qualifier, expected in [
+            ("thread_str", "__attribute__((address_space(5)))", '"abcdefg"'),
+            ("shared_str", "__attribute__((address_space(3)))", '"ABCDEFG"'),
+        ]:
+            pointer_type = cpu_target.EvaluateExpression(f"({qualifier} char *)0")
+            self.assertSuccess(pointer_type.GetError(), f"({qualifier} char *)0")
+            data = lldb.SBData.CreateDataFromUInt64Array(
+                lldb.eByteOrderLittle, 8, [frame.FindVariable(name).GetLoadAddress()]
+            )
+            pointer = frame.FindVariable("tid").CreateValueFromData(
+                "pointer", data, pointer_type.GetType()
+            )
+            self.assertEqual(
+                pointer.GetSummary(), expected, f"({qualifier} char *){name}"
+            )
