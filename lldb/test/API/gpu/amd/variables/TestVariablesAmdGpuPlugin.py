@@ -158,12 +158,52 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
         # shared_ptr points to shared_array[5] in shared memory.
         self.check_variable(lane_1, "*shared_ptr", "*(shared_ptr) = 5")
 
-        # Private and shared memory aren't host memory: a plain read of a
-        # pointer's generic address fails instead of returning zeros.
+        # &x is the generic address a pointer to x holds, and reading that
+        # address in the generic address space reads x.
         frame = lane_1.GetFrameAtIndex(0)
-        for pointer in ["thread_ptr", "shared_ptr"]:
-            address = frame.FindVariable(pointer).GetValueAsUnsigned()
+        for pointer, array, index, expected in [
+            ("thread_ptr", "thread_array", 2, 3),
+            ("shared_ptr", "shared_array", 5, 5),
+        ]:
+            address = (
+                frame.FindVariable(array).GetChildAtIndex(index).AddressOf()
+            ).GetValueAsUnsigned()
+            self.assertEqual(
+                address,
+                frame.FindVariable(pointer).GetValueAsUnsigned(),
+                f"&{array}[{index}] == {pointer}",
+            )
+            error = lldb.SBError()
+            generic = self.gpu_process.GetAddressSpaceID("generic", error)
+            self.assertSuccess(error, "generic address space")
+            data = self.gpu_process.ReadMemory(
+                lldb.SBProcessAddress(address, generic, lane_1), 4, error
+            )
+            self.assertSuccess(error, f"read &{array}[{index}] as generic")
+            self.assertEqual(int.from_bytes(data, "little"), expected)
+            # Private and shared memory aren't host memory: a plain read of
+            # their generic address fails instead of returning zeros.
             self.expect(f"memory read -s 4 -c 1 {address:#x}", error=True)
+
+        # Dereferencing &x reads x.
+        self.check_variable(lane_1, "*&thread_array[2]", "*(&[2]) = 3")
+        self.check_variable(lane_1, "*&shared_array[5]", "*(&[5]) = 5")
+        self.check_variable(lane_1, "(&thread_struct)->y", "&thread_struct->y = 20")
+
+        # output is stored in private memory and points to global memory.
+        self.check_variable(lane_1, "**&output", "*(*(&output)) = 5000")
+
+        # A cast of &x still points to x.
+        uchar_ptr = self.gpu_target.GetBasicType(
+            lldb.eBasicTypeUnsignedChar
+        ).GetPointerType()
+        for array, index, expected in [("thread_array", 2, 3), ("shared_array", 5, 5)]:
+            element = frame.FindVariable(array).GetChildAtIndex(index)
+            pointee = element.AddressOf().Cast(uchar_ptr).Dereference()
+            self.assertSuccess(pointee.GetError(), f"(uchar *)&{array}[{index}]")
+            self.assertEqual(
+                pointee.GetValueAsUnsigned(), expected, f"*(uchar *)&{array}[{index}]"
+            )
 
         # Dereferencing a null pointer is an error, not a read of address 0.
         self.check_variable(lane_1, "*null_ptr", "*(null_ptr) = <parent is NULL>")

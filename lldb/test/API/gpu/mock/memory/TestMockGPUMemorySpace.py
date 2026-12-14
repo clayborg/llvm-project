@@ -145,6 +145,26 @@ class TestMockGPUMemorySpace(GpuTestCaseBase):
         self.assertSuccess(pointee.GetError(), f"*({thread_space} int *)0")
         self.assertEqual(pointee.GetData().ReadRawData(error, 0, 4), b"2222")
 
+    def test_convert_address_space(self):
+        """Test converting a "Thread" address to its "Global" address."""
+        self.select_gpu()
+        tid = self.mock_gpu_thread.GetThreadID()
+        self.expect(
+            "process plugin packet send "
+            f"qConvertAddressSpace:addr:10;from:2;to:1;tid:{tid:x};",
+            substrs=["response: 2000000000000010"],
+        )
+        # "Thread" addresses need a thread, and "Global" has no "Thread" address.
+        self.expect(
+            "process plugin packet send qConvertAddressSpace:addr:10;from:2;to:1;",
+            substrs=["response: E"],
+        )
+        self.expect(
+            "process plugin packet send "
+            f"qConvertAddressSpace:addr:10;from:1;to:2;tid:{tid:x};",
+            substrs=["response: E"],
+        )
+
     def test_cpu_process_rejects_gpu_memory_space_operations(self):
         """Test that CPU processes reject GPU memory space API calls."""
         error = lldb.SBError()

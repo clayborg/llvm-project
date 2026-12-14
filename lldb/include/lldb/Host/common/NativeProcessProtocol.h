@@ -125,6 +125,15 @@ public:
   virtual Status ReadMemory(const ProcessAddress &addr, void *buf, size_t size,
                             size_t &bytes_read) = 0;
 
+  /// Convert \a addr in address space \a from_space to the address of the
+  /// same memory in \a to_space. A thread-specific space is converted as
+  /// \a thread sees it.
+  virtual llvm::Expected<lldb::addr_t>
+  ConvertAddressSpace(lldb::addr_t addr, uint64_t from_space, uint64_t to_space,
+                      NativeThreadProtocol *thread) {
+    return llvm::createStringError("address space conversion not supported");
+  }
+
   Status ReadMemoryWithoutTrap(const ProcessAddress &addr, void *buf,
                                size_t size, size_t &bytes_read);
 

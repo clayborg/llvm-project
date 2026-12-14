@@ -196,6 +196,8 @@ public:
     // LLDB extension packets
     eServerPacketType_jLLDBSettings,
 
+    eServerPacketType_qConvertAddressSpace,
+
   };
 
   ServerPacketType GetServerPacketType() const;

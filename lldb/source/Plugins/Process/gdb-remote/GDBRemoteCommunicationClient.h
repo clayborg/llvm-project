@@ -491,6 +491,12 @@ public:
   Status WriteMemoryTags(lldb::addr_t addr, size_t len, int32_t type,
                          const std::vector<uint8_t> &tags);
 
+  /// Ask the server for the address in \a to_space of the memory at \a addr
+  /// in \a from_space, as thread \a tid sees it if it has a value.
+  llvm::Expected<lldb::addr_t>
+  ConvertAddressSpace(lldb::addr_t addr, uint64_t from_space, uint64_t to_space,
+                      std::optional<lldb::tid_t> tid);
+
   /// Use qOffsets to query the offset used when relocating the target
   /// executable. If successful, the returned structure will contain at least
   /// one value in the offsets field.

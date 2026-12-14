@@ -194,6 +194,10 @@ private:
       llvm::SmallVectorImpl<llvm::MutableArrayRef<uint8_t>> &memory_regions);
 
 public:
+  llvm::Expected<lldb::addr_t>
+  ConvertAddressSpace(const ProcessAddress &addr,
+                      lldb::addr_space_t to_space) override;
+
   Status
   WriteObjectFile(std::vector<ObjectFile::LoadableData> entries) override;
 
