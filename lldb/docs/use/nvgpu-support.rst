@@ -203,8 +203,8 @@ breakpoint while a kernel runs does the same.
 
 While the GPU process is stopped, lldb-server leaves the CUDA driver's events
 for when it resumes. A CPU thread that the driver holds until the debugger
-handles its event, such as one that creates a CUDA context or loads a module,
-waits until then.
+handles its event, such as one that creates a CUDA context or loads or unloads
+a module, waits until then.
 
 Attaching to a running CUDA application
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -282,10 +282,11 @@ faulted, in a live session and in a core file alike. The warp's other threads
 did not run the faulting instruction, so they have no stop reason, although
 their ``errorPC`` register holds the warp's error PC.
 
-Simulated module-load stops have no current GPU coordinate snapshot. Threads
-retained from an earlier real GPU stop are labeled ``CUDA thread coordinates
-unavailable`` until the next real GPU stop. These simulated stops are visible
-to the user when ``target.process.stop-on-sharedlibrary-events`` is ``true``.
+Simulated module-load stops, which LLDB also makes when the program unloads a
+module, have no current GPU coordinate snapshot. Threads retained from an
+earlier real GPU stop are labeled ``CUDA thread coordinates unavailable`` until
+the next real GPU stop. These simulated stops are visible to the user when
+``target.process.stop-on-sharedlibrary-events`` is ``true``.
 Only ``RZ``, ``URZ``, and PC remain readable. PC retains its previous
 value, or zero if no previous value is available. A thread's ``local``,
 ``param``, ``shared`` and ``generic`` memory cannot be read either.
@@ -395,6 +396,11 @@ the driver gave an address, such as its code, and not those it left at address
 
 A cubin that is not a valid ELF file becomes no module. lldb-server logs why to
 its ``gdb-remote plugin`` log channel.
+
+When the program unloads a cubin, with ``cuModuleUnload`` for example, or by
+destroying the CUDA context that the cubin belongs to, LLDB unloads the
+sections of the cubin's module. An address in the cubin's code then no longer
+resolves to the module. The module itself stays in the GPU target.
 
 Breakpoints in kernels
 ^^^^^^^^^^^^^^^^^^^^^^

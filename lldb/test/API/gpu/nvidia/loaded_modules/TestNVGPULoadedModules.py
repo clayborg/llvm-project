@@ -14,9 +14,10 @@ from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
 
 class TestNVGPULoadedModules(NVGPUTestCaseBase):
-    def test_stop_in_loaded_fatbin_and_ptx(self):
-        """Test stops in kernels from a fatbin and from PTX that the driver
-        compiles, both loaded with cuModuleLoad."""
+    def stop_in_fatbin_then_ptx(self):
+        """Stop in fatbin_kernel, and then in ptx_kernel, which the program
+        launches after it unloads the fatbin. Return the PC and the module of
+        fatbin_kernel's frame at the first stop."""
         self.build()
         # The program loads these from its working directory.
         for name in ["fatbin_kernel.fatbin", "ptx_kernel.ptx"]:
@@ -26,13 +27,15 @@ class TestNVGPULoadedModules(NVGPUTestCaseBase):
         fatbin_breakpoint = self.gpu_target.BreakpointCreateByName("fatbin_kernel")
         ptx_breakpoint = self.gpu_target.BreakpointCreateByName("ptx_kernel")
         self.continue_cpu_and_wait_for_gpu_to_stop()
-        thread = self.assert_gpu_stop_at_breakpoint(fatbin_breakpoint)[0]
+        frame = self.assert_gpu_stop_at_breakpoint(fatbin_breakpoint)[0].frame[0]
         self.assert_frame_at(
-            thread.frame[0],
+            frame,
             "fatbin_kernel",
             "fatbin_kernel.cu",
             "// breakpoint in fatbin_kernel",
         )
+        fatbin_pc = frame.GetPC()
+        fatbin_module = frame.GetModule()
 
         # The program unloads the fatbin before launching the PTX kernel.
         self.assertGreater(ptx_breakpoint.GetNumResolvedLocations(), 0)
@@ -42,6 +45,55 @@ class TestNVGPULoadedModules(NVGPUTestCaseBase):
             "ptx_kernel",
             "ptx_kernel.cu",
             "// breakpoint in ptx_kernel",
+        )
+        return fatbin_pc, fatbin_module
+
+    def loaded_section_names(self, sections):
+        """Return the names of `sections`, and of their subsections, that have
+        a load address in the GPU target."""
+        names = []
+        for section in sections:
+            if section.GetLoadAddress(self.gpu_target) != lldb.LLDB_INVALID_ADDRESS:
+                names.append(section.GetName())
+            # Iterating over a section gives its subsections.
+            names += self.loaded_section_names(section)
+        return names
+
+    def test_stop_in_loaded_fatbin_and_ptx(self):
+        """Test stops in kernels from a fatbin and from PTX that the driver
+        compiles, both loaded with cuModuleLoad. Once the program unloads the
+        fatbin, no address in the GPU target belongs to the fatbin's module."""
+        fatbin_pc, fatbin_module = self.stop_in_fatbin_then_ptx()
+        fatbin_name = fatbin_module.GetFileSpec().GetFilename()
+        # SBModule's != is false when the module on its left is not valid, so
+        # compare the names.
+        self.assertNotEqual(
+            self.gpu_target.ResolveLoadAddress(fatbin_pc)
+            .GetModule()
+            .GetFileSpec()
+            .GetFilename(),
+            fatbin_name,
+            f"module at fatbin_kernel's PC {fatbin_pc:#x} after the unload",
+        )
+        self.assertEqual(
+            self.loaded_section_names(fatbin_module.section_iter()),
+            [],
+            f"sections of {fatbin_name} that are loaded after the unload",
+        )
+
+    @expectedFailureAll(
+        "the GPU target keeps the module of a cubin that the program unloaded"
+    )
+    def test_unloaded_fatbin_leaves_gpu_target(self):
+        """Once the program unloads the fatbin, its module leaves the GPU
+        target, as a library's module leaves the CPU target once the program
+        closes the library."""
+        # Keep no SBModule here. The traceback of the expected failure would
+        # hold it, and tearDown fails when a module outlives the debugger.
+        name = self.stop_in_fatbin_then_ptx()[1].GetFileSpec().GetFilename()
+        self.assertFalse(
+            self.gpu_target.FindModule(lldb.SBFileSpec(name, False)).IsValid(),
+            f"{name} is a module of the GPU target after the unload",
         )
 
     @expectedFailureAll(
@@ -148,3 +200,54 @@ class TestNVGPULoadedModules(NVGPUTestCaseBase):
     @skipUnlessNVGPU(BREAKPOINT_HANDLES)
     def test_trap_after_context_destroy(self):
         self.check_trap_after_reload("reset")
+
+    def check_breakpoint_after_reload(self, mode):
+        """A line breakpoint in conditional_trap stops the first launch, and
+        stops the launch after the program loads the module again: after
+        cuModuleUnload in mode "unload", and in a new context in mode
+        "reset"."""
+        self.build()
+        lldbutil.install_to_target(self, self.getBuildArtifact("fatbin_kernel.fatbin"))
+        target = lldbutil.run_to_breakpoint_make_target(self, "a.out")
+        launch_info = target.GetLaunchInfo()
+        launch_info.SetArguments([mode], False)
+        target.SetLaunchInfo(launch_info)
+        breakpoint = self.run_to_gpu_line(
+            "fatbin_kernel.cu", "// breakpoint in the first image", target=target
+        )
+        threads = self.assert_gpu_stop_at_breakpoint(breakpoint)
+        self.assertEqual(
+            {self.thread_coords(thread)[0] for thread in threads},
+            {(0, 0, 0)},
+            "blocks at the first launch's stop",
+        )
+
+        # Only the second launch has a block 1.
+        threads = self.continue_gpu_until_breakpoint(breakpoint, max_continues=1)
+        self.assertIn(
+            (1, 0, 0),
+            {self.thread_coords(thread)[0] for thread in threads},
+            "blocks at the reloaded module's stop",
+        )
+        # Block 1 then runs the program's own breakpoint instruction.
+        self.gpu_target.DeleteAllBreakpoints()
+        self.assert_stopped_by_signal(
+            self.continue_gpu_until_stop_reason(lldb.eStopReasonSignal), "SIGTRAP"
+        )
+        self.continue_gpu_to_exit()
+
+    @expectedFailureAll(
+        "lldb keeps the breakpoint site of the unloaded module, so when the "
+        "module loads again at the same address it sends no breakpoint for "
+        "it, and the kernel runs past the line"
+    )
+    def test_breakpoint_after_module_unload(self):
+        self.check_breakpoint_after_reload("unload")
+
+    @expectedFailureAll(
+        "lldb keeps the breakpoint site of the unloaded module, so when the "
+        "module loads again at the same address it sends no breakpoint for "
+        "it, and the kernel runs past the line"
+    )
+    def test_breakpoint_after_context_destroy(self):
+        self.check_breakpoint_after_reload("reset")

@@ -40,8 +40,8 @@ namespace lldb_private::lldb_server {
 /// reply. The devices have a state of their own. The driver suspends every
 /// device when a thread hits a breakpoint or raises an exception, and when
 /// Interrupt asks it to, and reports the suspension with
-/// CUDBG_EVENT_ALL_DEVICES_SUSPENDED. A module load is reported as a dyld stop
-/// that leaves the devices running.
+/// CUDBG_EVENT_ALL_DEVICES_SUSPENDED. A module load or unload is reported as a
+/// dyld stop that leaves the devices running.
 ///
 /// LLDBServerPluginNVGPU::DrainSyncEvents handles the driver's events only
 /// while the GPU process runs, that is, while the client waits for a stop.
@@ -49,14 +49,16 @@ namespace lldb_private::lldb_server {
 /// Handling an event can report a stop, and over a stop that the client
 /// already has, it would rewrite that stop without telling the client. And
 /// acknowledgeSyncEvents acknowledges every event read so far, so the only way
-/// to keep an event unacknowledged, as a dyld stop keeps its module load to
-/// hold the CPU thread that loads the module, is to stop reading at it.
+/// to keep an event unacknowledged, as a dyld stop keeps its module load or
+/// unload to hold the CPU thread that loads or unloads the module, is to stop
+/// reading at it.
 ///
 /// Only a thread whose own event stopped the GPU reports a stop reason: a
-/// breakpoint, an exception, or dyld for the first thread at a module load.
-/// The other threads stopped because their device did, and report none, as
-/// the other threads of a stopped CPU process do. Tools act on each thread
-/// that has a reason: lldb-dap sends a stopped event for each, for example.
+/// breakpoint, an exception, or dyld for the first thread at a module load or
+/// unload. The other threads stopped because their device did, and report
+/// none, as the other threads of a stopped CPU process do. Tools act on each
+/// thread that has a reason: lldb-dap sends a stopped event for each, for
+/// example.
 ///
 /// The client takes the next stop after its interrupt for the answer,
 /// whatever its reason. When the suspension that Interrupt requested is the
@@ -430,11 +432,11 @@ public:
   std::optional<GPUDynamicLoaderResponse>
   GetGPUDynamicLoaderLibraryInfos(const GPUDynamicLoaderArgs &args) override;
 
-  /// \return true if there are new cubins since the last time they were
-  /// requested.
+  /// \return true if cubins were loaded or unloaded since the last time they
+  /// were requested.
   ///
-  /// Check whether new CUDA binary files (cubins) have been loaded since
-  /// the last query, indicating that dynamic libraries may need to be
+  /// Check whether CUDA binary files (cubins) have been loaded or unloaded
+  /// since the last query, indicating that dynamic libraries may need to be
   /// reported.
   ///
   /// \return
@@ -539,13 +541,29 @@ public:
   llvm::Error
   OnElfImageLoaded(const CUDBGEvent::cases_st::elfImageLoaded_st &event);
 
-  /// Forget installed sites when an ELF image or its entire context goes away.
+  /// Handle the unload of an ELF image, or of every image of a CUDA context
+  /// that is destroyed.
+  ///
+  /// Forgets the cubins and the breakpoint sites in their code, and queues
+  /// their unloads for the client, which makes HasUnreportedLibraries true. A
+  /// cubin that was skipped at its load leaves nothing to unload.
+  ///
+  /// \param[in] device
+  ///     The device that the cubins were loaded on.
+  ///
+  /// \param[in] context
+  ///     The CUDA context that the cubins belong to.
+  ///
+  /// \param[in] image_handle
+  ///     The driver's handle for the unloaded image, or std::nullopt for every
+  ///     image of the context.
   void OnCodeUnloaded(uint32_t device, uint64_t context,
                       std::optional<uint64_t> image_handle);
 
   /// Report a stop reason for the dynamic loader. This is used to notify the
-  /// client that it should fetch the new libraries. It uses a fake stop
-  /// as described in the comment for m_is_faking_a_stop_for_dyld.
+  /// client that it should fetch the libraries that were loaded or unloaded.
+  /// It uses a fake stop as described in the comment for
+  /// m_is_faking_a_stop_for_dyld.
   ///
   /// This creates a temporary stop state to allow the client to process
   /// dynamic library changes without suspending the devices.
@@ -713,10 +731,11 @@ private:
   /// version-specific API calls.
   nvgpu::CudbgApiVersion m_api_version;
 
-  /// The list of all the cubins loaded by the GPU.
+  /// The cubins that are loaded now, as they were reported to the client. A
+  /// request for the full list of libraries gets these.
   std::vector<GPUDynamicLoaderLibraryInfo> m_all_libraries;
-  /// The list of all the cubins loaded by the GPU that haven't been reported
-  /// to the client yet.
+  /// The loads and unloads of cubins that haven't been reported to the client
+  /// yet.
   std::vector<GPUDynamicLoaderLibraryInfo> m_unreported_libraries;
   /// The names given to cubins, so that no two cubins get the same one.
   nvgpu::CubinModuleNames m_cubin_names;
@@ -726,6 +745,10 @@ private:
     uint64_t context;
     uint64_t handle;
     llvm::AddressRanges code;
+    /// The pathname that the cubin was reported under. No other cubin of this
+    /// process gets it, so the client finds the cubin's module by this name
+    /// alone when the cubin is unloaded.
+    std::string unique_name;
   };
   std::vector<LoadedCubin> m_loaded_cubins;
 

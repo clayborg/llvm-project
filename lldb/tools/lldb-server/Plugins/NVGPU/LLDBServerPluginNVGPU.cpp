@@ -882,14 +882,26 @@ Error LLDBServerPluginNVGPU::DrainSyncEvents() {
       return Error::success();
     }
     case CUDBG_EVENT_ELF_IMAGE_UNLOADED: {
+      // Report the unload as a load is reported. The dyld stop also holds the
+      // CPU thread that unloads the image until the client has unloaded its
+      // module.
       const auto &image = event.cases.elfImageUnloaded;
       gpu->OnCodeUnloaded(image.dev, image.context, image.handle);
-      break;
+      // A cubin that was skipped at its load leaves nothing to unload.
+      if (!gpu->HasUnreportedLibraries())
+        break;
+      gpu->ReportDyldStop();
+      return Error::success();
     }
     case CUDBG_EVENT_CTX_DESTROY: {
+      // The driver sends CUDBG_EVENT_ELF_IMAGE_UNLOADED for each image of the
+      // context first, so this reports only the cubins that it did not.
       const auto &ctx = event.cases.contextDestroy;
       gpu->OnCodeUnloaded(ctx.dev, ctx.context, std::nullopt);
-      break;
+      if (!gpu->HasUnreportedLibraries())
+        break;
+      gpu->ReportDyldStop();
+      return Error::success();
     }
     case CUDBG_EVENT_INTERNAL_ERROR:
       // Acknowledging would go through the poisoned API.

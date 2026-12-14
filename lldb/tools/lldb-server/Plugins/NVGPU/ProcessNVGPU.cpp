@@ -644,7 +644,8 @@ llvm::Error ProcessNVGPU::OnElfImageLoaded(
     return llvm::Error::success();
   }
   // Images from the same CUDA module can have distinct handles.
-  LoadedCubin cubin{dev_id, context_id, handle, {}};
+  LoadedCubin cubin{dev_id, context_id, handle, /*code=*/{},
+                    /*unique_name=*/{}};
   llvm::Expected<std::vector<GPUSectionInfo>> loaded_sections =
       GetLoadSectionsForCubin(*elf_or_err, cubin.code);
   if (!loaded_sections) {
@@ -655,8 +656,8 @@ llvm::Error ProcessNVGPU::OnElfImageLoaded(
     return llvm::Error::success();
   }
 
-  // The client finds a cubin's module by this name, and keeps the modules of
-  // cubins that were unloaded, so a name is never given out twice.
+  // The client finds a cubin's module by this name, both to load it and to
+  // unload it, so a name is never given out twice.
   GPUDynamicLoaderLibraryInfo lib1;
   lib1.pathname = m_cubin_names.GetUniqueName(
       nvgpu::GetCubinBaseName(*elf_or_err, log)
@@ -668,6 +669,7 @@ llvm::Error ProcessNVGPU::OnElfImageLoaded(
       llvm::encodeBase64(elf_buffer_ref.getBuffer()));
   lib1.loaded_sections = std::move(*loaded_sections);
 
+  cubin.unique_name = lib1.pathname;
   m_loaded_cubins.push_back(std::move(cubin));
   m_unreported_libraries.push_back(lib1);
   m_all_libraries.push_back(lib1);
@@ -696,6 +698,23 @@ void ProcessNVGPU::OnCodeUnloaded(uint32_t device, uint64_t context,
     }
     if (!survives)
       m_breakpoint_addresses.erase(site);
+  }
+
+  Log *log = GetLog(GDBRLog::Plugin);
+  for (const LoadedCubin &cubin : m_loaded_cubins) {
+    if (!unloading(cubin))
+      continue;
+    LLDB_LOG(log, "NVGPU::OnCodeUnloaded(). Elf image {0:x} was {1}",
+             cubin.handle, cubin.unique_name);
+    llvm::erase_if(m_all_libraries,
+                   [&cubin](const GPUDynamicLoaderLibraryInfo &library) {
+                     return library.pathname == cubin.unique_name;
+                   });
+    // The client finds the module to unload by its name alone.
+    GPUDynamicLoaderLibraryInfo &unloaded =
+        m_unreported_libraries.emplace_back();
+    unloaded.pathname = cubin.unique_name;
+    unloaded.load = false;
   }
   llvm::erase_if(m_loaded_cubins, unloading);
 }
