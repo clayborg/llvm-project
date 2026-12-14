@@ -29,6 +29,8 @@
 #include "lldb/DataFormatters/FormattersHelpers.h"
 #include "lldb/DataFormatters/VectorType.h"
 #include "lldb/Interpreter/OptionValueProperties.h"
+#include "lldb/Symbol/CompileUnit.h"
+#include "lldb/Symbol/Function.h"
 #include "lldb/Symbol/SymbolFile.h"
 #include "lldb/Symbol/VariableList.h"
 #include "lldb/Utility/ConstString.h"
@@ -439,6 +441,16 @@ CPlusPlusLanguage::GetDemangledFunctionArguments(
         "Function arguments range for '%s' is invalid.", demangled.data());
 
   return demangled.slice(info.ArgumentsRange.first, info.ArgumentsRange.second);
+}
+
+/// True if the symbol file of \p sc's function can describe its variables.
+static bool FunctionHasVariableInfo(const SymbolContext &sc) {
+  CompileUnit *comp_unit =
+      sc.function ? sc.function->GetCompileUnit() : nullptr;
+  ModuleSP module_sp = comp_unit ? comp_unit->GetModule() : nullptr;
+  SymbolFile *symbol_file = module_sp ? module_sp->GetSymbolFile() : nullptr;
+  return symbol_file &&
+         (symbol_file->GetAbilities() & SymbolFile::LocalVariables);
 }
 
 static bool PrintDemangledArgumentList(Stream &s, const SymbolContext &sc) {
@@ -2276,6 +2288,12 @@ bool CPlusPlusLanguage::HandleFrameFormatVariable(
     // once we have a "fallback operator" in the frame-format language.
     if (!sc.function && sc.symbol)
       return PrintDemangledArgumentList(s, sc);
+
+    // A function whose symbol file has no variable information, such as one
+    // made from a symbol and a line table only, would otherwise print "()".
+    if (sc.symbol && !FunctionHasVariableInfo(sc) &&
+        PrintDemangledArgumentList(s, sc))
+      return true;
 
     VariableList args;
     if (auto variable_list_sp = GetFunctionVariableList(sc))

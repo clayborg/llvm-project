@@ -53,9 +53,12 @@
 #include "lldb/Symbol/CompilerDecl.h"
 #include "lldb/Symbol/CompilerDeclContext.h"
 #include "lldb/Symbol/DebugMacros.h"
+#include "lldb/Symbol/Function.h"
 #include "lldb/Symbol/LineTable.h"
 #include "lldb/Symbol/ObjectFile.h"
+#include "lldb/Symbol/Symbol.h"
 #include "lldb/Symbol/SymbolFile.h"
+#include "lldb/Symbol/Symtab.h"
 #include "lldb/Symbol/TypeMap.h"
 #include "lldb/Symbol/TypeSystem.h"
 #include "lldb/Symbol/VariableList.h"
@@ -326,12 +329,17 @@ struct lldb_private::plugin::dwarf::StandaloneDWARFLineTableInfo {
   DWARFDebugAranges aranges;
 
   bool HasLineTables();
+  /// True if a line table carries NVIDIA inline information, which is when
+  /// functions and inlined blocks are created from it.
+  bool HasNVIDIAInlineInfo();
   uint32_t CalculateNumCompileUnits() const;
   CompUnitSP ParseCompileUnitAtIndex(uint32_t cu_idx);
   bool ParseLineTable(CompileUnit &comp_unit);
   uint32_t ResolveSymbolContext(const Address &so_addr,
                                 SymbolContextItem resolve_scope,
                                 SymbolContext &sc);
+  size_t ParseFunctions(CompileUnit &comp_unit);
+  size_t ParseBlocksRecursive(Function &func);
 
   const llvm::DWARFDebugLine::LineTable *GetLineTable(uint32_t cu_idx);
   const llvm::DWARFDebugLine::Prologue *GetPrologue(uint32_t cu_idx);
@@ -339,7 +347,22 @@ struct lldb_private::plugin::dwarf::StandaloneDWARFLineTableInfo {
   const DWARFDebugAranges &GetAranges(lldb::addr_t first_code_address);
 
 private:
+  /// The function at \p file_addr in \p comp_unit, creating the compile
+  /// unit's functions first if needed.
+  FunctionSP FindFunction(CompileUnit &comp_unit, lldb::addr_t file_addr);
+
+  struct FunctionEntry {
+    lldb::addr_t low_pc;
+    lldb::addr_t high_pc;
+    lldb::user_id_t uid;
+  };
+
   SymbolFileDWARF &m_symfile;
+  /// The functions created for each compile unit, sorted by address.
+  std::map<uint32_t, std::vector<FunctionEntry>> m_functions;
+  /// IDs of the functions and blocks created here. Without .debug_info there
+  /// are no DIEs whose IDs these could collide with.
+  lldb::user_id_t m_next_uid = 1;
 };
 
 static std::unique_ptr<LineTable>
@@ -464,6 +487,12 @@ StandaloneDWARFLineTableInfo::GetAranges(lldb::addr_t first_code_address) {
   return aranges;
 }
 
+bool StandaloneDWARFLineTableInfo::HasNVIDIAInlineInfo() {
+  return llvm::any_of(line_tables, [](LineTableEntry &entry) {
+    return entry.line_table && !entry.line_table->NVIDIAInlineRows.empty();
+  });
+}
+
 uint32_t StandaloneDWARFLineTableInfo::CalculateNumCompileUnits() const {
   return line_tables.size();
 }
@@ -533,7 +562,207 @@ uint32_t StandaloneDWARFLineTableInfo::ResolveSymbolContext(
         resolved |= eSymbolContextLineEntry;
     }
   }
+
+  if (resolve_scope & (eSymbolContextFunction | eSymbolContextBlock)) {
+    const lldb::addr_t file_addr = so_addr.GetFileAddress();
+    if (FunctionSP func_sp = FindFunction(*sc.comp_unit, file_addr)) {
+      sc.function = func_sp.get();
+      resolved |= eSymbolContextFunction;
+      if (resolve_scope & eSymbolContextBlock) {
+        Block &block = func_sp->GetBlock(/*can_create=*/true);
+        sc.block = block.FindInnermostBlockByOffset(
+            file_addr - func_sp->GetAddress().GetFileAddress());
+        if (sc.block)
+          resolved |= eSymbolContextBlock;
+      }
+    }
+  }
   return resolved;
+}
+
+/// Create one Function per code symbol that a line sequence of the compile
+/// unit starts in. A line-table-only cubin has no DIEs, so the symbol supplies
+/// the name and the address range.
+size_t StandaloneDWARFLineTableInfo::ParseFunctions(CompileUnit &comp_unit) {
+  const uint32_t cu_idx = comp_unit.GetID();
+  if (m_functions.count(cu_idx))
+    return 0;
+  std::vector<FunctionEntry> &functions = m_functions[cu_idx];
+
+  // Only a table with NVIDIA inline information needs functions to hang its
+  // inlined blocks on; other line-table-only objects keep resolving through
+  // their symbols alone.
+  const llvm::DWARFDebugLine::LineTable *line_table = GetLineTable(cu_idx);
+  ModuleSP module_sp = comp_unit.GetModule();
+  Symtab *symtab = module_sp ? module_sp->GetSymtab() : nullptr;
+  if (!line_table || line_table->NVIDIAInlineRows.empty() || !symtab)
+    return 0;
+  if (m_symfile.m_first_code_address == LLDB_INVALID_ADDRESS)
+    m_symfile.InitializeFirstCodeAddress();
+
+  for (const llvm::DWARFDebugLine::Sequence &seq : line_table->Sequences) {
+    if (seq.LowPC < m_symfile.m_first_code_address)
+      continue;
+    // Section symbols can cover the same address, so look for the code one.
+    Symbol *symbol = nullptr;
+    symtab->ForEachSymbolContainingFileAddress(
+        seq.LowPC, [&](Symbol *candidate) {
+          if (candidate->GetType() != lldb::eSymbolTypeCode ||
+              !candidate->ValueIsAddress() || candidate->GetByteSize() == 0)
+            return true;
+          symbol = candidate;
+          return false;
+        });
+    if (!symbol)
+      continue;
+    const lldb::addr_t low_pc = symbol->GetFileAddress();
+    if (llvm::any_of(functions, [&](const FunctionEntry &entry) {
+          return entry.low_pc == low_pc;
+        }))
+      continue;
+    const lldb::addr_t size = symbol->GetByteSize();
+    const lldb::user_id_t uid = m_next_uid++;
+    auto func_sp = std::make_shared<Function>(
+        &comp_unit, uid, /*func_type_uid=*/0, symbol->GetMangled(),
+        /*func_type=*/nullptr, symbol->GetAddressRef(),
+        AddressRanges{AddressRange(symbol->GetAddressRef(), size)});
+    comp_unit.AddFunction(func_sp);
+    functions.push_back({low_pc, low_pc + size, uid});
+  }
+  llvm::sort(functions, [](const FunctionEntry &a, const FunctionEntry &b) {
+    return a.low_pc < b.low_pc;
+  });
+  return functions.size();
+}
+
+FunctionSP StandaloneDWARFLineTableInfo::FindFunction(CompileUnit &comp_unit,
+                                                      lldb::addr_t file_addr) {
+  ParseFunctions(comp_unit);
+  auto it = m_functions.find(comp_unit.GetID());
+  if (it == m_functions.end())
+    return {};
+  for (const FunctionEntry &entry : it->second)
+    if (entry.low_pc <= file_addr && file_addr < entry.high_pc)
+      return comp_unit.FindFunctionByUID(entry.uid);
+  return {};
+}
+
+/// Build the inlined blocks of \p func from NVIDIA's line-table inline
+/// information (DW_LNE_NVIDIA_inlined_call), with every level of inlining.
+///
+/// The code at an address belongs to the last row there, as in LLDB's line
+/// table. A row with a context is code of an inlined function, and its context
+/// names the call-site row. That row's own context names the next call site
+/// out, and so on, up to a row without a context, which is code of \p func.
+/// Each inlined function gets one block per call-site row, inside the block of
+/// its caller, so a row's code is in every block of its chain.
+///
+/// In some cubins a row's context is the row itself or a later row, so
+/// following contexts as given can loop forever. Contexts are followed only to
+/// earlier rows: every step goes back in the sequence, so the walk always ends.
+/// When a row's context isn't an earlier row, its caller is unknown, and its
+/// inlined function gets a block directly in \p func, without a call site.
+size_t StandaloneDWARFLineTableInfo::ParseBlocksRecursive(Function &func) {
+  CompileUnit *comp_unit = func.GetCompileUnit();
+  if (!comp_unit)
+    return 0;
+  const llvm::DWARFDebugLine::LineTable *line_table =
+      GetLineTable(comp_unit->GetID());
+  if (!line_table || line_table->NVIDIAInlineRows.empty())
+    return 0;
+  AddressRanges func_ranges = func.GetAddressRanges();
+  if (func_ranges.empty())
+    return 0;
+  const lldb::addr_t func_addr = func.GetAddress().GetFileAddress();
+  const lldb::addr_t low_pc =
+      func_ranges.front().GetBaseAddress().GetFileAddress();
+  const lldb::addr_t high_pc = low_pc + func_ranges.front().GetByteSize();
+
+  // The llvm::DWARFContext that LLDB parses line tables with has no
+  // .debug_str, so read the function names here.
+  const DWARFDataExtractor &strings =
+      m_symfile.GetDWARFContext().getOrLoadStrData();
+  const uint64_t string_base =
+      line_table->Prologue.NVIDIADebugStrBase.value_or(0);
+  // The inlined function that row \p row is code of, or null if the row isn't
+  // inlined or the name isn't in .debug_str.
+  auto inlined_function = [&](uint32_t row) -> const char * {
+    const auto *info = line_table->getNVIDIAInlineInfo(row);
+    if (!info || info->Context == 0)
+      return nullptr;
+    lldb::offset_t offset = string_base + info->FunctionNameOffset;
+    return strings.GetCStr(&offset);
+  };
+  // The call-site row of \p row, if it is an earlier row of the sequence.
+  auto call_site_row = [&](uint32_t row) -> std::optional<uint32_t> {
+    const auto *info = line_table->getNVIDIAInlineInfo(row);
+    if (info && info->CallSiteRow && *info->CallSiteRow < row)
+      return info->CallSiteRow;
+    return std::nullopt;
+  };
+
+  const SupportFileList &support_files = comp_unit->GetSupportFiles();
+  Block &func_block = func.GetBlock(/*can_create=*/false);
+  // The block of each inlined function, by call-site row (UINT32_MAX when the
+  // caller is unknown) and function name.
+  std::map<std::pair<uint32_t, const char *>, Block *> blocks;
+  llvm::SmallVector<uint32_t, 32> chain;
+  size_t unknown_callers = 0;
+  for (const llvm::DWARFDebugLine::Sequence &seq : line_table->Sequences) {
+    if (seq.LowPC < low_pc || seq.LowPC >= high_pc)
+      continue;
+    for (uint32_t idx = seq.FirstRowIndex; idx + 1 < seq.LastRowIndex; ++idx) {
+      const llvm::DWARFDebugLine::Row &row = line_table->Rows[idx];
+      const llvm::DWARFDebugLine::Row &next = line_table->Rows[idx + 1];
+      if (next.Address.Address == row.Address.Address)
+        continue;
+      const lldb::addr_t start = std::max(row.Address.Address, low_pc);
+      const lldb::addr_t end = std::min(next.Address.Address, high_pc);
+      if (start >= end)
+        continue;
+
+      // The rows of the chain, innermost first. Each one is code of an inlined
+      // function, and the next one is its call site.
+      chain.clear();
+      for (std::optional<uint32_t> r = idx; r && inlined_function(*r);
+           r = call_site_row(*r))
+        chain.push_back(*r);
+
+      // Find or make the blocks, outermost first, and add the row's code to
+      // each of them.
+      Block *parent = &func_block;
+      for (uint32_t r : llvm::reverse(chain)) {
+        const char *name = inlined_function(r);
+        const std::optional<uint32_t> call_row = call_site_row(r);
+        Block *&block = blocks[{call_row.value_or(UINT32_MAX), name}];
+        if (!block) {
+          BlockSP block_sp = parent->CreateChild(m_next_uid++);
+          if (call_row) {
+            const llvm::DWARFDebugLine::Row &call = line_table->Rows[*call_row];
+            Declaration call_site(support_files.GetFileSpecAtIndex(call.File),
+                                  call.Line, call.Column);
+            block_sp->SetInlinedFunctionInfo(name, name, /*decl_ptr=*/nullptr,
+                                             &call_site);
+          } else {
+            ++unknown_callers;
+            block_sp->SetInlinedFunctionInfo(name, name, /*decl_ptr=*/nullptr,
+                                             /*call_decl_ptr=*/nullptr);
+          }
+          block = block_sp.get();
+        }
+        block->AddRange(Block::Range(start - func_addr, end - start));
+        parent = block;
+      }
+    }
+  }
+  for (auto &entry : blocks)
+    entry.second->FinalizeRanges();
+  if (unknown_callers)
+    LLDB_LOG(GetLog(DWARFLog::DebugInfo),
+             "{0}: {1} inlined blocks have no call site, because their rows' "
+             "contexts aren't earlier rows",
+             func.GetName(), unknown_callers);
+  return blocks.size();
 }
 
 void SymbolFileDWARF::Initialize() {
@@ -927,6 +1156,10 @@ uint32_t SymbolFileDWARF::CalculateAbilities() {
         // A standalone line table still supplies enough information to create
         // compile units, even though there are no DIEs backing them.
         abilities |= CompileUnits | LineTables;
+        // NVIDIA's line-table inline information adds inlined blocks, on
+        // functions made from the symbol table.
+        if (info->HasNVIDIAInlineInfo())
+          abilities |= Functions | Blocks;
       }
     }
   }
@@ -1296,6 +1529,8 @@ XcodeSDK SymbolFileDWARF::ParseXcodeSDK(CompileUnit &comp_unit) {
 size_t SymbolFileDWARF::ParseFunctions(CompileUnit &comp_unit) {
   LLDB_SCOPED_TIMER();
   std::lock_guard<std::recursive_mutex> guard(GetModuleMutex());
+  if (StandaloneDWARFLineTableInfo *info = GetStandaloneLineTableInfo())
+    return info->ParseFunctions(comp_unit);
   DWARFUnit *dwarf_cu = GetDWARFCompileUnit(&comp_unit);
   if (!dwarf_cu)
     return 0;
@@ -3600,6 +3835,8 @@ size_t SymbolFileDWARF::ParseTypes(const SymbolContext &sc,
 
 size_t SymbolFileDWARF::ParseBlocksRecursive(Function &func) {
   std::lock_guard<std::recursive_mutex> guard(GetModuleMutex());
+  if (StandaloneDWARFLineTableInfo *info = GetStandaloneLineTableInfo())
+    return info->ParseBlocksRecursive(func);
   CompileUnit *comp_unit = func.GetCompileUnit();
   lldbassert(comp_unit);
 
@@ -3651,6 +3888,9 @@ size_t SymbolFileDWARF::ParseTypes(CompileUnit &comp_unit) {
 
 size_t SymbolFileDWARF::ParseVariablesForContext(const SymbolContext &sc) {
   std::lock_guard<std::recursive_mutex> guard(GetModuleMutex());
+  // A line table alone describes no variables.
+  if (GetStandaloneLineTableInfo())
+    return 0;
   if (sc.comp_unit != nullptr) {
     if (sc.function) {
       DWARFDIE function_die = GetDIE(sc.function->GetID());
