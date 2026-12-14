@@ -227,7 +227,7 @@ llvm::Expected<LanguageRuntime::VTableInfo>
     return llvm::createStringError(std::errc::invalid_argument,
                                    "invalid process");
 
-  auto [original_ptr, address_type] =
+  auto [original_ptr, address_type, address_space] =
       type.IsPointerOrReferenceType()
           ? in_value.GetPointerValue()
           : in_value.GetAddressOf(/*scalar_is_load_address=*/true);

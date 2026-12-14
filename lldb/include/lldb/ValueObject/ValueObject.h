@@ -573,24 +573,30 @@ public:
   /// child as well.
   void SetName(ConstString name) { m_name = name; }
 
+  /// An address, the kind of address it is, and the address space it is in.
   struct AddrAndType {
     lldb::addr_t address = LLDB_INVALID_ADDRESS;
     AddressType type = eAddressTypeInvalid;
+    /// The address space \a address is in, such as AMDGPU private memory for a
+    /// GPU variable, or the generic address space for a GPU pointer's pointee.
+    lldb::addr_space_t address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
   };
 
+  /// The address of this value, in the address space it is stored in.
   virtual AddrAndType GetAddressOf(bool scalar_is_load_address = true);
 
   /// Remove ptrauth bits from address if the type has a ptrauth qualifier.
   std::optional<lldb::addr_t> GetStrippedPointerValue(lldb::addr_t address);
 
+  /// The address this pointer or reference points to, in its pointee's
+  /// address space (see GetChildAddressSpace()).
   AddrAndType GetPointerValue();
 
-  /// The pointer value as stored: an address in its pointee's address space,
-  /// which GetPointerValue() maps to a process load address.
-  AddrAndType GetUnmappedPointerValue();
-
-  /// Map \p pointer to the process load address of its pointee using the
-  /// pointee's address space.
+  /// Map \p pointer, this pointer's value as stored, to the address of its
+  /// pointee in the pointee's address space. A pointer into an address space
+  /// with a flat aperture maps to the default address space; in one without,
+  /// such as AMDGPU's generic, local or private memory, the pointer's value is
+  /// the address.
   AddrAndType MapPointerToLoadAddress(AddrAndType pointer);
 
   /// The address space this value is stored in. LLDB_DEFAULT_ADDRESS_SPACE_ID

@@ -13,8 +13,6 @@
 #include "lldb/Target/ExecutionContext.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Utility/Flags.h"
-#include "lldb/Utility/LLDBLog.h"
-#include "lldb/Utility/Log.h"
 #include "lldb/Utility/Scalar.h"
 #include "lldb/Utility/Status.h"
 #include "lldb/lldb-forward.h"
@@ -114,29 +112,6 @@ static bool IsNullAddressSpace(ValueObject &parent,
          process_sp->GetDefaultPointeeAddressSpace() == address_space;
 }
 
-/// The address of \a parent's pointee, a pointer into \a address_space, and
-/// the address space it is in. A pointer into an address space with a flat
-/// aperture maps to the default address space; in one without, such as
-/// AMDGPU's generic address space, the pointer's value is the address.
-static lldb::addr_t GetPointeeAddress(ValueObject &parent,
-                                      lldb::addr_space_t &address_space) {
-  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID)
-    return parent.GetPointerValue().address;
-  lldb::addr_t pointer = parent.GetUnmappedPointerValue().address;
-  lldb::ProcessSP process_sp = parent.GetProcessSP();
-  if (!process_sp || pointer == LLDB_INVALID_ADDRESS)
-    return pointer;
-  llvm::Expected<ProcessAddress> load_addr =
-      process_sp->PointerToLoadAddress(pointer, address_space);
-  if (!load_addr) {
-    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), load_addr.takeError(),
-                   "Unable to map pointer to load address: {0}");
-    return LLDB_INVALID_ADDRESS;
-  }
-  address_space = load_addr->GetAddressSpace();
-  return load_addr->GetValue();
-}
-
 bool ValueObjectChild::UpdateValue() {
   m_error.Clear();
   SetValueIsValid(false);
@@ -157,7 +132,9 @@ bool ValueObjectChild::UpdateValue() {
 
       lldb::addr_space_t address_space = parent->GetChildAddressSpace();
       if (parent->GetCompilerType().ShouldTreatScalarValueAsAddress()) {
-        m_value.GetScalar() = GetPointeeAddress(*parent, address_space);
+        AddrAndType pointee = parent->GetPointerValue();
+        m_value.GetScalar() = pointee.address;
+        address_space = pointee.address_space;
 
         switch (parent->GetAddressTypeOfChildren()) {
         case eAddressTypeFile: {

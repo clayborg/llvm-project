@@ -870,7 +870,7 @@ protected:
                                      command.GetArgumentAtIndex(0));
       return;
     }
-    auto [addr, addr_type] = valobj_sp->GetAddressOf(false);
+    auto [addr, addr_type, addr_space] = valobj_sp->GetAddressOf(false);
     if (addr_type == eAddressTypeLoad) {
       // We're in business.
       // Find out the size of this variable.
