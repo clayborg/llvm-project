@@ -123,6 +123,29 @@ public:
 
   const DataBufferHeap &GetBuffer() const { return m_data_buffer; }
 
+  /// Appends \p len bytes whose value is unknown, such as a DW_OP_piece
+  /// without a location, to the host buffer. They read as zero.
+  void AppendUndefinedBytesToHostBuffer(size_t len);
+
+  /// Marks the \p len bytes at \p offset of this value as unknown.
+  void SetBytesUndefined(uint64_t offset, uint64_t len);
+
+  /// Marks all bytes of this value as known.
+  void ClearUndefinedBytes() { m_undefined_bytes.clear(); }
+
+  /// Makes the unknown bytes of this value those of the \p len bytes at
+  /// \p offset of \p parent, e.g. for a member of a composite value.
+  void SetUndefinedBytesFrom(const Value &parent, uint64_t offset,
+                             uint64_t len);
+
+  /// Returns true if any of the \p len bytes at \p offset of this value is
+  /// unknown.
+  bool HasUndefinedBytes(uint64_t offset, uint64_t len) const;
+
+  /// Returns true if all of the \p len bytes at \p offset of this value are
+  /// unknown.
+  bool AreAllBytesUndefined(uint64_t offset, uint64_t len) const;
+
   bool ValueOf(ExecutionContext *exe_ctx);
 
   Variable *GetVariable();
@@ -202,6 +225,9 @@ protected:
   DataBufferHeap m_data_buffer;
   uint64_t m_data_buffer_bit_offset = 0;
   std::optional<uint64_t> m_address_space_id;
+  /// The bytes of this value whose contents are unknown, as sorted,
+  /// non-overlapping [begin, end) offsets from the start of the value.
+  std::vector<std::pair<uint64_t, uint64_t>> m_undefined_bytes;
 };
 
 class ValueList {

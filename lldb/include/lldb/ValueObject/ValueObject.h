@@ -1088,6 +1088,12 @@ protected:
 
   void SetValueIsValid(bool valid) { m_flags.m_value_is_valid = valid; }
 
+  /// Sets the error to "optimized out" if this value can't be shown because
+  /// its first \p byte_size bytes are unknown (see Value::HasUndefinedBytes):
+  /// all of them, or any of them in a value without children to show the
+  /// known parts in.
+  void SetErrorIfOptimizedOut(uint64_t byte_size);
+
   void ClearUserVisibleData(
       uint32_t items = ValueObject::eClearUserVisibleDataItemsAllStrings);
 

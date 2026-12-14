@@ -1426,6 +1426,43 @@ TEST(DWARFExpression, DW_OP_LLVM_piece_end_multiple) {
           "supported at the end of an expression"));
 }
 
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_piece_undefined) {
+  TestContext test_ctx;
+  // r0's value can't be read as a scalar.
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", RegisterValue()));
+  ExecutionContext exe_ctx(test_ctx.process_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+  auto Eval = [&](llvm::ArrayRef<uint8_t> expr_data) {
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx,
+                    test_ctx.reg_ctx_sp.get());
+  };
+  // Checks that the first 2 bytes of the 3-byte composite \p expr_data
+  // describes are unknown and that its last byte is 0x11.
+  auto ExpectFirstTwoBytesUndefined = [&](llvm::ArrayRef<uint8_t> expr_data) {
+    llvm::Expected<Value> value = Eval(expr_data);
+    ASSERT_THAT_EXPECTED(value, ExpectHostAddress({0, 0, 0x11}));
+    EXPECT_TRUE(value->AreAllBytesUndefined(0, 2));
+    EXPECT_FALSE(value->HasUndefinedBytes(2, 1));
+  };
+
+  // A piece without a location.
+  ExpectFirstTwoBytesUndefined(
+      {DW_OP_piece, 2, DW_OP_const1u, 0x11, DW_OP_stack_value, DW_OP_piece, 1});
+  // A piece with an undefined location.
+  ExpectFirstTwoBytesUndefined({DW_OP_LLVM_user, DW_OP_LLVM_undefined,
+                                DW_OP_piece, 2, DW_OP_const1u, 0x11,
+                                DW_OP_stack_value, DW_OP_piece, 1});
+  // A piece in a register that can't be read.
+  ExpectFirstTwoBytesUndefined({DW_OP_reg0, DW_OP_piece, 2, DW_OP_const1u, 0x11,
+                                DW_OP_stack_value, DW_OP_piece, 1});
+
+  // A whole location that is undefined, or in a register that can't be read,
+  // is an error.
+  EXPECT_THAT_ERROR(Eval({DW_OP_LLVM_user, DW_OP_LLVM_undefined}).takeError(),
+                    llvm::FailedWithMessage("optimized out"));
+  EXPECT_THAT_EXPECTED(Eval({DW_OP_reg0}), llvm::Failed());
+}
+
 TEST_F(DWARFExpressionMockProcessTest, deref_implicit_value) {
   TestContext test_ctx;
   MockMemory::Map memory = {

@@ -3548,6 +3548,16 @@ void ValueObject::EvaluationPoint::SetUpdated() {
   m_needs_update = false;
 }
 
+void ValueObject::SetErrorIfOptimizedOut(uint64_t byte_size) {
+  if (!m_value.HasUndefinedBytes(0, byte_size))
+    return;
+  // The known members or elements of an aggregate can still be shown.
+  if (GetCompilerType().IsAggregateType() &&
+      !m_value.AreAllBytesUndefined(0, byte_size))
+    return;
+  m_error = Status::FromErrorString("optimized out");
+}
+
 void ValueObject::ClearUserVisibleData(uint32_t clear_mask) {
   if ((clear_mask & eClearUserVisibleDataItemsValue) ==
       eClearUserVisibleDataItemsValue)
