@@ -1684,7 +1684,28 @@ ValueObject::MapPointerToLoadAddress(AddrAndType pointer) {
   return pointer;
 }
 
-ValueObject::AddrAndType ValueObject::GetPointerValue() {
+lldb::addr_space_t ValueObject::GetAddressSpace() {
+  return m_value.GetAddressSpaceId().value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID);
+}
+
+lldb::addr_space_t ValueObject::GetChildAddressSpace() {
+  // Members and elements live where this value is stored.
+  if (!GetCompilerType().ShouldTreatScalarValueAsAddress())
+    return GetAddressSpace();
+  // A pointer or reference points into the address space its type names.
+  lldb::addr_space_t pointee_space = GetPointeeAddressSpace(GetCompilerType());
+  if (pointee_space != LLDB_DEFAULT_ADDRESS_SPACE_ID)
+    return pointee_space;
+  // Otherwise it points where the process says pointers point, such as
+  // AMDGPU's generic address space, whose flat addresses can point into
+  // global, local or private memory.
+  lldb::ProcessSP process_sp = GetProcessSP();
+  if (!process_sp)
+    return LLDB_DEFAULT_ADDRESS_SPACE_ID;
+  return process_sp->GetDefaultPointeeAddressSpace();
+}
+
+ValueObject::AddrAndType ValueObject::GetUnmappedPointerValue() {
   if (!UpdateValueIfNeeded(false))
     return {};
 
@@ -1692,9 +1713,8 @@ ValueObject::AddrAndType ValueObject::GetPointerValue() {
   case Value::ValueType::Invalid:
     return {};
   case Value::ValueType::Scalar:
-    return MapPointerToLoadAddress(
-        {m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS),
-         GetAddressTypeOfChildren()});
+    return {m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS),
+            GetAddressTypeOfChildren()};
 
   case Value::ValueType::HostAddress:
   case Value::ValueType::LoadAddress:
@@ -1703,11 +1723,15 @@ ValueObject::AddrAndType ValueObject::GetPointerValue() {
     addr_t address = m_data.GetAddress(&data_offset);
     if (auto stripped = GetStrippedPointerValue(address))
       address = *stripped;
-    return MapPointerToLoadAddress({address, GetAddressTypeOfChildren()});
+    return {address, GetAddressTypeOfChildren()};
   }
   }
 
   llvm_unreachable("Unhandled value type!");
+}
+
+ValueObject::AddrAndType ValueObject::GetPointerValue() {
+  return MapPointerToLoadAddress(GetUnmappedPointerValue());
 }
 
 static const char *ConvertBoolean(lldb::LanguageType language_type,

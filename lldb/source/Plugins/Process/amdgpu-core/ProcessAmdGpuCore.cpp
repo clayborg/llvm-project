@@ -301,8 +301,13 @@ static amd_dbgapi_status_t amd_dbgapi_xfer_global_memory_callback(
   }
   size_t ret = cpu_process_sp->ReadMemory(global_address, read_buffer,
                                           *value_size, error);
-  if (error.Fail() || ret != *value_size)
-    return AMD_DBGAPI_STATUS_ERROR_NOT_AVAILABLE;
+  // dbgapi expects MEMORY_ACCESS when no bytes were read. It answers other
+  // error statuses with AMD_DBGAPI_STATUS_FATAL.
+  if (ret == 0 && *value_size > 0) {
+    *value_size = 0;
+    return AMD_DBGAPI_STATUS_ERROR_MEMORY_ACCESS;
+  }
+  *value_size = ret;
   return AMD_DBGAPI_STATUS_SUCCESS;
 }
 
@@ -375,8 +380,11 @@ bool ProcessAmdGpuCore::initRocm() {
   }
   m_architecture_id = *architecture_id;
 
+  // Pointers without an address space hold generic (flat) addresses.
   m_address_spaces.push_back({"generic", (uint64_t)DW_ASPACE_AMDGPU::generic,
-                              /*is_thread_specific=*/true});
+                              /*is_thread_specific=*/true,
+                              /*flat_aperture=*/std::nullopt,
+                              /*is_pointee_default=*/true});
   m_address_spaces.push_back({"region", (uint64_t)DW_ASPACE_AMDGPU::region,
                               /*is_thread_specific=*/false});
   m_address_spaces.push_back({"local", (uint64_t)DW_ASPACE_AMDGPU::local,
