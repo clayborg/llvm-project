@@ -170,3 +170,16 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
         self.check_variable(
             lane_1, "null_struct->y", "null_struct->y = <parent is NULL>"
         )
+
+    def test_strings(self):
+        """Test reading strings in private and shared memory, directly and
+        through pointers."""
+        gpu_threads = self.run_to_first_gpu_breakpoint()
+        frame = gpu_threads[1].GetFrameAtIndex(0)
+        for name, expected in [
+            ("thread_str", '"bcdefgh"'),
+            ("shared_str", '"ABCDEFG"'),
+            ("thread_str_ptr", '"bcdefgh"'),
+            ("shared_str_ptr", '"ABCDEFG"'),
+        ]:
+            self.assertEqual(frame.FindVariable(name).GetSummary(), expected, name)

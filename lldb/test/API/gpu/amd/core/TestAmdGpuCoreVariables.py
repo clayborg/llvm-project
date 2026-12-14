@@ -203,3 +203,17 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
         data = var.GetData()
         self.assertTrue(data.IsValid())
         self.assertGreater(data.GetByteSize(), 0)
+
+    @skipIfRemote
+    def test_wave0_strings(self):
+        """Strings in private and shared memory, directly and through
+        pointers."""
+        gpu_target, gpu_process = self.load_core()
+        frame = self.get_wave(gpu_process, 0).GetFrameAtIndex(0)
+        for name, expected in [
+            ("thread_str", '"abcdefg"'),
+            ("shared_str", '"ABCDEFG"'),
+            ("thread_str_ptr", '"abcdefg"'),
+            ("shared_str_ptr", '"ABCDEFG"'),
+        ]:
+            self.assertEqual(frame.FindVariable(name).GetSummary(), expected, name)

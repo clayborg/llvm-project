@@ -706,8 +706,15 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
     lldb::DataBufferSP data_sp(heap_buf_ptr =
                                    new lldb_private::DataBufferHeap());
 
+    // The items live in the pointee's address space for a pointer, and where
+    // the array is stored for an array.
+    const lldb::addr_space_t address_space =
+        is_pointer_type ? GetChildAddressSpace() : GetAddressSpace();
     auto [addr, addr_type] =
-        is_pointer_type ? GetPointerValue() : GetAddressOf(true);
+        is_pointer_type ? (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID
+                               ? GetPointerValue()
+                               : GetUnmappedPointerValue())
+                        : GetAddressOf(true);
 
     switch (addr_type) {
     case eAddressTypeFile: {
@@ -731,6 +738,33 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
     } break;
     case eAddressTypeLoad: {
       ExecutionContext exe_ctx(GetExecutionContextRef());
+      if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID) {
+        // Read items in another address space, such as AMDGPU private or local
+        // memory, there, as this value's thread sees it.
+        Process *process = exe_ctx.GetProcessPtr();
+        if (!process)
+          break;
+        llvm::Expected<ProcessAddress> load_addr =
+            process->PointerToLoadAddress(addr + offset, address_space);
+        if (!load_addr) {
+          LLDB_LOG_ERROR(GetLog(LLDBLog::Types), load_addr.takeError(),
+                         "Unable to map pointee data address: {0}");
+          break;
+        }
+        std::optional<lldb::tid_t> tid;
+        if (Thread *thread = exe_ctx.GetThreadPtr())
+          tid = thread->GetID();
+        heap_buf_ptr->SetByteSize(bytes);
+        size_t bytes_read = process->ReadMemory(
+            ProcessAddress(load_addr->GetValue(), load_addr->GetAddressSpace(),
+                           tid),
+            heap_buf_ptr->GetBytes(), bytes, error);
+        if (error.Success() || bytes_read > 0) {
+          data.SetData(data_sp);
+          return bytes_read;
+        }
+        break;
+      }
       if (Target *target = exe_ctx.GetTargetPtr()) {
         heap_buf_ptr->SetByteSize(bytes);
         Address target_addr;
