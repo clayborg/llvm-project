@@ -1,3 +1,16 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// Test stepping into and returning from a callee that shares its caller's CFA.
+///
+//===----------------------------------------------------------------------===//
+
 // REQUIRES: native, target-x86_64, system-linux
 // RUN: %clang_host -g -O0 %s -o %t
 // RUN: %lldb -b -o "breakpoint set -p 'callq +callee'" -o run \
