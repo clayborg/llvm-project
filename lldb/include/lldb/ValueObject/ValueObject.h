@@ -585,6 +585,10 @@ public:
 
   AddrAndType GetPointerValue();
 
+  /// The pointer value as stored: an address in its pointee's address space,
+  /// which GetPointerValue() maps to a process load address.
+  AddrAndType GetUnmappedPointerValue();
+
   /// Map \p pointer to the process load address of its pointee using the
   /// pointee's address space.
   AddrAndType MapPointerToLoadAddress(AddrAndType pointer);
@@ -593,11 +597,12 @@ public:
   /// for the default address space or a value that is not in target memory.
   virtual lldb::addr_space_t GetAddressSpace();
 
-  /// The address space this value's children are read from. The children of a
-  /// pointer or reference live where it points, in the process's generic
-  /// address space if it has one (AMDGPU flat addresses can point into global,
-  /// local or private memory), and other children, such as members and
-  /// elements, live where this value is stored.
+  /// The address space this value's children are read from. The pointee of a
+  /// pointer or reference lives in the address space its type names, else in
+  /// the process's default pointee address space (such as AMDGPU's generic
+  /// address space, whose flat addresses can point into global, local or
+  /// private memory), else in the default address space. Other children, such
+  /// as members and elements, live where this value is stored.
   lldb::addr_space_t GetChildAddressSpace();
 
   lldb::ValueObjectSP GetSyntheticChild(ConstString key) const;

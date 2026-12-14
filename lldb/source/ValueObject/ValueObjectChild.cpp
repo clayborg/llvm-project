@@ -13,6 +13,8 @@
 #include "lldb/Target/ExecutionContext.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Utility/Flags.h"
+#include "lldb/Utility/LLDBLog.h"
+#include "lldb/Utility/Log.h"
 #include "lldb/Utility/Scalar.h"
 #include "lldb/Utility/Status.h"
 #include "lldb/lldb-forward.h"
@@ -100,22 +102,38 @@ LazyBool ValueObjectChild::CanUpdateWithInvalidExecutionContext() {
 }
 
 /// Whether address 0 in \a address_space is a null pointer. It is in the
-/// default and generic address spaces; in others, such as AMDGPU private and
-/// local memory, 0 is a valid offset.
+/// default address space and in the process's default pointee address space,
+/// such as AMDGPU's generic address space; in others, such as AMDGPU private
+/// and local memory, 0 is a valid offset.
 static bool IsNullAddressSpace(ValueObject &parent,
                                lldb::addr_space_t address_space) {
   if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID)
     return true;
   lldb::ProcessSP process_sp = parent.GetProcessSP();
-  if (!process_sp)
-    return false;
-  llvm::Expected<AddressSpaceInfo> generic =
-      process_sp->GetAddressSpaceInfo("generic");
-  if (!generic) {
-    llvm::consumeError(generic.takeError());
-    return false;
+  return process_sp && process_sp->GetPointeeAddressSpace() == address_space;
+}
+
+/// The address of \a parent's pointee, a pointer into \a address_space, and
+/// the address space it is in. A pointer into an address space with a flat
+/// aperture maps to the default address space; in one without, such as
+/// AMDGPU's generic address space, the pointer's value is the address.
+static lldb::addr_t GetPointeeAddress(ValueObject &parent,
+                                      lldb::addr_space_t &address_space) {
+  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID)
+    return parent.GetPointerValue().address;
+  lldb::addr_t pointer = parent.GetUnmappedPointerValue().address;
+  lldb::ProcessSP process_sp = parent.GetProcessSP();
+  if (!process_sp || pointer == LLDB_INVALID_ADDRESS)
+    return pointer;
+  llvm::Expected<ProcessAddress> load_addr =
+      process_sp->PointerToLoadAddress(pointer, address_space);
+  if (!load_addr) {
+    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), load_addr.takeError(),
+                   "Unable to map pointer to load address: {0}");
+    return LLDB_INVALID_ADDRESS;
   }
-  return generic->space_id == address_space;
+  address_space = load_addr->GetAddressSpace();
+  return load_addr->GetValue();
 }
 
 bool ValueObjectChild::UpdateValue() {
@@ -136,8 +154,9 @@ bool ValueObjectChild::UpdateValue() {
           ((m_is_base_class) &&
            (parent_type_flags.AnySet(lldb::eTypeInstanceIsPointer)));
 
+      lldb::addr_space_t address_space = parent->GetChildAddressSpace();
       if (parent->GetCompilerType().ShouldTreatScalarValueAsAddress()) {
-        m_value.GetScalar() = parent->GetPointerValue().address;
+        m_value.GetScalar() = GetPointeeAddress(*parent, address_space);
 
         switch (parent->GetAddressTypeOfChildren()) {
         case eAddressTypeFile: {
@@ -168,7 +187,6 @@ bool ValueObjectChild::UpdateValue() {
       case Value::ValueType::FileAddress:
       case Value::ValueType::HostAddress: {
         lldb::addr_t addr = m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS);
-        lldb::addr_space_t address_space = parent->GetChildAddressSpace();
         if (addr == LLDB_INVALID_ADDRESS) {
           m_error = Status::FromErrorString("parent address is invalid.");
         } else if (addr == 0 && IsNullAddressSpace(*parent, address_space)) {
