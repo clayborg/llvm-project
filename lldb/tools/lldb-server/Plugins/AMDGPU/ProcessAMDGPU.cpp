@@ -16,6 +16,7 @@
 #include "lldb/Host/ProcessLaunchInfo.h"
 #include "lldb/Utility/AmdGpuAddressSpaces.h"
 #include "lldb/Utility/AmdGpuCoreUtils.h"
+#include "lldb/Utility/AmdGpuStopReason.h"
 #include "lldb/Utility/Log.h"
 #include "lldb/Utility/ProcessInfo.h"
 #include "lldb/Utility/State.h"
@@ -24,6 +25,7 @@
 #include "lldb/lldb-defines.h"
 #include "lldb/lldb-private-enumerations.h"
 #include "lldb/lldb-types.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/Support/Error.h"
@@ -57,6 +59,14 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
   m_stopping_all_waves = false;
   m_waves_pending_stop.clear();
   m_interrupt_pending = false;
+
+  if (m_dbgapi_watchpoints.empty())
+    if (llvm::Error err = SetPreciseMemory(false))
+      LLDB_LOG_ERROR(log, std::move(err),
+                     "Failed to disable precise memory: {0}");
+  // GetTriggeredWatchpointAddress() compares against these.
+  for (auto &[addr, watchpoint] : m_dbgapi_watchpoints)
+    watchpoint.bytes = ReadWatchedBytes(addr, watchpoint.size);
 
   if (llvm::Error error = SetWaveCreationStopped(false))
     return Status::FromError(std::move(error));
@@ -181,6 +191,7 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
     // replaces it.
     if (wave_action.preferred_lane_thread_id != LLDB_INVALID_THREAD_ID)
       wave->SetPreferredLaneThreadID(wave_action.preferred_lane_thread_id);
+    wave->SetResumedLaneThreadID(wave_action.preferred_lane_thread_id);
     for (ThreadAMDGPU *lane : wave_action.lanes)
       lane->GetRegisterContext().InvalidateAllRegisters();
   }
@@ -390,42 +401,14 @@ lldb::tid_t ProcessAMDGPU::ChooseCurrentThread() {
     return LLDB_INVALID_THREAD_ID;
 
   // A WAVE_STOP event identifies the physical wave, while LLDB exposes its
-  // lanes as threads. Prefer the active lane whose thread-specific action
-  // resumed that wave; otherwise select another active lane in the newly
-  // stopped wave.
+  // lanes as threads. Select the lane that reports the wave's stop.
   if (m_pending_notification_wave_id) {
     auto wave = m_waves.find(*m_pending_notification_wave_id);
     if (wave != m_waves.end()) {
-      lldb::tid_t preferred_lane_thread_id =
-          wave->second->GetPreferredLaneThreadID();
-      if (preferred_lane_thread_id != LLDB_INVALID_THREAD_ID) {
-        if (ThreadAMDGPU *preferred_thread =
-                FindThread([preferred_lane_thread_id](ThreadAMDGPU &thread) {
-                  return thread.GetID() == preferred_lane_thread_id &&
-                         thread.GetIsActive();
-                }))
-          return preferred_thread->GetID();
-      }
+      lldb::tid_t tid = wave->second->GetReportingLaneThreadID();
+      if (tid != LLDB_INVALID_THREAD_ID)
+        return tid;
     }
-
-    // Prefer an active lane, but remember the first lane in the stopped wave
-    // as a fallback because a stopped wave can have an empty execution mask.
-    ThreadAMDGPU *fallback_thread = nullptr;
-    ThreadAMDGPU *active_thread =
-        FindThread([this, &fallback_thread](ThreadAMDGPU &thread) {
-          if (thread.IsShadowThread() ||
-              thread.GetDbgApiWaveID().handle !=
-                  m_pending_notification_wave_id->handle)
-            return false;
-
-          if (!fallback_thread)
-            fallback_thread = &thread;
-          return thread.GetIsActive();
-        });
-    if (active_thread)
-      return active_thread->GetID();
-    if (fallback_thread)
-      return fallback_thread->GetID();
   }
 
   // A thread-list refresh not associated with a resolvable WAVE_STOP has no
@@ -512,21 +495,12 @@ Status ProcessAMDGPU::SetWatchpoint(lldb::addr_t addr, size_t size,
   if (!hardware)
     return Status::FromErrorString("software watchpoints are not supported");
 
-  amd_dbgapi_watchpoint_kind_t kind;
-  switch (watch_flags) {
-  case 1: // Write, from a Z2 packet. Atomics write too.
-    kind = AMD_DBGAPI_WATCHPOINT_KIND_STORE_AND_RMW;
-    break;
-  case 2: // Read, from a Z3 packet.
-    kind = AMD_DBGAPI_WATCHPOINT_KIND_LOAD;
-    break;
-  case 3: // Read or write, from a Z4 packet.
-    kind = AMD_DBGAPI_WATCHPOINT_KIND_ALL;
-    break;
-  default:
-    return Status::FromErrorStringWithFormat("invalid watch flags 0x%x",
-                                             watch_flags);
-  }
+  // Only writes: a GPU watchpoint covers a whole block of memory, and a read
+  // elsewhere in the block can't be told from a read of the watched bytes
+  // because it changes no value. Reads by atomic instructions aren't loads
+  // either.
+  if (watch_flags != lldb::eWatchpointKindWrite)
+    return Status::FromErrorString("only write watchpoints are supported");
 
   if (m_dbgapi_watchpoints.count(addr))
     return Status::FromErrorStringWithFormat(
@@ -534,8 +508,9 @@ Status ProcessAMDGPU::SetWatchpoint(lldb::addr_t addr, size_t size,
 
   amd_dbgapi_watchpoint_id_t watchpoint_id;
   if (llvm::Error err = RunAmdDbgApiCommand([&] {
-        return amd_dbgapi_set_watchpoint(GetDbgApiProcessID(), addr, size, kind,
-                                         &watchpoint_id);
+        return amd_dbgapi_set_watchpoint(
+            GetDbgApiProcessID(), addr, size,
+            AMD_DBGAPI_WATCHPOINT_KIND_STORE_AND_RMW, &watchpoint_id);
       }))
     return Status::FromError(std::move(err));
   auto remove_watchpoint = llvm::make_scope_exit(
@@ -566,7 +541,13 @@ Status ProcessAMDGPU::SetWatchpoint(lldb::addr_t addr, size_t size,
         "a watchpoint can't cover [0x%" PRIx64 ", 0x%" PRIx64 ")", addr,
         addr + size);
 
-  m_dbgapi_watchpoints[addr] = watchpoint_id;
+  // Without precise memory, a wave keeps running after the access, so the stop
+  // can land several instructions later, after its active lanes changed.
+  if (llvm::Error err = SetPreciseMemory(true))
+    LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(err),
+                   "Failed to enable precise memory: {0}");
+
+  m_dbgapi_watchpoints[addr] = {watchpoint_id, size, {}};
   remove_watchpoint.release();
   return Status();
 }
@@ -576,10 +557,47 @@ Status ProcessAMDGPU::RemoveWatchpoint(lldb::addr_t addr) {
   if (it == m_dbgapi_watchpoints.end())
     return Status::FromErrorStringWithFormat(
         "no watchpoint is set at 0x%" PRIx64, addr);
-  amd_dbgapi_watchpoint_id_t watchpoint_id = it->second;
+  amd_dbgapi_watchpoint_id_t watchpoint_id = it->second.id;
   m_dbgapi_watchpoints.erase(it);
+  // Precise memory stays on until the next resume, since LLDB removes a
+  // watchpoint and sets it again after each hit.
   return Status::FromError(RunAmdDbgApiCommand(
       [watchpoint_id] { return amd_dbgapi_remove_watchpoint(watchpoint_id); }));
+}
+
+llvm::Error ProcessAMDGPU::SetPreciseMemory(bool enable) {
+  if (m_precise_memory == enable)
+    return llvm::Error::success();
+  if (enable) {
+    uint32_t supported = AMD_DBGAPI_MEMORY_PRECISION_NONE;
+    if (llvm::Error err = RunAmdDbgApiCommand([&] {
+          return amd_dbgapi_process_get_info(
+              GetDbgApiProcessID(),
+              AMD_DBGAPI_PROCESS_INFO_PRECISE_MEMORY_SUPPORTED,
+              sizeof(supported), &supported);
+        }))
+      return err;
+    if (supported != AMD_DBGAPI_MEMORY_PRECISION_PRECISE)
+      return llvm::createStringError("the GPU doesn't support precise memory");
+  }
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_set_memory_precision(
+            GetDbgApiProcessID(), enable ? AMD_DBGAPI_MEMORY_PRECISION_PRECISE
+                                         : AMD_DBGAPI_MEMORY_PRECISION_NONE);
+      }))
+    return err;
+  m_precise_memory = enable;
+  return llvm::Error::success();
+}
+
+std::vector<uint8_t> ProcessAMDGPU::ReadWatchedBytes(lldb::addr_t addr,
+                                                     size_t size) {
+  std::vector<uint8_t> bytes(size);
+  size_t bytes_read = 0;
+  if (ReadMemory(ProcessAddress(addr), bytes.data(), size, bytes_read).Fail() ||
+      bytes_read != size)
+    bytes.clear();
+  return bytes;
 }
 
 std::optional<lldb::addr_t>
@@ -597,11 +615,25 @@ ProcessAMDGPU::GetTriggeredWatchpointAddress(amd_dbgapi_wave_id_t wave_id) {
   }
   DbgApiClientMemoryPtr<amd_dbgapi_watchpoint_id_t> watchpoint_ids(
       triggered.watchpoint_ids);
-  for (size_t i = 0; i < triggered.count; ++i)
-    for (const auto &[addr, watchpoint_id] : m_dbgapi_watchpoints)
-      if (watchpoint_id.handle == watchpoint_ids.get()[i].handle)
-        return addr;
-  return std::nullopt;
+
+  // A write anywhere in a block triggers every watchpoint on that block, but
+  // LLDB takes one watchpoint per stop. Report one whose bytes changed since
+  // the last resume, else the first.
+  std::optional<lldb::addr_t> first_addr;
+  for (size_t i = 0; i < triggered.count; ++i) {
+    auto it = llvm::find_if(m_dbgapi_watchpoints, [&](const auto &entry) {
+      return entry.second.id.handle == watchpoint_ids.get()[i].handle;
+    });
+    if (it == m_dbgapi_watchpoints.end())
+      continue;
+    const auto &[addr, watchpoint] = *it;
+    if (!watchpoint.bytes.empty() &&
+        ReadWatchedBytes(addr, watchpoint.size) != watchpoint.bytes)
+      return addr;
+    if (!first_addr)
+      first_addr = addr;
+  }
+  return first_addr;
 }
 
 llvm::Expected<llvm::ArrayRef<uint8_t>>
@@ -798,13 +830,15 @@ bool ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
     return false;
   }
 
-  std::optional<lldb::addr_t> watched_addr;
-  if (stop_reason & AMD_DBGAPI_WAVE_STOP_REASON_WATCHPOINT)
-    watched_addr = GetTriggeredWatchpointAddress(wave_id);
-
   WaveAMDGPU &wave = GetOrCreateWave(wave_id);
   wave.SetExecMask(exec_mask);
-  wave.UpdateStopReason(stop_reason, watched_addr);
+  wave.UpdateStopReason(stop_reason);
+  if (GetLldbStopReasonForDbgApiStopReason(stop_reason,
+                                           /*description=*/nullptr) ==
+      lldb::eStopReasonWatchpoint)
+    if (std::optional<lldb::addr_t> watched_addr =
+            GetTriggeredWatchpointAddress(wave_id))
+      wave.SetStoppedByWatchpoint(*watched_addr);
   // A real breakpoint, step, or exception takes priority over a wave stopped
   // only to complete an all-stop operation. For an interrupt, remember the
   // first requested stop as the representative stop-reason wave.

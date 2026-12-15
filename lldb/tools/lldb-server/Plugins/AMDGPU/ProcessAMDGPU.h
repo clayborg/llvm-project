@@ -171,9 +171,21 @@ private:
   std::vector<uint8_t> m_breakpoint_trap_opcode;
   WaveIdMap<std::shared_ptr<WaveAMDGPU>> m_waves;
 
-  // The data watchpoints set in amd-dbgapi, by the address LLDB asked to watch.
-  // The amd-dbgapi watchpoint may cover a larger range.
-  std::map<lldb::addr_t, amd_dbgapi_watchpoint_id_t> m_dbgapi_watchpoints;
+  // A data watchpoint set in amd-dbgapi, which may cover a larger range than
+  // the one LLDB asked for.
+  struct DbgApiWatchpoint {
+    amd_dbgapi_watchpoint_id_t id;
+    size_t size;
+    // The watched bytes when the process last resumed.
+    std::vector<uint8_t> bytes;
+  };
+
+  // The data watchpoints, by the address LLDB asked to watch.
+  std::map<lldb::addr_t, DbgApiWatchpoint> m_dbgapi_watchpoints;
+
+  // True while memory accesses are precise: a wave waits for each access to
+  // complete, so a watchpoint stops it right after the access.
+  bool m_precise_memory = false;
 
   // Physical wave from the latest stop event awaiting current-thread
   // selection after its logical lane threads are refreshed.
@@ -203,10 +215,15 @@ private:
   lldb::tid_t ChooseCurrentThread();
   void UpdateCurrentThread();
 
-  // Return the address LLDB asked to watch for the first of our watchpoints
-  // that the stopped wave triggered.
+  // Return the address LLDB asked to watch for a watchpoint that the stopped
+  // wave triggered.
   std::optional<lldb::addr_t>
   GetTriggeredWatchpointAddress(amd_dbgapi_wave_id_t wave_id);
+
+  // Read the watched bytes, or return no bytes if they can't be read.
+  std::vector<uint8_t> ReadWatchedBytes(lldb::addr_t addr, size_t size);
+
+  llvm::Error SetPreciseMemory(bool enable);
 };
 
 class ProcessManagerAMDGPU : public NativeProcessProtocol::Manager {

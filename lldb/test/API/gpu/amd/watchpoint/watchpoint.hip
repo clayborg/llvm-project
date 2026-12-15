@@ -1,35 +1,31 @@
 #include <hip/hip_runtime.h>
 #include <stdio.h>
 
-// Wait for the memory accesses before it, so that a watchpoint stop is
-// reported before the next line runs.
-#define WAIT_MEM asm volatile("s_waitcnt 0" ::: "memory")
-
 // The buffer elements that the tests watch. A GPU watchpoint can cover more
 // bytes than requested, so they are far apart.
 #define WRITTEN 0
-#define READ 1024
-#define COPY 2048
-#define LANES 3072
-#define AFTER 4096
+#define LANE5 1024
+#define LANES 2048
+#define AFTER 3072
 #define BUF_SIZE (AFTER + 1)
 
 __device__ int g_counter = 0;
+// Next to each other, so that one GPU watchpoint block covers both.
+__device__ int g_a = 0;
+__device__ int g_b = 0;
 
 __global__ void watch_kernel(int *buf) {
   if (threadIdx.x == 0) {
     buf[WRITTEN] = 10; // break here
-    WAIT_MEM;
     atomicAdd(&g_counter, 1);
-    WAIT_MEM;
+    g_b = 7;
     buf[WRITTEN] += 20;
-    WAIT_MEM;
-    buf[COPY] = buf[READ] + 1;
-    WAIT_MEM;
   }
+  // Only lane 5 writes.
+  if (threadIdx.x == 5)
+    buf[LANE5] = 55;
   // Every lane writes its own element.
   buf[LANES + threadIdx.x] = threadIdx.x;
-  WAIT_MEM;
   buf[AFTER] = 1; // break after the writes
 }
 

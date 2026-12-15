@@ -46,13 +46,11 @@ bool ThreadAMDGPU::GetStopReason(ThreadStopInfo &stop_info,
   if (!m_wave->GetStopReason(stop_info, description))
     return false;
 
-  // A watchpoint is hit by a memory access, which an inactive lane doesn't
-  // make. amd-dbgapi reports the hit for the wave without saying which of its
-  // active lanes made the access, so every active lane reports it. A stopped
-  // wave can have an empty execution mask; then every lane reports the hit so
-  // that it isn't lost.
-  if (stop_info.reason == lldb::eStopReasonWatchpoint && !GetIsActive() &&
-      m_wave->GetExecMask() != 0) {
+  // amd-dbgapi reports a watchpoint hit for the whole wave without saying
+  // which lane made the access, so only one lane of the wave reports it. If
+  // every lane reported it, LLDB would count one access once per lane.
+  if (stop_info.reason == lldb::eStopReasonWatchpoint &&
+      GetID() != m_wave->GetWatchpointLaneThreadID()) {
     stop_info.reason = lldb::eStopReasonNone;
     description.clear();
   }

@@ -19,6 +19,7 @@
 #include "lldb/Utility/AmdGpuStopReason.h"
 #include "lldb/Utility/Log.h"
 #include "lldb/lldb-enumerations.h"
+#include "llvm/ADT/bit.h"
 #include "llvm/Support/MathExtras.h"
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <cstddef>
@@ -101,6 +102,8 @@ void WaveAMDGPU::AddThreadsToList(
     return;
   }
   lldb::tid_t tid_base = ReserveTidsForWave(*num_lanes);
+  m_first_lane_thread_id = tid_base;
+  m_num_lanes = *num_lanes;
 
   // Create a thread for each lane in the wave.
   LLDB_LOG(log, "Creating {} threads for wave {}", *num_lanes,
@@ -116,16 +119,31 @@ void WaveAMDGPU::SetDbgApiInfo(const DbgApiWaveInfo &wave_info) {
   m_wave_info = wave_info;
 }
 
-void WaveAMDGPU::UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason,
-                                  std::optional<lldb::addr_t> watched_addr) {
+void WaveAMDGPU::UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason) {
   std::string description;
   lldb::StopReason reason =
       GetLldbStopReasonForDbgApiStopReason(stop_reason, &description);
-  // LLDB finds the watchpoint that was hit from the first number of a
-  // watchpoint stop's description: an address it asked to watch.
-  if (reason == lldb::eStopReasonWatchpoint && watched_addr)
-    description = std::to_string(*watched_addr);
   SetStopReason(reason, description);
+}
+
+lldb::tid_t WaveAMDGPU::GetReportingLaneThreadID() const {
+  if (m_num_lanes == 0)
+    return LLDB_INVALID_THREAD_ID;
+
+  auto is_active = [this](size_t lane) {
+    return lane < m_num_lanes && lane < 64 &&
+           ((m_wave_info.exec_mask >> lane) & 1);
+  };
+  if (m_preferred_lane_thread_id != LLDB_INVALID_THREAD_ID &&
+      is_active(m_preferred_lane_thread_id - m_first_lane_thread_id))
+    return m_preferred_lane_thread_id;
+
+  size_t first_active_lane = llvm::countr_zero(m_wave_info.exec_mask);
+  if (is_active(first_active_lane))
+    return m_first_lane_thread_id + first_active_lane;
+
+  // A stopped wave can have an empty execution mask.
+  return m_first_lane_thread_id;
 }
 
 Status WaveAMDGPU::Resume(bool single_step) {

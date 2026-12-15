@@ -19,8 +19,8 @@
 #include "lldb/lldb-enumerations.h"
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <memory>
-#include <optional>
 #include <signal.h>
+#include <string>
 
 namespace lldb_private {
 namespace lldb_server {
@@ -63,6 +63,12 @@ public:
     m_preferred_lane_thread_id = tid;
   }
 
+  /// Record the lane that a thread-specific action named in the latest resume
+  /// of this wave, or LLDB_INVALID_THREAD_ID if no action named one.
+  void SetResumedLaneThreadID(lldb::tid_t tid) {
+    m_resumed_lane_thread_id = tid;
+  }
+
   bool GetStopReason(ThreadStopInfo &stop_info, std::string &description) {
     stop_info = m_stop_info;
     description = m_stop_description;
@@ -95,14 +101,27 @@ public:
   uint64_t GetExecMask() const { return m_wave_info.exec_mask; }
   void SetExecMask(uint64_t exec_mask) { m_wave_info.exec_mask = exec_mask; }
 
-  /// Set the stop reason from the wave's amd-dbgapi stop reasons.
-  ///
-  /// \param[in] watched_addr
-  ///     For a watchpoint stop, the address LLDB asked to watch for the
-  ///     watchpoint that the wave triggered.
-  void
-  UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason,
-                   std::optional<lldb::addr_t> watched_addr = std::nullopt);
+  void UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason);
+
+  /// Report a watchpoint stop. LLDB finds the watchpoint from
+  /// \a watched_addr, the address it asked to watch.
+  void SetStoppedByWatchpoint(lldb::addr_t watched_addr) {
+    SetStopReason(lldb::eStopReasonWatchpoint, std::to_string(watched_addr));
+  }
+
+  /// The thread of the lane that reports a stop of the whole wave: the lane a
+  /// thread-specific resume named if it is active, else the first active lane,
+  /// else the first lane. LLDB_INVALID_THREAD_ID if the wave has no threads.
+  lldb::tid_t GetReportingLaneThreadID() const;
+
+  /// The thread of the lane that reports a watchpoint hit of the wave. LLDB
+  /// only takes a stop from a thread that it let run, so after a resume of one
+  /// lane, that lane reports the hit even if it's inactive.
+  lldb::tid_t GetWatchpointLaneThreadID() const {
+    if (m_resumed_lane_thread_id != LLDB_INVALID_THREAD_ID)
+      return m_resumed_lane_thread_id;
+    return GetReportingLaneThreadID();
+  }
 
 private:
   amd_dbgapi_wave_id_t m_wave_id;
@@ -110,6 +129,12 @@ private:
   // thread-specific resume replaces it; a default all-thread resume preserves
   // it.
   lldb::tid_t m_preferred_lane_thread_id = LLDB_INVALID_THREAD_ID;
+  // Logical lane that a thread-specific action named in the latest resume.
+  lldb::tid_t m_resumed_lane_thread_id = LLDB_INVALID_THREAD_ID;
+  // The lane threads of this wave: lane N's thread ID is
+  // m_first_lane_thread_id + N.
+  lldb::tid_t m_first_lane_thread_id = LLDB_INVALID_THREAD_ID;
+  size_t m_num_lanes = 0;
   DbgApiWaveInfo m_wave_info;
   ThreadStopInfo m_stop_info;
   std::string m_stop_description;
