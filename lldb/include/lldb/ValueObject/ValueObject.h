@@ -579,11 +579,17 @@ public:
     AddressType type = eAddressTypeInvalid;
   };
 
+  /// TODO: Remove this once callers have moved to GetProcessAddressOf(),
+  /// which keeps the address space of a value stored in another one, such as
+  /// AMDGPU private memory.
   virtual AddrAndType GetAddressOf(bool scalar_is_load_address = true);
 
   /// Remove ptrauth bits from address if the type has a ptrauth qualifier.
   std::optional<lldb::addr_t> GetStrippedPointerValue(lldb::addr_t address);
 
+  /// TODO: Remove this once callers have moved to GetPointeeProcessAddress(),
+  /// which keeps the address space of a pointee in another one, such as AMDGPU
+  /// generic, local or private memory.
   AddrAndType GetPointerValue();
 
   /// The pointer value as stored: an address in its pointee's address space,
@@ -692,6 +698,11 @@ public:
                                               lldb::TypeSP &type_sp);
 
   /// Return the target load address associated with this value object.
+  ///
+  /// TODO: Replace this with a version that returns a ProcessAddress, as
+  /// GetProcessAddressOf() does for GetAddressOf(), so a value in another
+  /// address space, such as AMDGPU private memory, keeps it; then remove this
+  /// once callers have moved to it.
   lldb::addr_t GetLoadAddress();
 
   /// Take a ValueObject whose type is an inherited class, and cast it to
