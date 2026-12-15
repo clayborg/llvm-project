@@ -7,6 +7,7 @@ steps interrupted by another warp.
 """
 
 import re
+import time
 from typing import List, Tuple
 
 import lldb
@@ -487,7 +488,7 @@ class TestNVGPUSourceStepping(SteppingTestCase):
             self.wait_until(self._cpu_held_for_target_sync, 30),
             "the host stopped for target sync at the setup breakpoint",
         )
-        self._keep_cpu_running(30)
+        self._keep_cpu_running(deadline=time.monotonic() + 30)
         self.assertState(self.cpu_process.GetState(), lldb.eStateRunning)
 
         # Warp B must pass the breakpoint to signal the host. Only the host

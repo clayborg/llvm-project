@@ -1,4 +1,5 @@
 import lldb
+from lldbsuite.test import lldbutil
 from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_decorators import Driver, skipUnlessNVGPU
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
@@ -77,9 +78,12 @@ class TestNVGPUInterrupt(NVGPUTestCaseBase):
         that lldb makes to change a breakpoint."""
         self.run_to_spinning_kernel()
         self.assertSuccess(self.cpu_process.Continue(), "continue the CPU")
-        self.assertEqual(
-            self._next_state(self.cpu_process, "CPU", self.dbg.GetListener(), 60),
-            lldb.eStateRunning,
+        lldbutil.expect_state_changes(
+            self,
+            self.dbg.GetListener(),
+            self.cpu_process,
+            [lldb.eStateRunning],
+            timeout=60,
         )
 
         self.interrupt_gpu()

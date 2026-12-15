@@ -479,52 +479,17 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
                 f"{process} changed state to {lldb.SBDebugger.StateAsCString(state)}"
             )
 
-    def _next_state(
-        self,
-        process: lldb.SBProcess,
-        what: str,
-        listener: lldb.SBListener,
-        timeout_seconds: int,
-        keep_cpu_running: bool = False,
-    ) -> int:
-        """Pull the next state-changed event of `process` and return its state.
-
-        Only events from that process's broadcaster are consumed, so the other
-        process's events stay queued. Stopped events flagged as "restarted" (a
-        stop lldb resumed from on its own) are skipped the way
-        lldbutil.expect_state_changes does. Fails the test on timeout, naming
-        `what` ("CPU" or "GPU"). With `keep_cpu_running`, the CPU's events are
-        consumed too.
-        """
-        # SBListener waits take a uint32 second count; round fractions up once here.
-        num_seconds = math.ceil(timeout_seconds)
-        broadcaster = process.GetBroadcaster()
-        while True:
-            event = lldb.SBEvent()
-            if not self._wait_for_event(
-                listener, broadcaster, num_seconds, event, keep_cpu_running
-            ):
-                self.fail(
-                    f"timed out after {timeout_seconds} s waiting for the {what} "
-                    "process to change state"
-                    f"{self._describe_other_process(process)}"
-                )
-            state = lldb.SBProcess.GetStateFromEvent(event)
-            if state == lldb.eStateStopped and lldb.SBProcess.GetRestartedFromEvent(
-                event
-            ):
-                continue
-            return state
-
     def _wait_for_event(
         self,
         listener: lldb.SBListener,
         broadcaster: lldb.SBBroadcaster,
-        num_seconds: int,
         event: lldb.SBEvent,
+        *,
+        deadline: float,
+        timeout_seconds: int,
         keep_cpu_running: bool,
     ) -> bool:
-        """Wait up to `num_seconds` for a state-changed event from `broadcaster`.
+        """Wait until the monotonic `deadline` for a state change from `broadcaster`.
 
         With `keep_cpu_running`, wait in one-second slices, and resume the CPU
         if it sat in a target-sync stop for a whole slice with no GPU event.
@@ -539,10 +504,10 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         """
         mask = lldb.SBProcess.eBroadcastBitStateChanged
         if not keep_cpu_running:
-            return listener.WaitForEventForBroadcasterWithType(
-                num_seconds, broadcaster, mask, event
+            remaining = deadline - time.monotonic()
+            return remaining > 0 and listener.WaitForEventForBroadcasterWithType(
+                math.ceil(remaining), broadcaster, mask, event
             )
-        deadline = time.monotonic() + max(num_seconds, 1)
         cpu_was_held = False
         while True:
             remaining = deadline - time.monotonic()
@@ -551,7 +516,11 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
             if cpu_was_held and not listener.PeekAtNextEventForBroadcasterWithType(
                 broadcaster, mask, lldb.SBEvent()
             ):
-                self._keep_cpu_running(math.ceil(remaining))
+                self._keep_cpu_running(
+                    deadline=deadline, timeout_seconds=timeout_seconds
+                )
+                if time.monotonic() >= deadline:
+                    return False
             cpu_was_held = self._cpu_held_for_target_sync()
             if listener.WaitForEventForBroadcasterWithType(1, broadcaster, mask, event):
                 return True
@@ -632,9 +601,16 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
             ):
                 state = lldb.eStateRunning
 
-    def _keep_cpu_running(self, timeout_seconds: int) -> None:
-        """Resume the CPU if it is in a target-sync stop only. This doesn't
-        wait for a stop that hasn't arrived yet; a later call resumes it."""
+    def _keep_cpu_running(
+        self, *, deadline: float, timeout_seconds: Optional[int] = None
+    ) -> None:
+        """Resume the CPU only from a target-sync stop, if one has arrived.
+
+        Wait for the running event until the caller's monotonic `deadline`.
+        For a standalone resume, report the time available at entry.
+        """
+        if timeout_seconds is None:
+            timeout_seconds = max(0, math.ceil(deadline - time.monotonic()))
         if not self._cpu_held_for_target_sync():
             return
         # A continue in synchronous mode would wait for the next stop and
@@ -644,43 +620,64 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         self.assertSuccess(cpu_process.Continue(), "continue CPU process")
         # Pull the running event now. Otherwise the CPU still looks stopped,
         # and the next call would try to resume it again.
-        state = self._next_state(
-            cpu_process, "CPU", self.dbg.GetListener(), timeout_seconds
+        self._wait_for_state(
+            cpu_process,
+            lldb.eStateRunning,
+            "resume",
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
         )
-        if state != lldb.eStateRunning:
-            self.fail(
-                f"CPU process entered state {lldb.SBDebugger.StateAsCString(state)} "
-                "instead of running"
-            )
 
     def _wait_for_state(
         self,
         process: lldb.SBProcess,
         wanted: int,
-        doing: str,
+        action: str,
+        *,
+        deadline: float,
         timeout_seconds: int,
         keep_cpu_running: bool = False,
     ) -> None:
         """Pull the state-changed events of `process` until it enters `wanted`.
 
-        Running events (and restarted stops) are skipped. With
-        `keep_cpu_running`, the CPU's target-sync stops are resumed and skipped
-        too. Any other state fails the test, saying what the process did before
-        `doing` ("stopping", "exiting"): with the exit status and its
-        description if it exited, so that a lost connection to lldb-server
-        (status -1) is told apart from the program ending. A program that never
-        gets where the test expects fails instead of hanging the test.
+        `deadline` is a `time.monotonic()` value that bounds the whole wait,
+        including restarted stops and CPU resumes. `timeout_seconds` is the
+        original limit for diagnostics.
+
+        Skip stops that lldb restarted on its own. Ignore running events
+        unless waiting for the CPU to resume. With `keep_cpu_running`,
+        resume the CPU from target-sync stops and skip those stops too.
+
+        An unexpected state fails the test. Include the exit status
+        and description to distinguish a lost connection to lldb-server
+        (status -1) from the program ending.
         """
         what = "GPU" if process.GetTarget() == self.gpu_target else "CPU"
         listener = self.dbg.GetListener()
+        broadcaster = process.GetBroadcaster()
+        events = restarted = 0
         while True:
-            state = self._next_state(
-                process,
-                what,
+            event = lldb.SBEvent()
+            if not self._wait_for_event(
                 listener,
-                timeout_seconds,
-                keep_cpu_running and what == "GPU",
-            )
+                broadcaster,
+                event,
+                deadline=deadline,
+                timeout_seconds=timeout_seconds,
+                keep_cpu_running=keep_cpu_running and what == "GPU",
+            ):
+                self.fail(
+                    f"{what} process did not {action} within {timeout_seconds} s "
+                    f"(state changes={events}, restarted stops={restarted})"
+                    f"{self._describe_other_process(process)}"
+                )
+            events += 1
+            state = lldb.SBProcess.GetStateFromEvent(event)
+            if state == lldb.eStateStopped and lldb.SBProcess.GetRestartedFromEvent(
+                event
+            ):
+                restarted += 1
+                continue
             if (
                 keep_cpu_running
                 and what == "CPU"
@@ -688,7 +685,9 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
                 and self._cpu_stopped_only_for_target_sync()
             ):
                 # The CPU stopped only because the GPU did.
-                self._keep_cpu_running(timeout_seconds)
+                self._keep_cpu_running(
+                    deadline=deadline, timeout_seconds=timeout_seconds
+                )
                 continue
             if state == wanted:
                 return
@@ -716,7 +715,7 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
                 # running by interrupting it and waiting the whole interrupt
                 # timeout for a stop that is already queued.
                 self._settle_cpu(self.CPU_STOP_GRACE_SECONDS)
-            self.fail(f"{what} process {entered} before {doing}")
+            self.fail(f"expected the {what} process to {action}, but it {entered}")
 
     @staticmethod
     def _describe_stop(process: lldb.SBProcess) -> str:
@@ -765,7 +764,12 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
             process.GetTarget() != self.gpu_target and self.cpu_stops_with_gpu()
         )
         self._wait_for_state(
-            process, lldb.eStateStopped, "stopping", timeout_seconds, keep_cpu_running
+            process,
+            lldb.eStateStopped,
+            "stop",
+            deadline=time.monotonic() + timeout_seconds,
+            timeout_seconds=timeout_seconds,
+            keep_cpu_running=keep_cpu_running,
         )
 
     def wait_for_exit(self, process: lldb.SBProcess, timeout_seconds: int = 60) -> int:
@@ -779,14 +783,20 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         # An earlier wait on the GPU may already have pulled the CPU's exit.
         if keep_cpu_running and process.GetState() == lldb.eStateExited:
             return process.GetExitStatus()
+        deadline = time.monotonic() + timeout_seconds
         if keep_cpu_running and process.GetTarget() == self.gpu_target:
             # The GPU is already resumed, so the CPU's target-sync stop is from
             # an earlier GPU stop and safe to resume now, which saves a slice in
             # _wait_for_event. Not before a wait on the CPU: this pulls the
             # CPU's events, and that wait needs its exit event.
-            self._keep_cpu_running(timeout_seconds)
+            self._keep_cpu_running(deadline=deadline, timeout_seconds=timeout_seconds)
         self._wait_for_state(
-            process, lldb.eStateExited, "exiting", timeout_seconds, keep_cpu_running
+            process,
+            lldb.eStateExited,
+            "exit",
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+            keep_cpu_running=keep_cpu_running,
         )
         return process.GetExitStatus()
 
@@ -855,9 +865,10 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         self._wait_for_state(
             self.gpu_process,
             lldb.eStateStopped,
-            "stopping",
-            timeout_seconds,
-            keep_cpu_running and self.cpu_stops_with_gpu(),
+            "stop",
+            deadline=time.monotonic() + timeout_seconds,
+            timeout_seconds=timeout_seconds,
+            keep_cpu_running=keep_cpu_running and self.cpu_stops_with_gpu(),
         )
 
     def continue_cpu_and_wait_for_gpu_to_stop(self, timeout_seconds: int = 60):
@@ -980,12 +991,20 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         self.setAsync(True)
         keep_cpu_running = self.cpu_stops_with_gpu()
         for _ in range(max_continues):
+            deadline = time.monotonic() + timeout_seconds
             if keep_cpu_running:
-                self._keep_cpu_running(timeout_seconds)
+                self._keep_cpu_running(
+                    deadline=deadline, timeout_seconds=timeout_seconds
+                )
             error = self.gpu_process.Continue()
             self.assertSuccess(error, "continue GPU process")
-            self.wait_for_gpu_to_stop(
-                timeout_seconds, keep_cpu_running=keep_cpu_running
+            self._wait_for_state(
+                self.gpu_process,
+                lldb.eStateStopped,
+                "stop",
+                deadline=deadline,
+                timeout_seconds=timeout_seconds,
+                keep_cpu_running=keep_cpu_running,
             )
             if keep_cpu_running:
                 self._settle_cpu(self.CPU_STOP_GRACE_SECONDS)
