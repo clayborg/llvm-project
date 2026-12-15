@@ -219,6 +219,12 @@ public:
 
   lldb::addr_t GetLoadAddress();
 
+  /// The load address of this value with the address space it is in, such as
+  /// AMDGPU private or local memory for a GPU variable, and the thread whose
+  /// memory it is in a thread specific address space. Invalid if this value
+  /// has no load address.
+  lldb::SBProcessAddress GetProcessAddress();
+
   lldb::SBAddress GetAddress();
 
   /// Get an SBData wrapping what this SBValue points to.

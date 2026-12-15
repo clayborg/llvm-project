@@ -671,12 +671,6 @@ public:
 
   virtual lldb::ValueObjectSP DoCast(const CompilerType &compiler_type);
 
-  virtual lldb::ValueObjectSP CastPointerType(const char *name,
-                                              CompilerType &ast_type);
-
-  virtual lldb::ValueObjectSP CastPointerType(const char *name,
-                                              lldb::TypeSP &type_sp);
-
   /// Return the target load address associated with this value object.
   /// The load address of this value, in the address space it is stored in.
   ProcessAddress GetLoadAddress();
@@ -748,9 +742,12 @@ public:
   /// Given an address either create a value object containing the value at
   /// that address, or create a value object containing the address itself
   /// (pointer value), depending on whether the parameter 'do_deref' is true or
-  /// false.
+  /// false. A pointer to an address in an address space other than the default
+  /// one and the process's default pointee address space, such as AMDGPU
+  /// private or local memory, names that address space on its pointee type,
+  /// so the value is read there.
   static lldb::ValueObjectSP
-  CreateValueObjectFromAddress(llvm::StringRef name, uint64_t address,
+  CreateValueObjectFromAddress(llvm::StringRef name, ProcessAddress address,
                                const ExecutionContext &exe_ctx,
                                CompilerType type, bool do_deref = true);
 

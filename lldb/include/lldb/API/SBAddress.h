@@ -149,8 +149,26 @@ public:
 
   const lldb::SBProcessAddress &operator=(const lldb::SBProcessAddress &rhs);
 
+  /// Whether this holds a valid address.
+  bool IsValid() const;
+
+  explicit operator bool() const;
+
+  /// The address, in the address space GetAddressSpace() returns.
+  lldb::addr_t GetValue() const;
+
+  /// The address space id (0 = default).
+  lldb::addr_space_t GetAddressSpace() const;
+
+  /// The thread whose memory this address names in a thread specific address
+  /// space, else LLDB_INVALID_THREAD_ID.
+  lldb::tid_t GetThreadID() const;
+
 protected:
   friend class SBProcess;
+  friend class SBValue;
+
+  SBProcessAddress(const lldb_private::ProcessAddress &process_address);
 
   lldb_private::ProcessAddress &ref();
 

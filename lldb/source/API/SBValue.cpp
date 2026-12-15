@@ -9,6 +9,7 @@
 #include "lldb/API/SBValue.h"
 #include "lldb/Utility/Instrumentation.h"
 
+#include "lldb/API/SBAddress.h"
 #include "lldb/API/SBDeclaration.h"
 #include "lldb/API/SBStream.h"
 #include "lldb/API/SBTypeFilter.h"
@@ -1325,6 +1326,16 @@ lldb::addr_t SBValue::GetLoadAddress() {
     return value_sp->GetLoadAddress().GetValue();
 
   return value;
+}
+
+lldb::SBProcessAddress SBValue::GetProcessAddress() {
+  LLDB_INSTRUMENT_VA(this);
+
+  ValueLocker locker;
+  lldb::ValueObjectSP value_sp(GetSP(locker));
+  if (value_sp)
+    return SBProcessAddress(value_sp->GetLoadAddress());
+  return SBProcessAddress(LLDB_INVALID_ADDRESS);
 }
 
 lldb::SBAddress SBValue::GetAddress() {

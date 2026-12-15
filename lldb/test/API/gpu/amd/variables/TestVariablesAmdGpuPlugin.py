@@ -170,3 +170,55 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
         self.check_variable(
             lane_1, "null_struct->y", "null_struct->y = <parent is NULL>"
         )
+
+    def test_process_address(self):
+        """Test that values report the address space their address is in, and
+        that a pointer to an array's element points into that address space."""
+        gpu_threads = self.run_to_first_gpu_breakpoint()
+        lane_1 = gpu_threads[1]
+        frame = lane_1.GetFrameAtIndex(0)
+        error = lldb.SBError()
+        private_space = self.gpu_process.GetAddressSpaceID("private_lane", error)
+        self.assertSuccess(error, "private_lane address space")
+        local_space = self.gpu_process.GetAddressSpaceID("local", error)
+        self.assertSuccess(error, "local address space")
+
+        for name, space in [
+            ("thread_array", private_space),
+            ("shared_array", local_space),
+        ]:
+            value = frame.FindVariable(name)
+            address = value.GetProcessAddress()
+            self.assertTrue(address.IsValid(), name)
+            self.assertEqual(address.GetValue(), value.GetLoadAddress(), name)
+            self.assertEqual(address.GetAddressSpace(), space, name)
+            self.assertEqual(address.GetThreadID(), lane_1.GetThreadID(), name)
+
+        address = self.gpu_target.FindFirstGlobalVariable(
+            "g_scalar"
+        ).GetProcessAddress()
+        self.assertTrue(address.IsValid(), "g_scalar")
+        self.assertEqual(address.GetAddressSpace(), 0, "g_scalar")
+
+        # +array is a pointer to the array's first element, in its address space.
+        for name, space, index, expected in [
+            ("thread_array", private_space, 2, 3),
+            ("shared_array", local_space, 5, 5),
+        ]:
+            pointer = frame.GetValueForVariablePath(f"+{name}")
+            self.assertSuccess(pointer.GetError(), f"+{name}")
+            self.assertEqual(
+                pointer.GetTypeName(),
+                f"__attribute__((address_space({space}))) int *",
+                f"+{name}",
+            )
+            self.assertEqual(
+                pointer.GetValueAsUnsigned(),
+                frame.FindVariable(name).GetLoadAddress(),
+                f"+{name}",
+            )
+            element = frame.GetValueForVariablePath(f"(+{name})[{index}]")
+            self.assertSuccess(element.GetError(), f"(+{name})[{index}]")
+            self.assertEqual(
+                element.GetValueAsSigned(), expected, f"(+{name})[{index}]"
+            )
