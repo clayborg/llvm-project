@@ -3610,6 +3610,12 @@ Status Process::Halt(bool clear_thread_plans, bool use_run_lock) {
                                              StateAsCString(GetState()));
   }
 
+  // The halt listener intercepted this stop, so normal event delivery
+  // skipped group coordination. Now that we restored the original listener,
+  // notify the group for a user halt. Internal halts leave peers alone.
+  if (use_run_lock && state == eStateStopped)
+    TargetGroupWithRunControl::ProcessDidStop(*this, /*interrupted=*/true);
+
   BroadcastEvent(event_sp);
 
   return Status();
@@ -4639,8 +4645,14 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
   // than a plain interrupt (e.g. we had already stopped for a breakpoint when
   // the halt request came through) don't do the StopInfo actions, as they may
   // end up restarting the process.
-  if (m_interrupted)
+  if (m_interrupted) {
+    // An asynchronous interrupt skips the stop hooks below, so tell the
+    // group here. Process::Halt() handles its own interrupt separately.
+    if (m_state == eStateStopped)
+      TargetGroupWithRunControl::ProcessDidStop(*process_sp,
+                                                /*interrupted=*/true);
     return;
+  }
 
   // If we're not stopped or have restarted, then skip the StopInfo actions:
   if (m_state != eStateStopped || m_restarted) {
@@ -4670,8 +4682,12 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
       // public (or SyncResume) broadcasters.  StopHooks are just for
       // real public stops.  They might also restart the target,
       // so watch for that.
-      if (process_sp->GetTarget().RunStopHooks())
+      if (process_sp->GetTarget().RunStopHooks()) {
         SetRestarted(true);
+      } else {
+        TargetGroupWithRunControl::ProcessDidStop(*process_sp,
+                                                  /*interrupted=*/false);
+      }
     }
   }
 }

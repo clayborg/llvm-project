@@ -206,7 +206,7 @@ let Definition = "target" in {
     Desc<"Require all breakpoints to be hardware breakpoints.">;
   def GroupSynchronizePeers: Property<"group-synchronize-peers", "Boolean">,
     DefaultFalse,
-    Desc<"Resume a CPU target and its accelerator targets together: resuming one of them resumes all of them. Read from the CPU target each time one of the targets resumes.">;
+    Desc<"Stop and resume a CPU target and its accelerator targets together: when one of them stops, the others are stopped too, and resuming one resumes all of them. Read from the CPU target each time one of the targets stops or resumes.">;
   def AutoInstallMainExecutable: Property<"auto-install-main-executable", "Boolean">,
     DefaultTrue,
     Desc<"Always install the main executable when connected to a remote platform.">;
