@@ -14,6 +14,10 @@
 #include <optional>
 #include <utility>
 
+namespace llvm {
+class raw_ostream;
+}
+
 namespace lldb_private {
 
 /// An address in a process, qualified by an address space.
@@ -44,9 +48,27 @@ public:
 
   std::optional<lldb::tid_t> GetThreadID() const { return m_tid; }
 
+  /// Whether this holds an address: LLDB_INVALID_ADDRESS doesn't.
+  bool IsValid() const { return m_value != LLDB_INVALID_ADDRESS; }
+
+  /// Whether this is the null address: address 0 in the default address space.
+  /// A null pointer points to the null address whichever address space it
+  /// points into (see ValueObject::GetPointerValue()), so ask this rather than
+  /// compare an address with 0: in other address spaces 0 is a valid address,
+  /// such as the first byte of AMDGPU private or local memory.
+  bool IsNil() const { return m_value == 0 && IsInDefaultAddressSpace(); }
+
+  /// Whether memory can be read at this address: it is valid and not null.
+  bool CanBeDereferenced() const { return IsValid() && !IsNil(); }
+
   /// The address \a offset bytes further into the same address space.
   ProcessAddress operator+(lldb::addr_t offset) const {
     return ProcessAddress(m_value + offset, m_addr_space, m_tid);
+  }
+
+  /// The address \a offset bytes earlier in the same address space.
+  ProcessAddress operator-(lldb::addr_t offset) const {
+    return ProcessAddress(m_value - offset, m_addr_space, m_tid);
   }
 
   /// The address space and the address, without the thread. As a key, it keeps
@@ -64,6 +86,12 @@ public:
     return !(lhs == rhs);
   }
 };
+
+/// Print \a address as its value in hexadecimal, followed by its address space
+/// and thread when it has them, so that LLDB_LOG and llvm::formatv() print a
+/// ProcessAddress with "{0}".
+llvm::raw_ostream &operator<<(llvm::raw_ostream &os,
+                              const ProcessAddress &address);
 
 } // namespace lldb_private
 
