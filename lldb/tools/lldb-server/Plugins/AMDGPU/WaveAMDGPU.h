@@ -19,6 +19,7 @@
 #include "lldb/lldb-enumerations.h"
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <memory>
+#include <optional>
 #include <signal.h>
 
 namespace lldb_private {
@@ -94,7 +95,14 @@ public:
   uint64_t GetExecMask() const { return m_wave_info.exec_mask; }
   void SetExecMask(uint64_t exec_mask) { m_wave_info.exec_mask = exec_mask; }
 
-  void UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason);
+  /// Set the stop reason from the wave's amd-dbgapi stop reasons.
+  ///
+  /// \param[in] watched_addr
+  ///     For a watchpoint stop, the address LLDB asked to watch for the
+  ///     watchpoint that the wave triggered.
+  void
+  UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason,
+                   std::optional<lldb::addr_t> watched_addr = std::nullopt);
 
 private:
   amd_dbgapi_wave_id_t m_wave_id;

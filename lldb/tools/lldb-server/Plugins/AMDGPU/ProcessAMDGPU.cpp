@@ -490,6 +490,120 @@ Status ProcessAMDGPU::RemoveBreakpoint(lldb::addr_t addr, bool hardware) {
   return NativeProcessProtocol::RemoveBreakpoint(addr, hardware);
 }
 
+// Watchpoint functions
+std::optional<std::pair<uint32_t, uint32_t>>
+ProcessAMDGPU::GetHardwareDebugSupportInfo() const {
+  size_t num_watchpoints = 0;
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_process_get_info(
+            GetDbgApiProcessID(), AMD_DBGAPI_PROCESS_INFO_WATCHPOINT_COUNT,
+            sizeof(num_watchpoints), &num_watchpoints);
+      })) {
+    LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(err),
+                   "Failed to get the number of watchpoints: {0}");
+    return std::nullopt;
+  }
+  // SetBreakpoint() doesn't support hardware breakpoints.
+  return std::make_pair(0u, static_cast<uint32_t>(num_watchpoints));
+}
+
+Status ProcessAMDGPU::SetWatchpoint(lldb::addr_t addr, size_t size,
+                                    uint32_t watch_flags, bool hardware) {
+  if (!hardware)
+    return Status::FromErrorString("software watchpoints are not supported");
+
+  amd_dbgapi_watchpoint_kind_t kind;
+  switch (watch_flags) {
+  case 1: // Write, from a Z2 packet. Atomics write too.
+    kind = AMD_DBGAPI_WATCHPOINT_KIND_STORE_AND_RMW;
+    break;
+  case 2: // Read, from a Z3 packet.
+    kind = AMD_DBGAPI_WATCHPOINT_KIND_LOAD;
+    break;
+  case 3: // Read or write, from a Z4 packet.
+    kind = AMD_DBGAPI_WATCHPOINT_KIND_ALL;
+    break;
+  default:
+    return Status::FromErrorStringWithFormat("invalid watch flags 0x%x",
+                                             watch_flags);
+  }
+
+  if (m_dbgapi_watchpoints.count(addr))
+    return Status::FromErrorStringWithFormat(
+        "a watchpoint is already set at 0x%" PRIx64, addr);
+
+  amd_dbgapi_watchpoint_id_t watchpoint_id;
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_set_watchpoint(GetDbgApiProcessID(), addr, size, kind,
+                                         &watchpoint_id);
+      }))
+    return Status::FromError(std::move(err));
+  auto remove_watchpoint = llvm::make_scope_exit(
+      [watchpoint_id] { amd_dbgapi_remove_watchpoint(watchpoint_id); });
+
+  // amd-dbgapi creates the smallest watchpoint the hardware supports that
+  // covers the requested range, but it can't always cover a large range.
+  amd_dbgapi_global_address_t watched_addr = 0;
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_watchpoint_get_info(
+            watchpoint_id, AMD_DBGAPI_WATCHPOINT_INFO_ADDRESS,
+            sizeof(watched_addr), &watched_addr);
+      }))
+    return Status::FromError(std::move(err));
+  amd_dbgapi_size_t watched_size = 0;
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_watchpoint_get_info(
+            watchpoint_id, AMD_DBGAPI_WATCHPOINT_INFO_SIZE,
+            sizeof(watched_size), &watched_size);
+      }))
+    return Status::FromError(std::move(err));
+  LLDB_LOG(GetLog(GDBRLog::Plugin),
+           "watchpoint {0} for [{1:x}, {2:x}) watches [{3:x}, {4:x})",
+           watchpoint_id.handle, addr, addr + size, watched_addr,
+           watched_addr + watched_size);
+  if (watched_addr > addr || watched_addr + watched_size < addr + size)
+    return Status::FromErrorStringWithFormat(
+        "a watchpoint can't cover [0x%" PRIx64 ", 0x%" PRIx64 ")", addr,
+        addr + size);
+
+  m_dbgapi_watchpoints[addr] = watchpoint_id;
+  remove_watchpoint.release();
+  return Status();
+}
+
+Status ProcessAMDGPU::RemoveWatchpoint(lldb::addr_t addr) {
+  auto it = m_dbgapi_watchpoints.find(addr);
+  if (it == m_dbgapi_watchpoints.end())
+    return Status::FromErrorStringWithFormat(
+        "no watchpoint is set at 0x%" PRIx64, addr);
+  amd_dbgapi_watchpoint_id_t watchpoint_id = it->second;
+  m_dbgapi_watchpoints.erase(it);
+  return Status::FromError(RunAmdDbgApiCommand(
+      [watchpoint_id] { return amd_dbgapi_remove_watchpoint(watchpoint_id); }));
+}
+
+std::optional<lldb::addr_t>
+ProcessAMDGPU::GetTriggeredWatchpointAddress(amd_dbgapi_wave_id_t wave_id) {
+  amd_dbgapi_watchpoint_list_t triggered = {};
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_wave_get_info(wave_id,
+                                        AMD_DBGAPI_WAVE_INFO_WATCHPOINTS,
+                                        sizeof(triggered), &triggered);
+      })) {
+    LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(err),
+                   "Failed to get the watchpoints that wave {1} triggered: {0}",
+                   wave_id.handle);
+    return std::nullopt;
+  }
+  DbgApiClientMemoryPtr<amd_dbgapi_watchpoint_id_t> watchpoint_ids(
+      triggered.watchpoint_ids);
+  for (size_t i = 0; i < triggered.count; ++i)
+    for (const auto &[addr, watchpoint_id] : m_dbgapi_watchpoints)
+      if (watchpoint_id.handle == watchpoint_ids.get()[i].handle)
+        return addr;
+  return std::nullopt;
+}
+
 llvm::Expected<llvm::ArrayRef<uint8_t>>
 ProcessAMDGPU::GetSoftwareBreakpointTrapOpcode(size_t) {
   if (!m_breakpoint_trap_opcode.empty())
@@ -684,9 +798,13 @@ bool ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
     return false;
   }
 
+  std::optional<lldb::addr_t> watched_addr;
+  if (stop_reason & AMD_DBGAPI_WAVE_STOP_REASON_WATCHPOINT)
+    watched_addr = GetTriggeredWatchpointAddress(wave_id);
+
   WaveAMDGPU &wave = GetOrCreateWave(wave_id);
   wave.SetExecMask(exec_mask);
-  wave.UpdateStopReason(stop_reason);
+  wave.UpdateStopReason(stop_reason, watched_addr);
   // A real breakpoint, step, or exception takes priority over a wave stopped
   // only to complete an all-stop operation. For an interrupt, remember the
   // first requested stop as the representative stop-reason wave.

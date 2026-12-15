@@ -46,6 +46,17 @@ bool ThreadAMDGPU::GetStopReason(ThreadStopInfo &stop_info,
   if (!m_wave->GetStopReason(stop_info, description))
     return false;
 
+  // A watchpoint is hit by a memory access, which an inactive lane doesn't
+  // make. amd-dbgapi reports the hit for the wave without saying which of its
+  // active lanes made the access, so every active lane reports it. A stopped
+  // wave can have an empty execution mask; then every lane reports the hit so
+  // that it isn't lost.
+  if (stop_info.reason == lldb::eStopReasonWatchpoint && !GetIsActive() &&
+      m_wave->GetExecMask() != 0) {
+    stop_info.reason = lldb::eStopReasonNone;
+    description.clear();
+  }
+
   ProcessAMDGPU &process = GetProcess();
   // amd_dbgapi reports no stop reason for waves stopped by a debugger request.
   // During an interrupt, we synthesize SIGSTOP for only the selected
@@ -60,13 +71,14 @@ bool ThreadAMDGPU::GetStopReason(ThreadStopInfo &stop_info,
   return true;
 }
 
+// Data watchpoints belong to the process, see ProcessAMDGPU::SetWatchpoint().
 Status ThreadAMDGPU::SetWatchpoint(lldb::addr_t addr, size_t size,
                                    uint32_t watch_flags, bool hardware) {
-  return Status::FromErrorString("unimplemented");
+  return Status::FromErrorString("watchpoints are set on the process");
 }
 
 Status ThreadAMDGPU::RemoveWatchpoint(lldb::addr_t addr) {
-  return Status::FromErrorString("unimplemented");
+  return Status::FromErrorString("watchpoints are set on the process");
 }
 
 Status ThreadAMDGPU::SetHardwareBreakpoint(lldb::addr_t addr, size_t size) {

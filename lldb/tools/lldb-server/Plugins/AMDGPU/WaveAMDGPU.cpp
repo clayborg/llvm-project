@@ -116,10 +116,15 @@ void WaveAMDGPU::SetDbgApiInfo(const DbgApiWaveInfo &wave_info) {
   m_wave_info = wave_info;
 }
 
-void WaveAMDGPU::UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason) {
+void WaveAMDGPU::UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason,
+                                  std::optional<lldb::addr_t> watched_addr) {
   std::string description;
   lldb::StopReason reason =
       GetLldbStopReasonForDbgApiStopReason(stop_reason, &description);
+  // LLDB finds the watchpoint that was hit from the first number of a
+  // watchpoint stop's description: an address it asked to watch.
+  if (reason == lldb::eStopReasonWatchpoint && watched_addr)
+    description = std::to_string(*watched_addr);
   SetStopReason(reason, description);
 }
 

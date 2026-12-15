@@ -16,6 +16,7 @@
 #include "lldb/Host/common/NativeProcessProtocol.h"
 #include "lldb/Utility/ProcessInfo.h"
 #include <amd-dbgapi/amd-dbgapi.h>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -78,6 +79,16 @@ public:
   Status SetBreakpoint(lldb::addr_t addr, uint32_t size,
                        bool hardware) override;
   Status RemoveBreakpoint(lldb::addr_t addr, bool hardware = false) override;
+
+  // Watchpoint functions. AMD GPU data watchpoints belong to the process: every
+  // wave of the process, including waves created later, triggers them.
+  std::optional<std::pair<uint32_t, uint32_t>>
+  GetHardwareDebugSupportInfo() const override;
+
+  Status SetWatchpoint(lldb::addr_t addr, size_t size, uint32_t watch_flags,
+                       bool hardware) override;
+
+  Status RemoveWatchpoint(lldb::addr_t addr) override;
 
   llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>>
   GetAuxvData() const override;
@@ -159,6 +170,11 @@ private:
   amd_dbgapi_architecture_id_t m_architecture_id = AMD_DBGAPI_ARCHITECTURE_NONE;
   std::vector<uint8_t> m_breakpoint_trap_opcode;
   WaveIdMap<std::shared_ptr<WaveAMDGPU>> m_waves;
+
+  // The data watchpoints set in amd-dbgapi, by the address LLDB asked to watch.
+  // The amd-dbgapi watchpoint may cover a larger range.
+  std::map<lldb::addr_t, amd_dbgapi_watchpoint_id_t> m_dbgapi_watchpoints;
+
   // Physical wave from the latest stop event awaiting current-thread
   // selection after its logical lane threads are refreshed.
   std::optional<amd_dbgapi_wave_id_t> m_pending_notification_wave_id;
@@ -186,6 +202,11 @@ private:
   ThreadAMDGPU *FindThread(std::function<bool(ThreadAMDGPU &)> pred);
   lldb::tid_t ChooseCurrentThread();
   void UpdateCurrentThread();
+
+  // Return the address LLDB asked to watch for the first of our watchpoints
+  // that the stopped wave triggered.
+  std::optional<lldb::addr_t>
+  GetTriggeredWatchpointAddress(amd_dbgapi_wave_id_t wave_id);
 };
 
 class ProcessManagerAMDGPU : public NativeProcessProtocol::Manager {
