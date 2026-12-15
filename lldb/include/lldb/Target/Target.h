@@ -1233,6 +1233,19 @@ public:
                                size_t dst_max_len, Status &result_error,
                                bool force_live_memory = false);
 
+  /// Read memory at \a addr, in any address space. An address in the default
+  /// address space, or in a section loaded in another one, is read as an
+  /// Address is, which can read the object file's read-only sections. Other
+  /// addresses, such as AMDGPU private memory, are read from the process.
+  size_t ReadMemory(const ProcessAddress &addr, void *dst, size_t dst_len,
+                    Status &error, bool force_live_memory = false);
+
+  /// Read a NULL terminated C string at \a addr, in any address space, as
+  /// ReadMemory(const ProcessAddress &, ...) reads memory.
+  size_t ReadCStringFromMemory(const ProcessAddress &addr, char *dst,
+                               size_t dst_max_len, Status &result_error,
+                               bool force_live_memory = false);
+
   /// Read a NULL terminated string from memory
   ///
   /// This function will read a cache page at a time until a NULL string

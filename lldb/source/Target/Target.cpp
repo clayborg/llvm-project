@@ -2246,6 +2246,46 @@ size_t Target::ReadCStringFromMemory(const Address &addr, char *dst,
   return total_cstr_len;
 }
 
+/// \a addr as an Address, if an Address can name it: an address in the default
+/// address space, or in a section \a target loaded in another address space.
+static std::optional<Address> GetAddressFor(Target &target,
+                                            const ProcessAddress &addr) {
+  if (addr.IsInDefaultAddressSpace())
+    return Address(addr.GetValue());
+  // An Address has no thread, so a thread specific address is never one.
+  Address so_addr;
+  if (!addr.GetThreadID() && target.ResolveLoadAddress(addr, so_addr))
+    return so_addr;
+  return std::nullopt;
+}
+
+size_t Target::ReadMemory(const ProcessAddress &addr, void *dst, size_t dst_len,
+                          Status &error, bool force_live_memory) {
+  if (std::optional<Address> so_addr = GetAddressFor(*this, addr))
+    return ReadMemory(*so_addr, dst, dst_len, error, force_live_memory);
+  if (!ProcessIsValid()) {
+    error = Status::FromErrorStringWithFormatv(
+        "can't read memory at {0} without a process", addr);
+    return 0;
+  }
+  return m_process_sp->ReadMemory(addr, dst, dst_len, error);
+}
+
+size_t Target::ReadCStringFromMemory(const ProcessAddress &addr, char *dst,
+                                     size_t dst_max_len, Status &result_error,
+                                     bool force_live_memory) {
+  if (std::optional<Address> so_addr = GetAddressFor(*this, addr))
+    return ReadCStringFromMemory(*so_addr, dst, dst_max_len, result_error,
+                                 force_live_memory);
+  if (!ProcessIsValid()) {
+    result_error = Status::FromErrorStringWithFormatv(
+        "can't read memory at {0} without a process", addr);
+    return 0;
+  }
+  return m_process_sp->ReadCStringFromMemory(addr, dst, dst_max_len,
+                                             result_error);
+}
+
 addr_t Target::GetReasonableReadSize(const Address &addr) {
   addr_t load_addr = addr.GetLoadAddress(this);
   if (load_addr != LLDB_INVALID_ADDRESS && m_process_sp) {

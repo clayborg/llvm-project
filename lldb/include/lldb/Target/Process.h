@@ -1707,11 +1707,11 @@ public:
   /// termination byte isn't found before reading \a cstr_max_len bytes, and
   /// the results are always guaranteed to be NULL terminated (at most
   /// cstr_max_len - 1 bytes will be read).
-  size_t ReadCStringFromMemory(lldb::addr_t vm_addr, char *cstr,
+  size_t ReadCStringFromMemory(const ProcessAddress &vm_addr, char *cstr,
                                size_t cstr_max_len, Status &error);
 
-  size_t ReadCStringFromMemory(lldb::addr_t vm_addr, std::string &out_str,
-                               Status &error);
+  size_t ReadCStringFromMemory(const ProcessAddress &vm_addr,
+                               std::string &out_str, Status &error);
 
   llvm::SmallVector<std::optional<std::string>>
   ReadCStringsFromMemory(llvm::ArrayRef<lldb::addr_t> addresses);
@@ -1720,7 +1720,7 @@ public:
   /// memory.
   ///
   /// \param[in] load_addr
-  ///     A load address of the integer to read.
+  ///     The address of the integer to read, in any address space.
   ///
   /// \param[in] byte_size
   ///     The size in byte of the integer to read.
@@ -1741,7 +1741,7 @@ public:
   ///     byte order differs from the host byte order, the integer
   ///     value will be appropriately byte swapped into host byte
   ///     order.
-  uint64_t ReadUnsignedIntegerFromMemory(lldb::addr_t load_addr,
+  uint64_t ReadUnsignedIntegerFromMemory(const ProcessAddress &load_addr,
                                          size_t byte_size, uint64_t fail_value,
                                          Status &error);
 
@@ -1751,10 +1751,14 @@ public:
   ReadUnsignedIntegersFromMemory(llvm::ArrayRef<lldb::addr_t> addresses,
                                  unsigned byte_size);
 
-  int64_t ReadSignedIntegerFromMemory(lldb::addr_t load_addr, size_t byte_size,
-                                      int64_t fail_value, Status &error);
+  int64_t ReadSignedIntegerFromMemory(const ProcessAddress &load_addr,
+                                      size_t byte_size, int64_t fail_value,
+                                      Status &error);
 
-  lldb::addr_t ReadPointerFromMemory(lldb::addr_t vm_addr, Status &error);
+  /// Read a pointer, the size of the process's addresses, at \a vm_addr, in
+  /// any address space.
+  lldb::addr_t ReadPointerFromMemory(const ProcessAddress &vm_addr,
+                                     Status &error);
 
   /// Use Process::ReadMemoryRanges to efficiently read multiple pointers from
   /// memory at once.
@@ -1821,9 +1825,9 @@ public:
   size_t WriteScalarToMemory(lldb::addr_t vm_addr, const Scalar &scalar,
                              size_t size, Status &error);
 
-  size_t ReadScalarIntegerFromMemory(lldb::addr_t addr, uint32_t byte_size,
-                                     bool is_signed, Scalar &scalar,
-                                     Status &error);
+  size_t ReadScalarIntegerFromMemory(const ProcessAddress &addr,
+                                     uint32_t byte_size, bool is_signed,
+                                     Scalar &scalar, Status &error);
 
   /// Write memory to a process.
   ///

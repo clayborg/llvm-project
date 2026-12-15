@@ -641,8 +641,20 @@ void IRMemoryMap::WriteScalarToMemory(lldb::addr_t process_address,
 }
 
 void IRMemoryMap::WritePointerToMemory(lldb::addr_t process_address,
-                                       lldb::addr_t pointer, Status &error) {
+                                       const ProcessAddress &pointer_address,
+                                       Status &error) {
   error.Clear();
+
+  // A pointer into another address space, such as AMDGPU private memory, would
+  // need that address space's pointer encoding, which this doesn't write.
+  if (!pointer_address.IsInDefaultAddressSpace()) {
+    error = Status::FromErrorStringWithFormatv(
+        "can't write a pointer to {0}: only pointers into the default address "
+        "space can be written",
+        pointer_address);
+    return;
+  }
+  lldb::addr_t pointer = pointer_address.GetValue();
 
   /// Only ask the Process to fix `pointer` if the address belongs to the
   /// process. An address belongs to the process if the Allocation policy is not
