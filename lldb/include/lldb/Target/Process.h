@@ -856,6 +856,9 @@ public:
   /// Resumes all of a process's threads as configured using the Thread run
   /// control functions.
   ///
+  /// With group run control enabled, a user resume also requests a resume
+  /// for eligible stopped peers. This call does not wait for running events.
+  ///
   /// Threads for a process should be updated with one of the run control
   /// actions (resume, step, or suspend) that they should take when the
   /// process is resumed. If no run control action is given to a thread it
@@ -1300,6 +1303,15 @@ public:
   ///
   /// \see lldb::StateType
   lldb::StateType GetState();
+
+  /// Return true if the last state event was a stop and LLDB finished
+  /// handling it without restarting the process. A breakpoint command or
+  /// stop hook can restart the process.
+  ///
+  /// Process::Resume() takes the public run lock before LLDB handles the
+  /// running event. This method can still return true in that window.
+  /// Check the run lock too before deciding whether to resume the process.
+  bool IsStoppedForUser() const { return m_stopped_for_user; }
 
   lldb::ExpressionResults
   RunThreadPlan(ExecutionContext &exe_ctx, lldb::ThreadPlanSP &thread_plan_sp,
@@ -3372,6 +3384,9 @@ protected:
   std::vector<PreResumeCallbackAndBaton> m_pre_resume_actions;
   ProcessRunLock m_public_run_lock;
   ProcessRunLock m_private_run_lock;
+  /// ProcessEventData::DoOnRemoval() updates this flag on the thread that
+  /// handles the event. A group operation can read it on another thread.
+  std::atomic<bool> m_stopped_for_user = false;
   bool m_currently_handling_do_on_removals;
   bool m_resume_requested; // If m_currently_handling_event or
                            // m_currently_handling_do_on_removals are true,

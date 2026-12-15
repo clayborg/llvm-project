@@ -61,6 +61,7 @@
 #include "lldb/Target/StructuredDataPlugin.h"
 #include "lldb/Target/SystemRuntime.h"
 #include "lldb/Target/Target.h"
+#include "lldb/Target/TargetGroup.h"
 #include "lldb/Target/TargetList.h"
 #include "lldb/Target/Thread.h"
 #include "lldb/Target/ThreadGroupSIMD.h"
@@ -1351,6 +1352,11 @@ void Process::SetPublicState(StateType new_state, bool restarted) {
 }
 
 Status Process::Resume() {
+  // Ask the group before taking the run lock. The group calls Resume()
+  // again for this process, and that call needs to take the lock itself.
+  if (std::optional<Status> status = TargetGroupWithRunControl::Resume(*this))
+    return std::move(*status);
+
   Log *log(GetLog(LLDBLog::State | LLDBLog::Process));
   LLDB_LOGF(log, "(plugin = %s) -- locking run lock", GetPluginName().data());
   if (!m_public_run_lock.SetRunning()) {
@@ -4610,6 +4616,14 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
   if (m_update_state != 1)
     return;
   m_update_state++;
+
+  // SetPublicState() can report a stop before we run breakpoint commands
+  // and stop hooks. Wait until they finish to decide whether the process
+  // stayed stopped.
+  process_sp->m_stopped_for_user = false;
+  auto update_stopped_for_user = llvm::make_scope_exit([&] {
+    process_sp->m_stopped_for_user = m_state == eStateStopped && !m_restarted;
+  });
 
   process_sp->SetPublicState(
       m_state, Process::ProcessEventData::GetRestartedFromEvent(event_ptr));

@@ -9,6 +9,7 @@
 #ifndef LLDB_TARGET_TARGETGROUP_H
 #define LLDB_TARGET_TARGETGROUP_H
 
+#include "lldb/Utility/Status.h"
 #include "lldb/lldb-forward.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
@@ -18,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace lldb_private {
@@ -91,11 +93,79 @@ private:
   std::vector<Entry> m_entries;
 };
 
+/// Coordinate asynchronous resumes across a group of processes.
+///
+/// Process::Resume() requests a resume for each eligible stopped process.
+/// It returns without waiting for running events. Process::ResumeSynchronous()
+/// still resumes and waits for just one process.
+///
+/// While a group resume runs, any other resume of a process in the group
+/// fails, even one that a callback makes on the resume's own thread.
+///
+/// The group leaves expression evaluation to the process running it.
+/// Calls from a private state thread affect only that process.
+class TargetGroupWithRunControl
+    : public llvm::RTTIExtends<TargetGroupWithRunControl, TargetGroup> {
+  using Base = llvm::RTTIExtends<TargetGroupWithRunControl, TargetGroup>;
+
+public:
+  static char ID;
+
+  /// Called by Process::Resume() before it takes the public run lock.
+  ///
+  /// \return
+  ///     std::nullopt tells the caller to resume \p process on its own.
+  ///     Otherwise, return the group's result to the caller. A failure to
+  ///     resume a peer emits a warning. A failure to resume \p process
+  ///     returns an error, as does a group resume in progress.
+  static std::optional<Status> Resume(Process &process);
+
+protected:
+  TargetGroupWithRunControl(TargetGroupList &group_list,
+                            llvm::StringRef description);
+
+  /// Whether the group's run control is enabled right now.
+  virtual bool IsRunControlEnabled() const = 0;
+
+  /// Return the group's live processes in the order in which a group resume
+  /// resumes them. If process A can wait for process B to resume, put B
+  /// before A. For example, TargetGroupCPUAndAccelerators returns the
+  /// accelerators, then the CPU.
+  virtual std::vector<lldb::ProcessSP> GetResumeOrder() const = 0;
+
+private:
+  /// The group of \p process, if its run control is enabled right now.
+  static std::shared_ptr<TargetGroupWithRunControl>
+  GetEnabledGroup(Process &process);
+
+  /// Whether the calling thread is the private state thread of a process of
+  /// the group.
+  bool IsOnPrivateStateThread() const;
+
+  /// Resume the group for \p initiator. See Resume().
+  std::optional<Status> ResumeGroup(Process &initiator);
+  /// End the group resume.
+  void EndResume();
+
+  /// Protects the members below. Release it before calling into a Process
+  /// because a callback can re-enter the group on the same thread.
+  std::mutex m_run_mutex;
+  /// Whether a group resume is in progress, and the thread that runs it.
+  bool m_resume_in_progress = false;
+  std::thread::id m_resume_thread;
+  /// Process::Resume() calls back into the group. Allow that call once for
+  /// this process, then clear it before any callbacks can run.
+  lldb::ProcessWP m_resuming_process_wp;
+};
+
 /// A group that accepts a CPU target as its first member, followed by
-/// accelerator targets.
+/// accelerator targets. Its run control is enabled while
+/// target.group-synchronize-peers is set on the CPU target.
 class TargetGroupCPUAndAccelerators final
-    : public llvm::RTTIExtends<TargetGroupCPUAndAccelerators, TargetGroup> {
-  using Base = llvm::RTTIExtends<TargetGroupCPUAndAccelerators, TargetGroup>;
+    : public llvm::RTTIExtends<TargetGroupCPUAndAccelerators,
+                               TargetGroupWithRunControl> {
+  using Base = llvm::RTTIExtends<TargetGroupCPUAndAccelerators,
+                                 TargetGroupWithRunControl>;
 
 public:
   static char ID;
@@ -111,6 +181,10 @@ private:
 
   llvm::Error ValidateTargetAddition(const lldb::TargetSP &target_sp,
                                      Role role) const override;
+
+  bool IsRunControlEnabled() const override;
+
+  std::vector<lldb::ProcessSP> GetResumeOrder() const override;
 };
 
 } // namespace lldb_private
