@@ -46,6 +46,7 @@
 #include "lldb/ValueObject/ValueObjectChild.h"
 #include "lldb/ValueObject/ValueObjectConstResult.h"
 #include "lldb/ValueObject/ValueObjectDynamicValue.h"
+#include "lldb/ValueObject/ValueObjectMemory.h"
 #include "lldb/ValueObject/ValueObjectSynthetic.h"
 #include "lldb/ValueObject/ValueObjectVTable.h"
 #include "lldb/lldb-private-types.h"
@@ -3060,6 +3061,40 @@ ValueObjectSP ValueObject::Cast(const CompilerType &compiler_type) {
 
 lldb::ValueObjectSP ValueObject::Clone(ConstString new_name) {
   return ValueObjectCast::Create(*this, new_name, GetCompilerType());
+}
+
+/// The address the pointer \a valobj points to, as an Address: invalid unless
+/// it is in the default address space, the only one an Address names.
+static Address GetPointeeAddressInDefaultAddressSpace(ValueObject &valobj) {
+  ProcessAddress pointee = valobj.GetPointerValue().address;
+  if (!pointee.IsValid() || !pointee.IsInDefaultAddressSpace())
+    return Address();
+  return Address(pointee.GetValue());
+}
+
+ValueObjectSP ValueObject::CastPointerType(const char *name,
+                                           CompilerType &compiler_type) {
+  ValueObjectSP valobj_sp;
+  Address ptr_addr = GetPointeeAddressInDefaultAddressSpace(*this);
+
+  if (ptr_addr.IsValid()) {
+    ExecutionContext exe_ctx(GetExecutionContextRef());
+    valobj_sp = ValueObjectMemory::Create(
+        exe_ctx.GetBestExecutionContextScope(), name, ptr_addr, compiler_type);
+  }
+  return valobj_sp;
+}
+
+ValueObjectSP ValueObject::CastPointerType(const char *name, TypeSP &type_sp) {
+  ValueObjectSP valobj_sp;
+  Address ptr_addr = GetPointeeAddressInDefaultAddressSpace(*this);
+
+  if (ptr_addr.IsValid()) {
+    ExecutionContext exe_ctx(GetExecutionContextRef());
+    valobj_sp = ValueObjectMemory::Create(
+        exe_ctx.GetBestExecutionContextScope(), name, ptr_addr, type_sp);
+  }
+  return valobj_sp;
 }
 
 ProcessAddress ValueObject::GetLoadAddress() {

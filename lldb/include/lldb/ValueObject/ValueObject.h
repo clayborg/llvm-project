@@ -671,6 +671,12 @@ public:
 
   virtual lldb::ValueObjectSP DoCast(const CompilerType &compiler_type);
 
+  virtual lldb::ValueObjectSP CastPointerType(const char *name,
+                                              CompilerType &ast_type);
+
+  virtual lldb::ValueObjectSP CastPointerType(const char *name,
+                                              lldb::TypeSP &type_sp);
+
   /// Return the target load address associated with this value object.
   /// The load address of this value, in the address space it is stored in.
   ProcessAddress GetLoadAddress();
