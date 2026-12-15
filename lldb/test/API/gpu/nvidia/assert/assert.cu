@@ -125,9 +125,8 @@ void runTest(int argc, char **argv) {
   printf("Launch kernel to generate assertion failures\n");
   // added
   cudaDeviceReset();
-  (void)(argc); // breakpoint1
   // end added
-  testKernel<<<dimGrid, dimBlock>>>(60);
+  testKernel<<<dimGrid, dimBlock>>>(60); // breakpoint before launch
 
   // Synchronize (flushes assert output).
   printf("\n-- Begin assert output\n\n");

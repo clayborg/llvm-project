@@ -1,25 +1,12 @@
-import json
-
 import lldb
-from lldbsuite.test import lldbutil
 from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
 
 class TestNVGPUBreakpoints(NVGPUTestCaseBase):
-    def get_cuda_info(self, thread):
-        self.runCmd(f"thread info -j {thread.GetIndexID()}")
-        output = self.res.GetOutput()
-        json_start = output.find("{")
-        self.assertNotEqual(json_start, -1, output)
-        return json.loads(output[json_start:])["cuda"]
-
     def test_before_kernel_launch(self):
         """Test that we can set a breakpoint before the kernel launch."""
-        self.killCPUOnTeardown()
-
-        self.build()
-        exe = self.getBuildArtifact("a.out")
+        exe = self.build_shared("breakpoints")
         self.runCmd(f"file {exe}")
         source = "breakpoints.cu"
         cpu_bp_line: int = line_number(source, "// cpu breakpoint")
@@ -40,7 +27,7 @@ class TestNVGPUBreakpoints(NVGPUTestCaseBase):
             "blockIdx(x=0 y=0 z=0) threadIdx(x=1 y=0 z=0)"
         )
         tid = tracked_thread.GetThreadID()
-        first_snapshot = self.get_cuda_info(tracked_thread)
+        first_snapshot = self.thread_info_json(tracked_thread)["cuda"]
         self.assertIs(first_snapshot["is_active"], True)
 
         # Use `thread list -v` to opt out of the GPU-specific aggregation so
@@ -63,7 +50,7 @@ class TestNVGPUBreakpoints(NVGPUTestCaseBase):
 
         tracked_thread = self.gpu_process.GetThreadByID(tid)
         self.assertTrue(tracked_thread.IsValid())
-        second_snapshot = self.get_cuda_info(tracked_thread)
+        second_snapshot = self.thread_info_json(tracked_thread)["cuda"]
 
         # The first breakpoint is unconditional, while the second is inside
         # `threadIdx.x == 0`. Track lane 1 by TID across the stops. A stale
@@ -89,9 +76,8 @@ class TestNVGPUBreakpoints(NVGPUTestCaseBase):
         """Test that lldb copies the CPU target's breakpoints into the GPU
         target when one of them is an exception breakpoint, which cannot be
         serialized."""
-        self.build()
         source = "breakpoints.cu"
-        target = lldbutil.run_to_breakpoint_make_target(self)
+        target = self.make_shared_target("breakpoints")
         exception_breakpoint = target.BreakpointCreateForException(
             lldb.eLanguageTypeC_plus_plus, True, True
         )

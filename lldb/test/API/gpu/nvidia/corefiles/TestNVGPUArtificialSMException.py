@@ -14,7 +14,6 @@ against context destruction; an artificial core reproduces both
 deterministically and without a GPU.
 """
 
-import json
 import pathlib
 import re
 import struct
@@ -157,13 +156,6 @@ class TestNVGPUArtificialSMException(NVGPUCoreTestCaseBase):
     def _thread_names(process):
         return [thread.GetName() for thread in process]
 
-    def _json_info(self, thread):
-        self.runCmd(f"thread info --json {thread.GetIndexID()}")
-        output = self.res.GetOutput()
-        json_start = output.find("{")
-        self.assertNotEqual(json_start, -1, output)
-        return json.loads(output[json_start:])
-
     @staticmethod
     def _disassembled_pcs(output):
         """The address of each instruction in disassembly output."""
@@ -233,7 +225,7 @@ class TestNVGPUArtificialSMException(NVGPUCoreTestCaseBase):
 
         thread = process.GetThreadAtIndex(0)
         self.assertEqual(
-            self._json_info(thread),
+            self.thread_info_json(thread),
             {"cuda": {"device": 42, "sm": 17}},
         )
         self.assertTrue(thread.IsActive())

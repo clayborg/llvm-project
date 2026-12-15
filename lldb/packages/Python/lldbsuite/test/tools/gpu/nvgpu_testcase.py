@@ -463,17 +463,21 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
             breakpoint.SetCondition(condition)
         return self.run_to_gpu_breakpoint(target, breakpoint)
 
-    def killCPUOnTeardown(self):
-        # TestBase.tearDown deletes all targets (and kills their processes)
-        # before running registered hooks, so by the time this fires
-        # self.cpu_process may already be gone. Guard against that instead
-        # of blowing up the test with an AttributeError.
-        def kill_cpu():
-            proc = self.cpu_process
-            if proc:
-                proc.Kill()
-
-        self.addTearDownHook(kill_cpu)
+    def assert_no_state_change(
+        self, process: lldb.SBProcess, timeout_seconds: int
+    ) -> None:
+        """Fail if this process reports any state change during the interval."""
+        event = lldb.SBEvent()
+        if self.dbg.GetListener().WaitForEventForBroadcasterWithType(
+            timeout_seconds,
+            process.GetBroadcaster(),
+            lldb.SBProcess.eBroadcastBitStateChanged,
+            event,
+        ):
+            state = lldb.SBProcess.GetStateFromEvent(event)
+            self.fail(
+                f"{process} changed state to {lldb.SBDebugger.StateAsCString(state)}"
+            )
 
     def _next_state(
         self,
@@ -1825,6 +1829,19 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
                     f"{what} index of the thread `{command}` selected",
                 )
         return selected
+
+    def thread_info_json(self, thread: lldb.SBThread) -> Dict[str, Any]:
+        """Return the entire document printed by thread info --json for this thread."""
+        selected = self.dbg.GetSelectedTarget()
+        self.dbg.SetSelectedTarget(thread.GetProcess().GetTarget())
+        try:
+            self.runCmd(f"thread info --json {thread.GetIndexID()}")
+            output = self.res.GetOutput()
+        finally:
+            self.dbg.SetSelectedTarget(selected)
+        start = output.find("{")
+        self.assertNotEqual(start, -1, output)
+        return json.loads(output[start:])
 
     def _thread_info_int(self, thread: lldb.SBThread, path: str) -> int:
         """Return the integer at `path`, such as "cuda.lane", in what

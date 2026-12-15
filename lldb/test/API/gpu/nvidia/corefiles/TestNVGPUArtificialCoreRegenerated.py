@@ -30,13 +30,7 @@ class TestNVGPUArtificialCoreRegenerated(NVGPUCoreTestCaseBase):
 
     def _builder(self, cubin, *, pc=LANE_PC, r0=0, global_mem=None):
         """A one-thread core, stopped at ``pc``, that embeds ``cubin``."""
-        b = NVGPUCoreBuilder()
-        dev = b.add_device(num_regs_per_lane=32)
-        sm = b.add_sm(dev, sm_id=0)
-        cta = b.add_cta(sm, block_idx=(0, 0, 0))
-        warp = b.add_warp(cta, valid_lanes_mask=1, active_lanes_mask=1)
-        lane = b.add_lane(warp, lane_id=0, pc=pc)
-        b.set_lane_registers(lane, [r0] + [0] * 31)
+        b = NVGPUCoreBuilder.single_lane(pc, [r0] + [0] * 31)
         if global_mem is not None:
             addr, data = global_mem
             b.add_global_memory(addr, data)

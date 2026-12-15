@@ -112,16 +112,7 @@ class TestNVGPUSampleAsyncAPI(NVGPUTestCaseBase):
         # the GPU process, and its threads would have stored their elements.
         # The GPU threads' PCs prove nothing here: lldb would show the ones it
         # read at the stop.
-        event = lldb.SBEvent()
-        self.assertFalse(
-            self.dbg.GetListener().WaitForEventForBroadcasterWithType(
-                1,
-                self.gpu_process.GetBroadcaster(),
-                lldb.SBProcess.eBroadcastBitStateChanged,
-                event,
-            ),
-            "the GPU process changed state while the CPU stepped",
-        )
+        self.assert_no_state_change(self.gpu_process, 1)
         self.assertState(self.gpu_process.GetState(), lldb.eStateStopped)
         self.assertEqual(self.gpu_process.GetStopID(), gpu_stop_id)
         self.assertEqual(

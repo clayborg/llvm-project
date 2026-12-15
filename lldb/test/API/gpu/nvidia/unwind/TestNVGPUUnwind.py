@@ -103,8 +103,6 @@ class TestNVGPUUnwind(NVGPUTestCaseBase):
 
     def test_unwinding(self):
         """Test NVGPU stack unwinding in various scenarios."""
-        self.killCPUOnTeardown()
-
         exe = self.build_shared("a.out")
         self.runCmd(f"file {exe}")
         source = "unwind.cu"
@@ -199,7 +197,6 @@ class TestNVGPUUnwind(NVGPUTestCaseBase):
 
     def test_unwind_at_function_entry(self):
         """Test unwinding from the first instruction of a device function."""
-        self.killCPUOnTeardown()
         self.stop_at_first_instruction("breakpoint")
 
         source = "unwind.cu"
@@ -267,7 +264,6 @@ class TestNVGPUUnwind(NVGPUTestCaseBase):
         The kernel's prologue has not loaded R1 yet and nothing has written RA,
         so neither can be used to find a caller.
         """
-        self.killCPUOnTeardown()
         thread = self.stop_at_first_instruction("unwind_test_kernel")
         self.assertEqual(
             thread.GetNumFrames(), 1, "A kernel's first instruction has no caller"

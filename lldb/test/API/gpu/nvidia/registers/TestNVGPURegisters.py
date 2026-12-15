@@ -1,5 +1,4 @@
 import lldb
-from lldbsuite.test import lldbutil
 from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
@@ -7,14 +6,11 @@ from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 class TestNVGPURegisters(NVGPUTestCaseBase):
     def test_gpu_showing_registers(self):
         """Test that we know when the GPU has asserted."""
-        self.killCPUOnTeardown()
-
         self.build()
         source = "registers.cu"
-        cpu_bp_line: int = line_number(source, "// breakpoint1")
         exit_bp_line: int = line_number(source, "// breakpoint before exit")
 
-        lldbutil.run_to_line_breakpoint(self, lldb.SBFileSpec(source), cpu_bp_line)
+        self.run_to_cpu_line(source, "// breakpoint1")
 
         self.cpu_target.BreakpointCreateByLocation(lldb.SBFileSpec(source), exit_bp_line)
 

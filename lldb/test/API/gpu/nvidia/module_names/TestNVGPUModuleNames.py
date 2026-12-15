@@ -1,6 +1,4 @@
 import lldb
-from lldbsuite.test import lldbutil
-from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
 
@@ -9,15 +7,15 @@ class TestNVGPUModuleNames(NVGPUTestCaseBase):
 
     def run_to_breakpoint_after_launches(self):
         """Stop the CPU once every kernel has run, so both cubins are loaded."""
-        self.build()
-        source = "main.cu"
-        line = line_number(source, "// breakpoint after launches")
-        lldbutil.run_to_line_breakpoint(self, lldb.SBFileSpec(source), line)
+        self.run_to_cpu_line(
+            "main.cu",
+            "// breakpoint after launches",
+            exe_name=self.build_shared("module_names"),
+        )
         self.assertEqual(self.dbg.GetNumTargets(), 2)
 
     def test_gpu_target_name(self):
         """Test that the GPU target is described by its session name."""
-        self.killCPUOnTeardown()
         self.run_to_breakpoint_after_launches()
 
         self.assertEqual(self.gpu_target.GetTargetSessionName(), self.SESSION_NAME)
@@ -28,7 +26,6 @@ class TestNVGPUModuleNames(NVGPUTestCaseBase):
 
     def test_cubin_module_names(self):
         """Test that a cubin is named after its source file, or else its kernel."""
-        self.killCPUOnTeardown()
         self.run_to_breakpoint_after_launches()
 
         names = [
@@ -44,7 +41,6 @@ class TestNVGPUModuleNames(NVGPUTestCaseBase):
 
     def test_rerun_creates_new_cubin_modules(self):
         """Test that a second run gets its own cubin modules, not the first run's."""
-        self.killCPUOnTeardown()
         self.run_to_breakpoint_after_launches()
         cubin = lldb.SBFileSpec("main.cubin", False)
         first_gpu_target = self.gpu_target

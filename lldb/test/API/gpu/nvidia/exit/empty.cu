@@ -9,10 +9,9 @@ int main(int argc, char **argv) {
   // Launch kernel with 1024 threads (e.g., 128 blocks of 8 threads, or 32
   // blocks of 32 threads)
   int threadsPerBlock = 256;
-  int blocksPerGrid =
-      (N + threadsPerBlock - 1) / threadsPerBlock; // breakpoint1
+  int blocksPerGrid = (N + threadsPerBlock - 1) / threadsPerBlock;
 
-  empty_kernel<<<blocksPerGrid, threadsPerBlock>>>();
+  empty_kernel<<<blocksPerGrid, threadsPerBlock>>>(); // host launch
 
   // We don't synchronize here to be able to test the case in which the GPU
   // server is doing some work and the CPU reports it has exited.

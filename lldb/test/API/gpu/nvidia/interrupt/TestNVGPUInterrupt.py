@@ -84,15 +84,7 @@ class TestNVGPUInterrupt(NVGPUTestCaseBase):
 
         self.interrupt_gpu()
         # lldb-server would stop the CPU right after the GPU.
-        self.assertFalse(
-            self.dbg.GetListener().WaitForEventForBroadcasterWithType(
-                2,
-                self.cpu_process.GetBroadcaster(),
-                lldb.SBProcess.eBroadcastBitStateChanged,
-                lldb.SBEvent(),
-            ),
-            "the CPU process changed state after the GPU was interrupted",
-        )
+        self.assert_no_state_change(self.cpu_process, 2)
 
     @skipUnlessNVGPU(INTERRUPT_DRIVER)
     def test_set_a_breakpoint_while_a_kernel_runs(self):

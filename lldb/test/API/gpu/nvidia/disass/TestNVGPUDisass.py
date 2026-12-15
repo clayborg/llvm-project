@@ -3,7 +3,6 @@ import re
 
 import lldb
 from lldbsuite.test import lldbutil
-from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_decorators import skipUnlessNVGPUDevice
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
@@ -187,9 +186,8 @@ class TestNVGPUDisass(NVGPUTestCaseBase):
         encoding the cubin holds at its address."""
         self.build()
         source = "assert.cu"
-        cpu_bp_line: int = line_number(source, "// breakpoint1")
 
-        lldbutil.run_to_line_breakpoint(self, lldb.SBFileSpec(source), cpu_bp_line)
+        self.run_to_cpu_line(source, "// breakpoint before launch")
 
         self.assertEqual(self.dbg.GetNumTargets(), 2)
 

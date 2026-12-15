@@ -55,9 +55,8 @@ class TestNVGPUKill(NVGPUTestCaseBase):
         )
 
     @expectedFailureAll(
-        "nothing tells the GPU target that the program is gone, so after a "
-        "kill of the CPU process the GPU process stays stopped, with the "
-        "threads of its last stop"
+        "killing the CPU process does not report the program's exit "
+        "to the GPU target"
     )
     def test_kill_of_the_cpu_process_ends_the_gpu_process(self):
         """`process kill` on the CPU target at a GPU stop ends the program,

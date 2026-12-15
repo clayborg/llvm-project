@@ -2,20 +2,12 @@ import json
 import re
 
 import lldb
-from lldbsuite.test import lldbutil
 from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_decorators import SM, skipUnlessNVGPU
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
 
 class TestNVGPUThreads(NVGPUTestCaseBase):
-    def _thread_info_json(self, thread):
-        self.runCmd(f"thread info -j {thread.GetIndexID()}")
-        output = self.res.GetOutput()
-        json_start = output.find("{")
-        self.assertNotEqual(json_start, -1, output)
-        return json.loads(output[json_start:])["cuda"]
-
     def _assert_complete_coords(self, cuda):
         self.assertTrue(
             {
@@ -37,9 +29,10 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
     def _run_to_fault(self):
         """Run threads.cu to its kernel's fault. Return the IDs of the GPU
         threads that the exception stopped."""
-        self.build()
         source = "threads.cu"
-        self.run_to_cpu_line(source, "// before kernel launch")
+        self.run_to_cpu_line(
+            source, "// before kernel launch", exe_name=self.build_shared("threads")
+        )
         # Without this the program can exit while the GPU is at the fault.
         self.cpu_target.BreakpointCreateByLocation(
             lldb.SBFileSpec(source), line_number(source, "// breakpoint before exit")
@@ -55,17 +48,7 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
 
     def test_thread_in_a_single_block(self):
         """Test that we can read all threads in a single block, and one of them has excepted."""
-        self.killCPUOnTeardown()
-
-        self.build()
-        source = "threads.cu"
-        cpu_bp_line: int = line_number(source, "// before kernel launch")
-        exit_bp_line: int = line_number(source, "// breakpoint before exit")
-
-        lldbutil.run_to_line_breakpoint(self, lldb.SBFileSpec(source), cpu_bp_line)
-        self.cpu_target.BreakpointCreateByLocation(lldb.SBFileSpec(source), exit_bp_line)
-
-        self.continue_cpu_and_wait_for_gpu_to_stop()
+        self._run_to_fault()
 
         self.select_gpu()
 
@@ -73,7 +56,7 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
 
         thread_with_exception = self.find_thread_by_name("threadIdx(x=5 y=0 z=0)")
         self.assertEqual(thread_with_exception.GetStopReason(), lldb.eStopReasonException)
-        cuda = self._thread_info_json(thread_with_exception)
+        cuda = self.thread_info_json(thread_with_exception)["cuda"]
         self._assert_complete_coords(cuda)
         self.assertEqual(cuda["block_idx"], {"x": 0, "y": 0, "z": 0})
         self.assertEqual(cuda["thread_idx"], {"x": 5, "y": 0, "z": 0})
@@ -88,19 +71,15 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
         # faulting warp reads the fault address, including lane 4, which did
         # not take the faulting branch. A lane of another warp reads 0, not an
         # error.
-        error_pc = thread_with_exception.frame[0].FindRegister("errorPC")
-        self.assertSuccess(error_pc.GetError())
-        fault_pc = error_pc.GetValueAsUnsigned()
+        fault_pc = self.read_register(thread_with_exception.frame[0], "errorPC")
         self.assertNotEqual(fault_pc, 0)
         same_warp = self.find_thread_by_name("threadIdx(x=4 y=0 z=0)")
         self.assertNotEqual(same_warp.GetStopReason(), lldb.eStopReasonException)
-        error_pc = same_warp.frame[0].FindRegister("errorPC")
-        self.assertSuccess(error_pc.GetError())
-        self.assertEqual(error_pc.GetValueAsUnsigned(), fault_pc)
-        error_pc = thread_without_exception.frame[0].FindRegister("errorPC")
-        self.assertSuccess(error_pc.GetError())
-        self.assertEqual(error_pc.GetValueAsUnsigned(), 0)
-        cuda_without_exception = self._thread_info_json(thread_without_exception)
+        self.assertEqual(self.read_register(same_warp.frame[0], "errorPC"), fault_pc)
+        self.assertEqual(
+            self.read_register(thread_without_exception.frame[0], "errorPC"), 0
+        )
+        cuda_without_exception = self.thread_info_json(thread_without_exception)["cuda"]
         self._assert_complete_coords(cuda_without_exception)
         self.assertEqual(
             cuda_without_exception["cluster_idx"], {"x": 0, "y": 0, "z": 0}
@@ -133,8 +112,6 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
         )
 
     def _test_clustered_thread_coordinates(self, cluster_x):
-        self.killCPUOnTeardown()
-
         source = "clustered_threads.cu"
         executable = f"clustered_threads_{cluster_x}.out"
         self.build(
@@ -159,7 +136,7 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
             thread = self.find_thread_by_name(
                 f"blockIdx(x={block} y=0 z=0) threadIdx(x=0 y=0 z=0)"
             )
-            cuda = self._thread_info_json(thread)
+            cuda = self.thread_info_json(thread)["cuda"]
             self._assert_complete_coords(cuda)
             self.assertEqual(cuda["block_idx"], {"x": block, "y": 0, "z": 0})
             self.assertEqual(cuda["thread_idx"], {"x": 0, "y": 0, "z": 0})
@@ -184,17 +161,7 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
     def test_thread_list_aggregation(self):
         """Test that `thread list` aggregates GPU threads by source line and that
         `-v` falls back to the legacy per-PC layout."""
-        self.killCPUOnTeardown()
-
-        self.build()
-        source = "threads.cu"
-        cpu_bp_line: int = line_number(source, "// before kernel launch")
-        exit_bp_line: int = line_number(source, "// breakpoint before exit")
-
-        lldbutil.run_to_line_breakpoint(self, lldb.SBFileSpec(source), cpu_bp_line)
-        self.cpu_target.BreakpointCreateByLocation(lldb.SBFileSpec(source), exit_bp_line)
-
-        self.continue_cpu_and_wait_for_gpu_to_stop()
+        self._run_to_fault()
         self.select_gpu()
 
         # Default (aggregated) mode: groups are summarized by source line, the
@@ -204,7 +171,7 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
             "thread list",
             substrs=[
                 "thread(s):",
-                f"at {source}:",
+                "at threads.cu:",
             ],
             matching=True,
         )
@@ -326,17 +293,7 @@ class TestNVGPUThreads(NVGPUTestCaseBase):
           * wildcard `x=*`                  -- a warp where the surviving
             lanes form a non-contiguous set after the divergent branch.
         """
-        self.killCPUOnTeardown()
-
-        self.build()
-        source = "threads.cu"
-        cpu_bp_line: int = line_number(source, "// before kernel launch")
-        exit_bp_line: int = line_number(source, "// breakpoint before exit")
-
-        lldbutil.run_to_line_breakpoint(self, lldb.SBFileSpec(source), cpu_bp_line)
-        self.cpu_target.BreakpointCreateByLocation(lldb.SBFileSpec(source), exit_bp_line)
-
-        self.continue_cpu_and_wait_for_gpu_to_stop()
+        self._run_to_fault()
         self.select_gpu()
 
         # Capture the aggregated output once and run all assertions against

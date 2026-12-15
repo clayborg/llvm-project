@@ -75,13 +75,7 @@ class TestNVGPUArtificialModuleLoad(NVGPUCoreTestCaseBase):
     def _builder(self):
         """A one-thread core embedding both cubin fixtures, plus a copy of
         one that has no loadable sections."""
-        b = NVGPUCoreBuilder()
-        dev = b.add_device(num_regs_per_lane=32)
-        sm = b.add_sm(dev, sm_id=0)
-        cta = b.add_cta(sm, block_idx=(0, 0, 0))
-        warp = b.add_warp(cta, valid_lanes_mask=1, active_lanes_mask=1)
-        lane = b.add_lane(warp, lane_id=0, pc=self.LANE_PC)
-        b.set_lane_registers(lane, [0] * 32)
+        b = NVGPUCoreBuilder.single_lane(self.LANE_PC, [0] * 32)
         cubins = [
             pathlib.Path(self.getSourcePath(path)).read_bytes()
             for path in self.CUBIN_PATHS

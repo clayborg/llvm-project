@@ -1,5 +1,4 @@
 import lldb
-from lldbsuite.test import lldbutil
 from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
@@ -7,14 +6,11 @@ from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 class TestNVGPUCubins(NVGPUTestCaseBase):
     def test_cubin_sections_have_load_addresses(self):
         """Test that all executable text sections of all cubins have a load address."""
-        self.killCPUOnTeardown()
-
         self.build()
         source = "assert.cu"
-        cpu_bp_line: int = line_number(source, "// breakpoint1")
         exit_bp_line: int = line_number(source, "// breakpoint before exit")
 
-        lldbutil.run_to_line_breakpoint(self, lldb.SBFileSpec(source), cpu_bp_line)
+        self.run_to_cpu_line(source, "// breakpoint before launch")
 
         self.assertEqual(self.dbg.GetNumTargets(), 2)
 

@@ -1,6 +1,5 @@
 """Test CUDA thread coordinates from artificial NVGPU core files."""
 
-import json
 
 import lldb
 
@@ -98,13 +97,6 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
         self.assertEqual(len(matches), 1, f"expected one thread named {name!r}")
         return matches[0]
 
-    def _json_info(self, thread):
-        self.runCmd(f"thread info --json {thread.GetIndexID()}")
-        output = self.res.GetOutput()
-        json_start = output.find("{")
-        self.assertNotEqual(json_start, -1, output)
-        return json.loads(output[json_start:])
-
     def test_coordinates(self):
         _, process = self.generate_and_load_artificial_core(
             self._build_core(), "coordinates.nvcudmp"
@@ -112,7 +104,7 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
 
         first = self._thread(process, self.THREAD_IDX[0])
         self.assertEqual(
-            self._json_info(first),
+            self.thread_info_json(first),
             {
                 "cuda": {
                     "block_idx": {"x": 8, "y": 9, "z": 10},
@@ -130,12 +122,10 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
             },
         )
 
-        second_cuda = self._json_info(
-            self._thread(process, self.THREAD_IDX[1])
-        )["cuda"]
-        self.assertEqual(
-            second_cuda["thread_idx"], {"x": 21, "y": 22, "z": 23}
-        )
+        second_cuda = self.thread_info_json(self._thread(process, self.THREAD_IDX[1]))[
+            "cuda"
+        ]
+        self.assertEqual(second_cuda["thread_idx"], {"x": 21, "y": 22, "z": 23})
         self.assertIs(second_cuda["is_active"], False)
 
     def test_incomplete_block_coordinates_have_neutral_label(self):
@@ -150,7 +140,7 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
         actual_thread_indices = set()
         actual_lanes = set()
         for thread in process:
-            cuda = self._json_info(thread)["cuda"]
+            cuda = self.thread_info_json(thread)["cuda"]
             self.assertEqual(cuda["context_id"], self.CONTEXT_ID)
             self.assertEqual(cuda["grid_id"], self.GRID_ID)
             self.assertNotIn("block_idx", cuda)
@@ -190,7 +180,7 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
 
         self.assertEqual(process.GetNumThreads(), 2)
         for thread in process:
-            self.assertNotIn("thread_idx", self._json_info(thread)["cuda"])
+            self.assertNotIn("thread_idx", self.thread_info_json(thread)["cuda"])
             frame = thread.GetFrameAtIndex(0)
             self.assertEqual(frame.GetPC(), self.PC)
             self.assertTrue(frame.FindRegister("threadIdx").GetError().Fail())
@@ -293,9 +283,9 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
             with self.subTest(name=name):
                 builder = self._build_core(**options)
                 _, process = self.generate_and_load_artificial_core(builder, name)
-                cuda = self._json_info(
-                    self._thread(process, self.THREAD_IDX[0])
-                )["cuda"]
+                cuda = self.thread_info_json(self._thread(process, self.THREAD_IDX[0]))[
+                    "cuda"
+                ]
                 if expected is None:
                     self.assertNotIn("cluster_idx", cuda)
                     self.assertNotIn("cluster_dim", cuda)
@@ -315,7 +305,7 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
         expected_name = self._thread_name(self.THREAD_IDX[0])
         thread = self._thread(process, self.THREAD_IDX[0])
 
-        cuda = self._json_info(thread)["cuda"]
+        cuda = self.thread_info_json(thread)["cuda"]
         self.assertEqual(
             cuda,
             {
@@ -381,7 +371,7 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
         self.assertEqual(self.read_vec3_register(frame, "blockIdx"), [0, 0, 0])
         self.assertEqual(self.read_vec3_register(frame, "threadIdx"), [0, 0, 0])
         self.assertEqual(
-            self._json_info(process.GetThreadAtIndex(0)),
+            self.thread_info_json(process.GetThreadAtIndex(0)),
             {
                 "cuda": {
                     "block_idx": {"x": 0, "y": 0, "z": 0},
@@ -526,6 +516,6 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
                         thread.GetStopDescription(256), expected_description
                     )
                 self.assertIs(
-                    self._json_info(thread)["cuda"]["is_active"], active
+                    self.thread_info_json(thread)["cuda"]["is_active"], active
                 )
                 self.assertEqual(thread.IsActive(), active)

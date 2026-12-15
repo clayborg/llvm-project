@@ -1,25 +1,19 @@
 import lldb
 from lldbsuite.test import lldbutil
-from lldbsuite.test.lldbtest import line_number
 from lldbsuite.test.tools.gpu.nvgpu_testcase import NVGPUTestCaseBase
 
 
 class TestNVGPUExit(NVGPUTestCaseBase):
     def _run_to_exit_code(self, exit_code: int):
         """Run to the exit code breakpoint."""
-        self.killCPUOnTeardown()
-
-        self.build()
-        source = "empty.cu"
-        cpu_bp_line: int = line_number(source, "// breakpoint1")
-        launch_info = lldb.SBLaunchInfo([str(exit_code)])
-        lldbutil.run_to_line_breakpoint(self, lldb.SBFileSpec(source), cpu_bp_line, launch_info=launch_info)
+        target = self.make_shared_target("exit_code", args=[str(exit_code)])
+        self.run_to_cpu_line("empty.cu", "// host launch", target=target)
 
         self.assertEqual(self.dbg.GetNumTargets(), 2)
 
         self.setAsync(True)
         listener = self.dbg.GetListener()
-        self.cpu_process.Continue()
+        self.assertSuccess(self.cpu_process.Continue())
         lldbutil.expect_state_changes(self, listener, self.gpu_process, [lldb.eStateRunning, lldb.eStateExited])
         lldbutil.expect_state_changes(self, listener, self.cpu_process, [lldb.eStateRunning, lldb.eStateExited])
 

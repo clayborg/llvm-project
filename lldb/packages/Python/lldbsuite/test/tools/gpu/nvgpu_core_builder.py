@@ -592,6 +592,18 @@ class NVGPUCoreBuilder:
         self.devices.append(dev)
         return dev
 
+    @classmethod
+    def single_lane(cls, pc, registers):
+        """Make a core with one active lane at pc, with the given register words."""
+        builder = cls()
+        device = builder.add_device(num_regs_per_lane=len(registers))
+        sm = builder.add_sm(device)
+        cta = builder.add_cta(sm, block_idx=(0, 0, 0))
+        warp = builder.add_warp(cta, valid_lanes_mask=1, active_lanes_mask=1)
+        lane = builder.add_lane(warp, lane_id=0, pc=pc)
+        builder.set_lane_registers(lane, registers)
+        return builder
+
     def add_sm(self, device, *, sm_id=0, exception=0, error_pc=None):
         row = pack_row(
             "CudbgSmTableEntry",
