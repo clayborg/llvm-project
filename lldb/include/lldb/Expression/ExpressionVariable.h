@@ -74,8 +74,7 @@ public:
     if (m_frozen_sp.get() == nullptr)
       return;
 
-    if (force ||
-        (m_frozen_sp->GetLiveAddress().GetValue() == LLDB_INVALID_ADDRESS))
+    if (force || !m_frozen_sp->GetLiveAddress().IsValid())
       m_frozen_sp->SetLiveAddress(m_live_sp->GetLiveAddress());
   }
 

@@ -133,6 +133,9 @@ bool LLDB_API operator==(const SBAddress &lhs, const SBAddress &rhs);
 /// A memory address, optionally in a non-default address space.
 class LLDB_API SBProcessAddress {
 public:
+  /// An invalid address.
+  SBProcessAddress();
+
   SBProcessAddress(const SBProcessAddress &rhs);
 
   /// A load address in the default address space.

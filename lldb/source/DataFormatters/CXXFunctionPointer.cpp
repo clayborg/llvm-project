@@ -25,8 +25,7 @@ bool lldb_private::formatters::CXXFunctionPointerSummaryProvider(
     ValueObject &valobj, Stream &stream, const TypeSummaryOptions &options) {
   StreamString sstr;
   auto [func_ptr, func_ptr_address_type] = valobj.GetPointerValue();
-  lldb::addr_t func_ptr_address = func_ptr.GetValue();
-  if (func_ptr_address != 0 && func_ptr_address != LLDB_INVALID_ADDRESS) {
+  if (func_ptr.CanBeDereferenced()) {
     switch (func_ptr_address_type) {
     case eAddressTypeInvalid:
     case eAddressTypeFile:
@@ -39,8 +38,12 @@ bool lldb_private::formatters::CXXFunctionPointerSummaryProvider(
       Address so_addr;
       Target *target = exe_ctx.GetTargetPtr();
       if (target && target->HasLoadedSections()) {
-        target->ResolveLoadAddress(func_ptr_address, so_addr);
-        if (so_addr.GetSection() == nullptr) {
+        target->ResolveLoadAddress(func_ptr, so_addr);
+        // Only an address in the default address space has authentication
+        // bits.
+        if (so_addr.GetSection() == nullptr &&
+            func_ptr.IsInDefaultAddressSpace()) {
+          const lldb::addr_t func_ptr_address = func_ptr.GetValue();
           // If we have an address that doesn't correspond to any symbol,
           // it might have authentication bits.  Strip them & see if it
           // now points to a symbol -- if so, do the SymbolContext lookup

@@ -99,19 +99,6 @@ LazyBool ValueObjectChild::CanUpdateWithInvalidExecutionContext() {
                this->ValueObject::CanUpdateWithInvalidExecutionContext());
 }
 
-/// Whether address 0 in \a address_space is a null pointer. It is in the
-/// default address space and in the process's default pointee address space,
-/// such as AMDGPU's generic address space; in others, such as AMDGPU private
-/// and local memory, 0 is a valid offset.
-static bool IsNullAddressSpace(ValueObject &parent,
-                               lldb::addr_space_t address_space) {
-  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID)
-    return true;
-  lldb::ProcessSP process_sp = parent.GetProcessSP();
-  return process_sp &&
-         process_sp->GetDefaultPointeeAddressSpace() == address_space;
-}
-
 bool ValueObjectChild::UpdateValue() {
   m_error.Clear();
   SetValueIsValid(false);
@@ -130,6 +117,8 @@ bool ValueObjectChild::UpdateValue() {
           ((m_is_base_class) &&
            (parent_type_flags.AnySet(lldb::eTypeInstanceIsPointer)));
 
+      // The parent's value is in the address space the parent says its
+      // children are in; a pointer's pointee address says which one it is.
       lldb::addr_space_t address_space = parent->GetChildAddressSpace();
       if (parent->GetCompilerType().ShouldTreatScalarValueAsAddress()) {
         ProcessAddress pointee = parent->GetPointerValue().address;
@@ -164,10 +153,11 @@ bool ValueObjectChild::UpdateValue() {
       case Value::ValueType::LoadAddress:
       case Value::ValueType::FileAddress:
       case Value::ValueType::HostAddress: {
-        lldb::addr_t addr = m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS);
-        if (addr == LLDB_INVALID_ADDRESS) {
+        const ProcessAddress parent_address(
+            m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS), address_space);
+        if (!parent_address.IsValid()) {
           m_error = Status::FromErrorString("parent address is invalid.");
-        } else if (addr == 0 && IsNullAddressSpace(*parent, address_space)) {
+        } else if (parent_address.IsNil()) {
           m_error = Status::FromErrorString("parent is NULL");
         } else {
           // If a bitfield doesn't fit into the child_byte_size'd window at
@@ -197,8 +187,7 @@ bool ValueObjectChild::UpdateValue() {
           // Set this object's scalar value to the address of its value by
           // adding its byte offset to the parent address
           m_value.GetScalar() += m_byte_offset;
-          if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID)
-            m_value.SetAddressSpaceId(address_space);
+          m_value.SetAddressSpaceId(address_space);
         }
       } break;
 

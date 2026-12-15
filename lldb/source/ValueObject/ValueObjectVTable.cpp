@@ -251,8 +251,11 @@ bool ValueObjectVTable::UpdateValue() {
       m_vtable_symbol->GetByteSize();
   m_num_vtable_entries = (vtable_end_addr - vtable_start_addr) / m_addr_size;
 
+  // The vtable pointer is at the start of the object, in its address space.
+  const ProcessAddress parent_address = parent->GetAddressOf().address;
   m_value.SetValueType(Value::ValueType::LoadAddress);
-  m_value.GetScalar() = parent->GetAddressOf().address.GetValue();
+  m_value.GetScalar() = parent_address.GetValue();
+  m_value.SetAddressSpaceId(parent_address.GetAddressSpace());
   auto type_system_or_err =
       target_sp->GetScratchTypeSystemForLanguage(eLanguageTypeC_plus_plus);
   if (type_system_or_err) {

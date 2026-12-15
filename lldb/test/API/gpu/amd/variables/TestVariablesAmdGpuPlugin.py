@@ -190,9 +190,29 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
             value = frame.FindVariable(name)
             address = value.GetProcessAddress()
             self.assertTrue(address.IsValid(), name)
-            self.assertEqual(address.GetValue(), value.GetLoadAddress(), name)
             self.assertEqual(address.GetAddressSpace(), space, name)
             self.assertEqual(address.GetThreadID(), lane_1.GetThreadID(), name)
+            # A load address or an SBAddress only names the default address
+            # space.
+            self.assertEqual(value.GetLoadAddress(), lldb.LLDB_INVALID_ADDRESS, name)
+            self.assertFalse(value.GetAddress().IsValid(), name)
+            # The elements are read in the array's address space.
+            data = value.GetPointeeData(0, 4)
+            for index in range(4):
+                self.assertEqual(
+                    data.GetSignedInt32(error, 4 * index),
+                    value.GetChildAtIndex(index).GetValueAsSigned(),
+                    f"{name}[{index}]",
+                )
+            # Watchpoints only watch the default address space.
+            watch_error = lldb.SBError()
+            self.assertFalse(value.Watch(True, False, True, watch_error).IsValid())
+            self.assertIn("default address space", str(watch_error), name)
+            self.expect(
+                f"watchpoint set variable {name}",
+                error=True,
+                substrs=["watchpoints only watch the default address space"],
+            )
 
         address = self.gpu_target.FindFirstGlobalVariable(
             "g_scalar"
@@ -214,7 +234,7 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
             )
             self.assertEqual(
                 pointer.GetValueAsUnsigned(),
-                frame.FindVariable(name).GetLoadAddress(),
+                frame.FindVariable(name).GetProcessAddress().GetValue(),
                 f"+{name}",
             )
             element = frame.GetValueForVariablePath(f"(+{name})[{index}]")
@@ -222,3 +242,30 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
             self.assertEqual(
                 element.GetValueAsSigned(), expected, f"(+{name})[{index}]"
             )
+
+            # &x points into x's address space, at x's address there.
+            element = frame.FindVariable(name).GetChildAtIndex(index)
+            address_of = element.AddressOf()
+            self.assertSuccess(address_of.GetError(), f"&{name}[{index}]")
+            self.assertEqual(
+                address_of.GetTypeName(),
+                f"__attribute__((address_space({space}))) int *",
+                f"&{name}[{index}]",
+            )
+            self.assertEqual(
+                address_of.GetValueAsUnsigned(),
+                element.GetProcessAddress().GetValue(),
+                f"&{name}[{index}]",
+            )
+            self.assertEqual(
+                address_of.Dereference().GetValueAsSigned(),
+                expected,
+                f"*&{name}[{index}]",
+            )
+
+        # A pointer formatted as a C string reads the string in its pointee's
+        # address space: thread_ptr points to thread_array[2], 3, in private
+        # memory.
+        thread_ptr = frame.FindVariable("thread_ptr")
+        thread_ptr.SetFormat(lldb.eFormatCString)
+        self.assertEqual(thread_ptr.GetValue(), '"\\x03"', "thread_ptr as a C string")

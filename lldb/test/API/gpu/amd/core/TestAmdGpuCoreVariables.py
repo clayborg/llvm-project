@@ -225,9 +225,20 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
             value = frame.FindVariable(name)
             address = value.GetProcessAddress()
             self.assertTrue(address.IsValid(), name)
-            self.assertEqual(address.GetValue(), value.GetLoadAddress(), name)
             self.assertEqual(address.GetAddressSpace(), space, name)
             self.assertEqual(address.GetThreadID(), wave.GetThreadID(), name)
+            # A load address or an SBAddress only names the default address
+            # space.
+            self.assertEqual(value.GetLoadAddress(), lldb.LLDB_INVALID_ADDRESS, name)
+            self.assertFalse(value.GetAddress().IsValid(), name)
+            # The elements are read in the array's address space.
+            data = value.GetPointeeData(0, 4)
+            for index in range(4):
+                self.assertEqual(
+                    data.GetSignedInt32(error, 4 * index),
+                    value.GetChildAtIndex(index).GetValueAsSigned(),
+                    f"{name}[{index}]",
+                )
 
         address = gpu_target.FindFirstGlobalVariable("g_scalar").GetProcessAddress()
         self.assertTrue(address.IsValid(), "g_scalar")
@@ -247,11 +258,31 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
             )
             self.assertEqual(
                 pointer.GetValueAsUnsigned(),
-                frame.FindVariable(name).GetLoadAddress(),
+                frame.FindVariable(name).GetProcessAddress().GetValue(),
                 f"+{name}",
             )
             element = frame.GetValueForVariablePath(f"(+{name})[{index}]")
             self.assertSuccess(element.GetError(), f"(+{name})[{index}]")
             self.assertEqual(
                 element.GetValueAsSigned(), expected, f"(+{name})[{index}]"
+            )
+
+            # &x points into x's address space, at x's address there.
+            element = frame.FindVariable(name).GetChildAtIndex(index)
+            address_of = element.AddressOf()
+            self.assertSuccess(address_of.GetError(), f"&{name}[{index}]")
+            self.assertEqual(
+                address_of.GetTypeName(),
+                f"__attribute__((address_space({space}))) int *",
+                f"&{name}[{index}]",
+            )
+            self.assertEqual(
+                address_of.GetValueAsUnsigned(),
+                element.GetProcessAddress().GetValue(),
+                f"&{name}[{index}]",
+            )
+            self.assertEqual(
+                address_of.Dereference().GetValueAsSigned(),
+                expected,
+                f"*&{name}[{index}]",
             )

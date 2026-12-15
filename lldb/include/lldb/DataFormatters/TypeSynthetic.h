@@ -85,7 +85,7 @@ protected:
                                   const ExecutionContext &exe_ctx);
 
   lldb::ValueObjectSP
-  CreateValueObjectFromAddress(llvm::StringRef name, uint64_t address,
+  CreateValueObjectFromAddress(llvm::StringRef name, ProcessAddress address,
                                const ExecutionContext &exe_ctx,
                                CompilerType type, bool do_deref = true);
 

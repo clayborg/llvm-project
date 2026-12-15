@@ -89,6 +89,7 @@ class TestMockGPUMemorySpace(GpuTestCaseBase):
         self.assertEqual(address.GetAddressSpace(), 0)
         self.assertEqual(address.GetThreadID(), lldb.LLDB_INVALID_THREAD_ID)
         self.assertFalse(lldb.SBProcessAddress(lldb.LLDB_INVALID_ADDRESS).IsValid())
+        self.assertFalse(lldb.SBProcessAddress().IsValid())
 
     def test_invalid_memory_space_name_is_rejected(self):
         """Test that invalid memory space names are properly rejected."""

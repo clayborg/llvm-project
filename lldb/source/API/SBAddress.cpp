@@ -269,6 +269,10 @@ SBLineEntry SBAddress::GetLineEntry() {
   return sb_line_entry;
 }
 
+SBProcessAddress::SBProcessAddress() : m_opaque_up(new ProcessAddress()) {
+  LLDB_INSTRUMENT_VA(this);
+}
+
 SBProcessAddress::SBProcessAddress(const SBProcessAddress &rhs)
     : m_opaque_up(new ProcessAddress(rhs.ref())) {
   LLDB_INSTRUMENT_VA(this, rhs);
@@ -304,7 +308,7 @@ bool SBProcessAddress::IsValid() const {
 }
 SBProcessAddress::operator bool() const {
   LLDB_INSTRUMENT_VA(this);
-  return m_opaque_up->GetValue() != LLDB_INVALID_ADDRESS;
+  return m_opaque_up->IsValid();
 }
 
 lldb::addr_t SBProcessAddress::GetValue() const {
