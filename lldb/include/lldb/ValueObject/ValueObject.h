@@ -16,6 +16,7 @@
 #include "lldb/Target/Process.h"
 #include "lldb/Utility/ConstString.h"
 #include "lldb/Utility/DataExtractor.h"
+#include "lldb/Utility/ProcessAddress.h"
 #include "lldb/Utility/SharedCluster.h"
 #include "lldb/Utility/Status.h"
 #include "lldb/Utility/UserID.h"
@@ -573,13 +574,14 @@ public:
   /// child as well.
   void SetName(ConstString name) { m_name = name; }
 
-  /// An address, the kind of address it is, and the address space it is in.
+  /// An address and the kind of address it is.
   struct AddrAndType {
-    lldb::addr_t address = LLDB_INVALID_ADDRESS;
+    /// The address with the address space it is in, such as AMDGPU private
+    /// memory for a GPU variable or the generic address space for a GPU
+    /// pointer's pointee, and the thread whose memory it is for an address
+    /// space other than the default one.
+    ProcessAddress address;
     AddressType type = eAddressTypeInvalid;
-    /// The address space \a address is in, such as AMDGPU private memory for a
-    /// GPU variable, or the generic address space for a GPU pointer's pointee.
-    lldb::addr_space_t address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
   };
 
   /// The address of this value, in the address space it is stored in.

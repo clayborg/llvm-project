@@ -120,11 +120,12 @@ lldb_private::formatters::GetArrayAddressOrPointerValue(ValueObject &valobj) {
   else if (valobj.IsArrayType())
     data_addr = valobj.GetAddressOf(/*scalar_is_load_address=*/true);
 
-  if (data_addr.address != LLDB_INVALID_ADDRESS &&
+  if (data_addr.address.GetValue() != LLDB_INVALID_ADDRESS &&
       data_addr.type == eAddressTypeFile)
-    return Address(data_addr.address, valobj.GetModule()->GetSectionList());
+    return Address(data_addr.address.GetValue(),
+                   valobj.GetModule()->GetSectionList());
 
-  return data_addr.address;
+  return data_addr.address.GetValue();
 }
 
 void lldb_private::formatters::DumpCxxSmartPtrPointerSummary(

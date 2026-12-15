@@ -1336,8 +1336,9 @@ lldb::SBAddress SBValue::GetAddress() {
   if (value_sp) {
     TargetSP target_sp(value_sp->GetTargetSP());
     if (target_sp) {
-      auto [value, addr_type, addr_space] =
+      auto [address, addr_type] =
           value_sp->GetAddressOf(/*scalar_is_load_address=*/true);
+      lldb::addr_t value = address.GetValue();
       if (addr_type == eAddressTypeFile) {
         ModuleSP module_sp(value_sp->GetModule());
         if (module_sp)

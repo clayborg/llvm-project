@@ -132,9 +132,9 @@ bool ValueObjectChild::UpdateValue() {
 
       lldb::addr_space_t address_space = parent->GetChildAddressSpace();
       if (parent->GetCompilerType().ShouldTreatScalarValueAsAddress()) {
-        AddrAndType pointee = parent->GetPointerValue();
-        m_value.GetScalar() = pointee.address;
-        address_space = pointee.address_space;
+        ProcessAddress pointee = parent->GetPointerValue().address;
+        m_value.GetScalar() = pointee.GetValue();
+        address_space = pointee.GetAddressSpace();
 
         switch (parent->GetAddressTypeOfChildren()) {
         case eAddressTypeFile: {

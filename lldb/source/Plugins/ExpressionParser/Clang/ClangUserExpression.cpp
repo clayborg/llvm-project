@@ -892,12 +892,12 @@ bool ClangUserExpression::AddArguments(ExecutionContext &exe_ctx,
 
     if (m_ctx_obj) {
       ValueObject::AddrAndType address = m_ctx_obj->GetAddressOf(false);
-      if (address.address == LLDB_INVALID_ADDRESS ||
+      if (address.address.GetValue() == LLDB_INVALID_ADDRESS ||
           address.type != eAddressTypeLoad)
         object_ptr_error = Status::FromErrorString("Can't get context object's "
                                                    "debuggee address");
       else
-        object_ptr = address.address;
+        object_ptr = address.address.GetValue();
     } else {
       if (m_in_cplusplus_method) {
         object_ptr =

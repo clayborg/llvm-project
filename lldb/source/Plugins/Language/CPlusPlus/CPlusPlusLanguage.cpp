@@ -2143,7 +2143,7 @@ bool CPlusPlusLanguage::IsNilReference(ValueObject &valobj) {
     return false;
   // In an address space with a non-zero flat aperture base, target pointer 0
   // maps to a valid non-zero load address rather than nullptr.
-  return valobj.GetPointerValue().address == 0;
+  return valobj.GetPointerValue().address.GetValue() == 0;
 }
 
 bool CPlusPlusLanguage::IsSourceFile(llvm::StringRef file_path) const {
