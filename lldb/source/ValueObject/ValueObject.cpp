@@ -796,6 +796,15 @@ uint64_t ValueObject::GetData(DataExtractor &data, Status &error) {
   return data.GetByteSize();
 }
 
+llvm::Error ValueObject::CheckWritableAddressSpace() {
+  if (GetAddressSpace() == LLDB_DEFAULT_ADDRESS_SPACE_ID)
+    return llvm::Error::success();
+  return llvm::createStringErrorV(
+      "can't write {0} at {1}: only memory in the default address space can be "
+      "written",
+      GetName(), GetAddressOf().address);
+}
+
 bool ValueObject::SetData(DataExtractor &data, Status &error) {
   error.Clear();
   // Make sure our value is up to date first so that our location and location
@@ -828,6 +837,10 @@ bool ValueObject::SetData(DataExtractor &data, Status &error) {
   case Value::ValueType::LoadAddress: {
     // If it is a load address, then the scalar value is the storage location
     // of the data, and we have to shove this value down to that load location.
+    if (llvm::Error err = CheckWritableAddressSpace()) {
+      error = Status::FromError(std::move(err));
+      return false;
+    }
     ExecutionContext exe_ctx(GetExecutionContextRef());
     Process *process = exe_ctx.GetProcessPtr();
     if (process) {
@@ -1805,6 +1818,10 @@ bool ValueObject::SetValueFromCString(const char *value_str, Status &error) {
         // If it is a load address, then the scalar value is the storage
         // location of the data, and we have to shove this value down to that
         // load location.
+        if (llvm::Error err = CheckWritableAddressSpace()) {
+          error = Status::FromError(std::move(err));
+          return false;
+        }
         ExecutionContext exe_ctx(GetExecutionContextRef());
         Process *process = exe_ctx.GetProcessPtr();
         if (process) {

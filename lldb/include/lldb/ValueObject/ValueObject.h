@@ -1152,6 +1152,12 @@ protected:
 
   void SetPreferredDisplayLanguageIfNeeded(lldb::LanguageType);
 
+  /// An error if this value is stored in an address space other than the
+  /// default one, such as AMDGPU private memory: Process::WriteMemory only
+  /// writes the default address space, so writing at the value's address
+  /// there would write other memory.
+  llvm::Error CheckWritableAddressSpace();
+
 protected:
   virtual void DoUpdateChildrenAddressType(ValueObject &valobj) {};
 

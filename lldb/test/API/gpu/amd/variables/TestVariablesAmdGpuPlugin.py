@@ -204,6 +204,13 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
                     value.GetChildAtIndex(index).GetValueAsSigned(),
                     f"{name}[{index}]",
                 )
+            # Only memory in the default address space can be written.
+            element = value.GetChildAtIndex(0)
+            old_value = element.GetValueAsSigned()
+            write_error = lldb.SBError()
+            self.assertFalse(element.SetValueFromCString("77", write_error))
+            self.assertIn("default address space", str(write_error), name)
+            self.assertEqual(element.GetValueAsSigned(), old_value, name)
             # Watchpoints only watch the default address space.
             watch_error = lldb.SBError()
             self.assertFalse(value.Watch(True, False, True, watch_error).IsValid())
