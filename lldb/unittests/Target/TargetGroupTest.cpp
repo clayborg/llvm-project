@@ -8,19 +8,35 @@
 
 #include "lldb/Target/TargetGroup.h"
 #include "Plugins/Platform/Linux/PlatformLinux.h"
+#include "TestingSupport/TestUtilities.h"
 #include "lldb/Core/Debugger.h"
+#include "lldb/Core/DebuggerEvents.h"
 #include "lldb/Host/FileSystem.h"
 #include "lldb/Host/HostInfo.h"
 #include "lldb/Interpreter/CommandInterpreter.h"
 #include "lldb/Interpreter/CommandReturnObject.h"
 #include "lldb/Target/Platform.h"
+#include "lldb/Target/Process.h"
+#include "lldb/Target/RegisterContext.h"
+#include "lldb/Target/StopInfo.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Target/TargetGroupList.h"
 #include "lldb/Target/TargetList.h"
+#include "lldb/Target/Thread.h"
+#include "lldb/Target/UnixSignals.h"
 #include "lldb/Utility/ArchSpec.h"
+#include "lldb/Utility/Event.h"
+#include "lldb/Utility/Listener.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Testing/Support/Error.h"
 #include "gtest/gtest.h"
+
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <future>
+#include <thread>
 
 using namespace lldb;
 using namespace lldb_private;
@@ -54,6 +70,278 @@ public:
     EXPECT_TRUE(error.Success());
     return target_sp;
   }
+};
+
+/// A register context without registers, which is enough for a thread to have
+/// a frame, as deciding whether a stop should stop needs.
+class NoRegisterContext : public RegisterContext {
+public:
+  using RegisterContext::RegisterContext;
+
+  void InvalidateAllRegisters() override {}
+  size_t GetRegisterCount() override { return 0; }
+  const RegisterInfo *GetRegisterInfoAtIndex(size_t reg) override {
+    return nullptr;
+  }
+  size_t GetRegisterSetCount() override { return 0; }
+  const RegisterSet *GetRegisterSet(size_t reg_set) override { return nullptr; }
+  bool ReadRegister(const RegisterInfo *reg_info,
+                    RegisterValue &reg_value) override {
+    return false;
+  }
+  bool WriteRegister(const RegisterInfo *reg_info,
+                     const RegisterValue &reg_value) override {
+    return false;
+  }
+};
+
+/// A thread that stops for the signal that the test gives it.
+class GroupMemberThread : public Thread {
+public:
+  using Thread::Thread;
+  ~GroupMemberThread() override { DestroyThread(); }
+
+  /// Keep the thread from running, as a resume that runs another thread
+  /// alone does.
+  void Suspend() { SetTemporaryResumeState(eStateSuspended); }
+
+  /// Give the thread the stop info of a stop before the next one.
+  void PresetStopInfo(StopInfoSP stop_info_sp) { SetStopInfo(stop_info_sp); }
+
+  void RefreshStateAfterStop() override {}
+  RegisterContextSP GetRegisterContext() override {
+    if (!m_reg_context_sp)
+      m_reg_context_sp = std::make_shared<NoRegisterContext>(*this, 0);
+    return m_reg_context_sp;
+  }
+  RegisterContextSP CreateRegisterContextForFrame(StackFrame *frame) override {
+    return GetRegisterContext();
+  }
+  bool CalculateStopInfo() override {
+    SetStopInfo(StopInfo::CreateStopReasonWithSignal(*this, stop_signal));
+    return true;
+  }
+
+  int stop_signal = LLDB_INVALID_SIGNAL_NUMBER;
+};
+
+/// A process that the test resumes and stops. It has no private state thread:
+/// the test delivers its stops, and nothing answers an interrupt.
+class GroupMemberProcess : public Process {
+public:
+  GroupMemberProcess(TargetSP target_sp, ListenerSP listener_sp)
+      : Process(target_sp, listener_sp) {
+    m_private_state.SetValue(eStateStopped);
+    SetPublicState(eStateStopped, /*restarted=*/false);
+    m_stopped_for_user = true;
+  }
+
+  bool CanDebug(TargetSP target, bool plugin_specified_by_name) override {
+    return true;
+  }
+  Status DoDestroy() override { return {}; }
+  bool DestroyRequiresHalt() override { return false; }
+  void RefreshStateAfterStop() override {}
+  size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
+                      size_t size, Status &error) override {
+    return 0;
+  }
+  bool DoUpdateThreadList(ThreadList &old_thread_list,
+                          ThreadList &new_thread_list) override {
+    return false;
+  }
+  llvm::StringRef GetPluginName() override { return "GroupMember"; }
+
+  Status DoResume(RunDirection direction) override {
+    ++resume_count;
+    if (fail_resume)
+      return Status::FromErrorString("the process does not resume");
+    in_resume = true;
+    if (resume_gate.valid())
+      resume_gate.wait();
+    SetPrivateState(eStateRunning);
+    SetPublicState(eStateRunning, /*restarted=*/false);
+    return {};
+  }
+
+  /// Stop, and broadcast the stop as the private state thread would.
+  void DeliverStop(bool interrupted = false) {
+    SetPrivateState(eStateStopped);
+    EventSP event_sp = GetStopEventForStopID(GetLastNaturalStopID());
+    ProcessEventData::SetUpdateStateOnRemoval(event_sp.get());
+    ProcessEventData::SetInterruptedInEvent(event_sp.get(), interrupted);
+    BroadcastEvent(event_sp);
+  }
+
+  void WillPublicStop() override {
+    if (on_public_stop)
+      on_public_stop();
+  }
+
+  /// The state as the process's consumers see it. Without a private state
+  /// thread, GetState() returns the private state.
+  StateType GetPublicState() { return m_public_state.GetValue(); }
+
+  /// Set by the test to run on the thread that delivers a stop, before the
+  /// stop's actions.
+  std::function<void()> on_public_stop;
+  /// Set by the test to keep DoResume from returning.
+  std::shared_future<void> resume_gate;
+  std::atomic<bool> in_resume = false;
+  std::atomic<int> resume_count = 0;
+  /// Set by the test to make DoResume fail.
+  std::atomic<bool> fail_resume = false;
+};
+
+/// A CPU process and an accelerator process in a group with run control.
+class TargetGroupRunControlTest : public TargetGroupTest {
+public:
+  void SetUp() override {
+    TargetGroupTest::SetUp();
+    // A warning finds its debugger in the list of debuggers.
+    std::call_once(TestUtilities::g_debugger_initialize_flag,
+                   [] { Debugger::Initialize(nullptr); });
+    m_debugger_sp = Debugger::CreateInstance();
+    ASSERT_TRUE(m_debugger_sp);
+    m_cpu_target_sp = CreateTarget(*m_debugger_sp);
+    m_gpu_target_sp = CreateTarget(*m_debugger_sp);
+    ASSERT_TRUE(m_cpu_target_sp);
+    ASSERT_TRUE(m_gpu_target_sp);
+    m_listener_sp = Listener::MakeListener("test-listener");
+    m_cpu_sp =
+        std::make_shared<GroupMemberProcess>(m_cpu_target_sp, m_listener_sp);
+    m_gpu_sp =
+        std::make_shared<GroupMemberProcess>(m_gpu_target_sp, m_listener_sp);
+    m_cpu_target_sp->SetProcessSP(m_cpu_sp);
+    m_gpu_target_sp->SetProcessSP(m_gpu_sp);
+    // The group reads the setting of its CPU target.
+    ASSERT_TRUE(m_cpu_target_sp
+                    ->SetPropertyValue(nullptr, eVarSetOperationAssign,
+                                       "group-synchronize-peers", "true")
+                    .Success());
+
+    auto group_sp =
+        m_debugger_sp->GetTargetGroupList()
+            .CreateTargetGroup<TargetGroupCPUAndAccelerators>("run control");
+    ASSERT_TRUE(group_sp);
+    ASSERT_THAT_ERROR(
+        group_sp->AddTarget(m_cpu_target_sp, TargetGroup::Role::CPU),
+        llvm::Succeeded());
+    ASSERT_THAT_ERROR(
+        group_sp->AddTarget(m_gpu_target_sp, TargetGroup::Role::Accelerator),
+        llvm::Succeeded());
+
+    m_warning_listener_sp = Listener::MakeListener("warning-listener");
+    m_warning_listener_sp->StartListeningForEvents(
+        &m_debugger_sp->GetBroadcaster(), lldb::eBroadcastBitWarning);
+  }
+
+  void TearDown() override {
+    m_cpu_sp.reset();
+    m_gpu_sp.reset();
+    Debugger::Destroy(m_debugger_sp);
+    TargetGroupTest::TearDown();
+  }
+
+  /// Pull the events of \p process off the test's listener, which delivers
+  /// them, until \p process is stopped for its consumers.
+  void PullEventsUntilStopped(GroupMemberProcess &process) {
+    while (process.GetPublicState() != eStateStopped) {
+      EventSP event_sp;
+      ASSERT_TRUE(m_listener_sp->GetEventForBroadcaster(
+          &process, event_sp, std::chrono::seconds(10)));
+    }
+  }
+
+  /// The message of the next warning, or an empty string.
+  std::string GetNextWarning() {
+    EventSP event_sp;
+    if (!m_warning_listener_sp->GetEvent(event_sp, std::chrono::seconds(0)))
+      return {};
+    const DiagnosticEventData *data =
+        DiagnosticEventData::GetEventDataFromEvent(event_sp.get());
+    return data ? data->GetMessage() : std::string();
+  }
+
+  static void SetInterruptTimeout(Process &process, const char *seconds) {
+    ASSERT_TRUE(process
+                    .SetPropertyValue(nullptr, eVarSetOperationAssign,
+                                      "interrupt-timeout", seconds)
+                    .Success());
+  }
+
+  /// Wait for up to ten seconds until \p predicate is true.
+  static bool WaitFor(llvm::function_ref<bool()> predicate) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!predicate()) {
+      if (std::chrono::steady_clock::now() > deadline)
+        return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+  }
+
+  /// Turn the group's run control on or off.
+  void SetRunControl(bool enabled) {
+    ASSERT_TRUE(m_cpu_target_sp
+                    ->SetPropertyValue(nullptr, eVarSetOperationAssign,
+                                       "group-synchronize-peers",
+                                       enabled ? "true" : "false")
+                    .Success());
+  }
+
+  /// Wait until the group interrupts \p process. Without a private state
+  /// thread, an interrupt is an event on the test's listener.
+  bool WaitUntilInterrupted(Process &process) {
+    EventSP event_sp;
+    return m_listener_sp->GetEventForBroadcasterWithType(
+        &process, Process::eBroadcastBitInterrupt, event_sp,
+        std::chrono::seconds(10));
+  }
+
+  /// Add another accelerator, which is stopped, to the group.
+  std::shared_ptr<GroupMemberProcess> AddAccelerator() {
+    TargetSP target_sp = CreateTarget(*m_debugger_sp);
+    auto process_sp =
+        std::make_shared<GroupMemberProcess>(target_sp, m_listener_sp);
+    target_sp->SetProcessSP(process_sp);
+    auto group_sp =
+        m_cpu_target_sp
+            ->GetFirstTargetGroupOfType<TargetGroupCPUAndAccelerators>();
+    EXPECT_THAT_ERROR(
+        group_sp->AddTarget(target_sp, TargetGroup::Role::Accelerator),
+        llvm::Succeeded());
+    return process_sp;
+  }
+
+  /// Add a thread to the accelerator that stops for \p signal.
+  std::shared_ptr<GroupMemberThread> AddAcceleratorThread(const char *signal) {
+    auto thread_sp = std::make_shared<GroupMemberThread>(
+        *m_gpu_sp, m_gpu_sp->GetThreadList().GetSize(false) + 1);
+    thread_sp->stop_signal =
+        m_gpu_sp->GetUnixSignals()->GetSignalNumberFromName(signal);
+    EXPECT_NE(LLDB_INVALID_SIGNAL_NUMBER, thread_sp->stop_signal);
+    m_gpu_sp->GetThreadList().AddThread(thread_sp);
+    return thread_sp;
+  }
+
+  /// Stop the CPU, and answer the group's interrupt of the accelerator.
+  void StopTheCPUAndInterruptTheAccelerator() {
+    m_cpu_sp->DeliverStop();
+    PullEventsUntilStopped(*m_cpu_sp);
+    ASSERT_TRUE(WaitUntilInterrupted(*m_gpu_sp));
+    m_gpu_sp->DeliverStop(/*interrupted=*/true);
+    PullEventsUntilStopped(*m_gpu_sp);
+  }
+
+  DebuggerSP m_debugger_sp;
+  TargetSP m_cpu_target_sp;
+  TargetSP m_gpu_target_sp;
+  ListenerSP m_listener_sp;
+  ListenerSP m_warning_listener_sp;
+  std::shared_ptr<GroupMemberProcess> m_cpu_sp;
+  std::shared_ptr<GroupMemberProcess> m_gpu_sp;
 };
 
 } // namespace
@@ -371,4 +659,207 @@ TEST_F(TargetGroupTest, FiltersTargetGroups) {
     EXPECT_TRUE(result.GetErrorString().empty());
     EXPECT_EQ("No matching target groups.\n", result.GetOutputString());
   }
+}
+
+TEST_F(TargetGroupRunControlTest, StopInterruptsPeersAndRefusesAResume) {
+  ASSERT_TRUE(m_cpu_sp->Resume().Success());
+  m_debugger_sp->GetTargetList().SetSelectedTarget(m_gpu_target_sp);
+
+  // The CPU's stop interrupts the accelerator, without waiting for it.
+  m_cpu_sp->DeliverStop();
+  PullEventsUntilStopped(*m_cpu_sp);
+  ASSERT_TRUE(WaitUntilInterrupted(*m_gpu_sp));
+
+  // The accelerator has not stopped yet: no resume, and another interrupt.
+  Status error = m_cpu_sp->Resume();
+  EXPECT_STREQ(
+      "cannot resume while the target group is stopping or resuming its "
+      "targets",
+      error.AsCString());
+  EXPECT_TRUE(WaitUntilInterrupted(*m_gpu_sp));
+
+  m_gpu_sp->DeliverStop(/*interrupted=*/true);
+  PullEventsUntilStopped(*m_gpu_sp);
+  EXPECT_EQ("", GetNextWarning());
+  // The target that stopped the group is selected.
+  EXPECT_EQ(m_cpu_target_sp,
+            m_debugger_sp->GetTargetList().GetSelectedTarget());
+
+  // Now the group resumes.
+  EXPECT_TRUE(m_cpu_sp->Resume().Success());
+}
+
+TEST_F(TargetGroupRunControlTest, SuspendedThreadsKeepTheirOldStops) {
+  // Threads that were suspended during the resume still have the stops of an
+  // earlier stop: a breakpoint, and a SIGSTOP, which an interrupt also shows
+  // as. The thread that ran reports the interrupt.
+  ASSERT_TRUE(m_cpu_sp->Resume().Success());
+  std::shared_ptr<GroupMemberThread> breakpoint_sp =
+      AddAcceleratorThread("SIGSTOP");
+  breakpoint_sp->Suspend();
+  breakpoint_sp->PresetStopInfo(
+      StopInfo::CreateStopReasonWithBreakpointSiteID(*breakpoint_sp, 1));
+  std::shared_ptr<GroupMemberThread> signal_sp =
+      AddAcceleratorThread("SIGSTOP");
+  signal_sp->Suspend();
+  signal_sp->PresetStopInfo(
+      StopInfo::CreateStopReasonWithSignal(*signal_sp, signal_sp->stop_signal));
+  std::shared_ptr<GroupMemberThread> interrupted_sp =
+      AddAcceleratorThread("SIGSTOP");
+  StopTheCPUAndInterruptTheAccelerator();
+
+  EXPECT_EQ(eStopReasonBreakpoint, breakpoint_sp->GetStopReason());
+  EXPECT_EQ(eStopReasonSignal, signal_sp->GetStopReason());
+  EXPECT_EQ(eStopReasonTargetSync, interrupted_sp->GetStopReason());
+}
+
+TEST_F(TargetGroupRunControlTest, PeerThatStopsOnItsOwnDoesNotStopTheGroup) {
+  // Two accelerators stop at the same time. The first one's stop interrupts
+  // the CPU and the second accelerator, whose own stop then arrives: it
+  // keeps its stop and does not stop the group a second time.
+  std::shared_ptr<GroupMemberProcess> second_gpu_sp = AddAccelerator();
+  ASSERT_TRUE(m_cpu_sp->Resume().Success());
+  std::shared_ptr<GroupMemberThread> thread_sp =
+      std::make_shared<GroupMemberThread>(*second_gpu_sp, 1);
+  thread_sp->stop_signal =
+      second_gpu_sp->GetUnixSignals()->GetSignalNumberFromName("SIGTRAP");
+  second_gpu_sp->GetThreadList().AddThread(thread_sp);
+
+  m_gpu_sp->DeliverStop();
+  second_gpu_sp->DeliverStop();
+  PullEventsUntilStopped(*m_gpu_sp);
+  ASSERT_TRUE(WaitUntilInterrupted(*m_cpu_sp));
+  ASSERT_TRUE(WaitUntilInterrupted(*second_gpu_sp));
+  PullEventsUntilStopped(*second_gpu_sp);
+  m_cpu_sp->DeliverStop(/*interrupted=*/true);
+  PullEventsUntilStopped(*m_cpu_sp);
+
+  EXPECT_EQ(eStopReasonSignal, thread_sp->GetStopReason());
+  EventSP event_sp;
+  EXPECT_FALSE(m_listener_sp->GetEventForBroadcasterWithType(
+      nullptr, Process::eBroadcastBitInterrupt, event_sp,
+      std::chrono::seconds(0)));
+  EXPECT_EQ("", GetNextWarning());
+  EXPECT_TRUE(m_cpu_sp->Resume().Success());
+}
+
+TEST_F(TargetGroupRunControlTest, PeerStillRunningItsCommandsIsReported) {
+  // The accelerator stops on its own, and another thread runs its breakpoint
+  // commands for longer than its timeout. The next resume says that the
+  // accelerator stopped, not that it did not stop, and resumes the CPU.
+  SetInterruptTimeout(*m_gpu_sp, "1");
+  ASSERT_TRUE(m_cpu_sp->Resume().Success());
+  std::promise<void> gate;
+  std::shared_future<void> gate_future = gate.get_future().share();
+  std::atomic<bool> in_commands = false;
+  m_gpu_sp->on_public_stop = [&] {
+    in_commands = true;
+    gate_future.wait();
+  };
+  m_gpu_sp->DeliverStop();
+  std::thread gpu_thread([this] { PullEventsUntilStopped(*m_gpu_sp); });
+  const bool was_in_commands = WaitFor([&] { return in_commands.load(); });
+
+  m_cpu_sp->DeliverStop();
+  PullEventsUntilStopped(*m_cpu_sp);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  Status error = m_cpu_sp->Resume();
+  const std::string warning = GetNextWarning();
+  gate.set_value();
+  gpu_thread.join();
+  m_gpu_sp->on_public_stop = nullptr;
+
+  ASSERT_TRUE(was_in_commands);
+  EXPECT_TRUE(error.Success());
+  EXPECT_EQ("target #1 stopped, but its breakpoint commands or stop hooks "
+            "were still running after 1 seconds",
+            warning);
+}
+
+TEST_F(TargetGroupRunControlTest, PeerThatStopsBeforeItsTurnIsNotResumed) {
+  // A second accelerator runs on its own before the group resume, and stops
+  // while the group resume holds in the first accelerator's resume. Its stop
+  // waits for the resume to end, then interrupts the others.
+  std::shared_ptr<GroupMemberProcess> second_gpu_sp = AddAccelerator();
+  SetRunControl(false);
+  ASSERT_TRUE(second_gpu_sp->Resume().Success());
+  SetRunControl(true);
+  std::promise<void> gate;
+  m_gpu_sp->resume_gate = gate.get_future().share();
+  Status error;
+  std::thread resume_thread([&] { error = m_cpu_sp->Resume(); });
+  const bool in_resume = WaitFor([&] { return m_gpu_sp->in_resume.load(); });
+  const int resume_count = second_gpu_sp->resume_count;
+  second_gpu_sp->DeliverStop();
+  std::thread second_gpu_thread(
+      [&] { PullEventsUntilStopped(*second_gpu_sp); });
+  // Give the stop time to reach the group.
+  const bool second_stopped =
+      WaitFor([&] { return second_gpu_sp->GetPublicState() == eStateStopped; });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  gate.set_value();
+  resume_thread.join();
+  second_gpu_thread.join();
+  ASSERT_TRUE(in_resume);
+  ASSERT_TRUE(second_stopped);
+
+  ASSERT_TRUE(WaitUntilInterrupted(*m_cpu_sp));
+  ASSERT_TRUE(WaitUntilInterrupted(*m_gpu_sp));
+  m_cpu_sp->DeliverStop(/*interrupted=*/true);
+  m_gpu_sp->DeliverStop(/*interrupted=*/true);
+  PullEventsUntilStopped(*m_cpu_sp);
+  PullEventsUntilStopped(*m_gpu_sp);
+
+  EXPECT_TRUE(error.Success());
+  EXPECT_EQ(resume_count, second_gpu_sp->resume_count.load());
+  EXPECT_TRUE(second_gpu_sp->IsStoppedForUser());
+  EXPECT_EQ(eStateStopped, m_cpu_sp->GetPublicState());
+  EXPECT_EQ(eStateStopped, m_gpu_sp->GetPublicState());
+}
+
+TEST_F(TargetGroupRunControlTest, StopDuringAShortResumeStopsTheGroup) {
+  // The accelerator stops while the group resume holds in the CPU's resume
+  // for a moment.
+  std::promise<void> gate;
+  m_cpu_sp->resume_gate = gate.get_future().share();
+  Status error;
+  std::thread resume_thread([&] { error = m_cpu_sp->Resume(); });
+  const bool in_resume = WaitFor([&] { return m_cpu_sp->in_resume.load(); });
+  m_gpu_sp->DeliverStop();
+  std::thread gpu_thread([this] { PullEventsUntilStopped(*m_gpu_sp); });
+  const bool gpu_stopped =
+      WaitFor([&] { return m_gpu_sp->GetPublicState() == eStateStopped; });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  gate.set_value();
+  resume_thread.join();
+  gpu_thread.join();
+  ASSERT_TRUE(in_resume);
+  ASSERT_TRUE(gpu_stopped);
+
+  ASSERT_TRUE(WaitUntilInterrupted(*m_cpu_sp));
+  m_cpu_sp->DeliverStop(/*interrupted=*/true);
+  PullEventsUntilStopped(*m_cpu_sp);
+  EXPECT_TRUE(error.Success());
+  EXPECT_EQ("", GetNextWarning());
+}
+
+TEST_F(TargetGroupRunControlTest, ResumeIsRefusedUntilARolledBackPeerStops) {
+  // The CPU, which resumes last, fails to resume after the accelerator
+  // resumed. The group interrupts the accelerator again, and refuses a resume
+  // until the accelerator has stopped.
+  m_cpu_sp->fail_resume = true;
+  Status error = m_cpu_sp->Resume();
+  EXPECT_STREQ("the process does not resume", error.AsCString());
+  ASSERT_TRUE(WaitUntilInterrupted(*m_gpu_sp));
+
+  m_cpu_sp->fail_resume = false;
+  Status refused = m_cpu_sp->Resume();
+  EXPECT_STREQ(
+      "cannot resume while the target group is stopping or resuming its "
+      "targets",
+      refused.AsCString());
+
+  m_gpu_sp->DeliverStop(/*interrupted=*/true);
+  PullEventsUntilStopped(*m_gpu_sp);
+  EXPECT_TRUE(m_cpu_sp->Resume().Success());
 }
