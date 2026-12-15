@@ -39,7 +39,9 @@
 # CHECK-NEXT: 0x0000000000002000     20      0      1
 # CHECK-NEXT: 0x0000000000002010     21      0      2
 # CHECK-NEXT:   inlined: _Z3midPi (context 1, called from file 1 line 20 column 0)
-# CHECK-NEXT: 0x0000000000002020     21      0      2 {{.*}} end_sequence
+# CHECK-NEXT: 0x0000000000002020     21      0      2
+# CHECK-NEXT:   inlined: <no name> (context 1, called from file 1 line 20 column 0)
+# CHECK-NEXT: 0x0000000000002030     21      0      2 {{.*}} end_sequence
 
 # VERBOSE:      DW_LNE_NVIDIA_inlined_call (context 2, function_name 0xa)
 # VERBOSE:      DW_LNE_NVIDIA_inlined_call (context 3, function_name 0x0)
@@ -48,6 +50,7 @@
 # VERBOSE:      DW_LNE_NVIDIA_inlined_call (context 7, function_name 0x0)
 # VERBOSE:      DW_LNE_NVIDIA_inlined_call (context 99, function_name 0x0)
 # VERBOSE:      DW_LNE_NVIDIA_inlined_call (context 1, function_name 0xa)
+# VERBOSE:      DW_LNE_NVIDIA_inlined_call (context 1, function_name 0xfffffffffffffffb)
 
   .section .debug_str,"MS",@progbits,1
 .Lstr_start:
@@ -124,6 +127,11 @@
   .byte 2, 0x10                     # DW_LNS_advance_pc
   .byte 3, 1                        # DW_LNS_advance_line (21)
   .byte 1                           # DW_LNS_copy: row 2, called from row 1
+  .byte 2, 0x10                     # DW_LNS_advance_pc
+  .byte 0, 12, 0x90, 1              # inlined_call: context 1, and a name
+  .byte 0xfb, 0xff, 0xff, 0xff, 0xff  #   offset of 2^64 - 5, which the base
+  .byte 0xff, 0xff, 0xff, 0xff, 0x01  #   would wrap around to 2
+  .byte 1                           # DW_LNS_copy: row 3, with no name
   .byte 2, 0x10                     # DW_LNS_advance_pc
   .byte 0, 1, 1                     # DW_LNE_end_sequence
 .Lunit_end:

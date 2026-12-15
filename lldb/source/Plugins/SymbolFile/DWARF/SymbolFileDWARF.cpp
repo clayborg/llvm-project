@@ -8,6 +8,7 @@
 
 #include "SymbolFileDWARF.h"
 #include "clang/Basic/ABI.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -92,6 +93,7 @@
 #include "llvm/Support/FormatVariadic.h"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -333,6 +335,9 @@ struct lldb_private::plugin::dwarf::StandaloneDWARFLineTableInfo {
   /// function_name registers of DWARF issue 140906.1 (two-level line tables),
   /// which is when functions and inlined blocks are created from it.
   bool HasInlineInfo();
+  /// True if \p line_table has inlined calls that LLDB uses. NVIDIA's opcodes
+  /// for them are vendor opcodes, so they only mean this in NVIDIA objects.
+  bool UsesInlineInfo(const llvm::DWARFDebugLine::LineTable *line_table);
   uint32_t CalculateNumCompileUnits() const;
   CompUnitSP ParseCompileUnitAtIndex(uint32_t cu_idx);
   bool ParseLineTable(CompileUnit &comp_unit);
@@ -489,9 +494,17 @@ StandaloneDWARFLineTableInfo::GetAranges(lldb::addr_t first_code_address) {
 }
 
 bool StandaloneDWARFLineTableInfo::HasInlineInfo() {
-  return llvm::any_of(line_tables, [](LineTableEntry &entry) {
-    return entry.line_table && !entry.line_table->InlineRows.empty();
+  return llvm::any_of(line_tables, [this](LineTableEntry &entry) {
+    return entry.line_table && UsesInlineInfo(&*entry.line_table);
   });
+}
+
+bool StandaloneDWARFLineTableInfo::UsesInlineInfo(
+    const llvm::DWARFDebugLine::LineTable *line_table) {
+  if (!line_table || line_table->InlineRows.empty())
+    return false;
+  ObjectFile *objfile = m_symfile.GetObjectFile();
+  return objfile && objfile->GetArchitecture().GetTriple().isNVPTX();
 }
 
 uint32_t StandaloneDWARFLineTableInfo::CalculateNumCompileUnits() const {
@@ -596,11 +609,14 @@ size_t StandaloneDWARFLineTableInfo::ParseFunctions(CompileUnit &comp_unit) {
   const llvm::DWARFDebugLine::LineTable *line_table = GetLineTable(cu_idx);
   ModuleSP module_sp = comp_unit.GetModule();
   Symtab *symtab = module_sp ? module_sp->GetSymtab() : nullptr;
-  if (!line_table || line_table->InlineRows.empty() || !symtab)
+  if (!UsesInlineInfo(line_table) || !symtab)
     return 0;
   if (m_symfile.m_first_code_address == LLDB_INVALID_ADDRESS)
     m_symfile.InitializeFirstCodeAddress();
 
+  // This variable holds the start addresses of the functions made so far,
+  // since several sequences can start in one function.
+  llvm::DenseSet<lldb::addr_t> function_starts;
   for (const llvm::DWARFDebugLine::Sequence &seq : line_table->Sequences) {
     if (seq.LowPC < m_symfile.m_first_code_address)
       continue;
@@ -617,9 +633,7 @@ size_t StandaloneDWARFLineTableInfo::ParseFunctions(CompileUnit &comp_unit) {
     if (!symbol)
       continue;
     const lldb::addr_t low_pc = symbol->GetFileAddress();
-    if (llvm::any_of(functions, [&](const FunctionEntry &entry) {
-          return entry.low_pc == low_pc;
-        }))
+    if (!function_starts.insert(low_pc).second)
       continue;
     const lldb::addr_t size = symbol->GetByteSize();
     const lldb::user_id_t uid = m_next_uid++;
@@ -642,10 +656,16 @@ FunctionSP StandaloneDWARFLineTableInfo::FindFunction(CompileUnit &comp_unit,
   auto it = m_functions.find(comp_unit.GetID());
   if (it == m_functions.end())
     return {};
-  for (const FunctionEntry &entry : it->second)
-    if (entry.low_pc <= file_addr && file_addr < entry.high_pc)
-      return comp_unit.FindFunctionByUID(entry.uid);
-  return {};
+  // The functions are sorted by address and don't overlap, so the one that
+  // holds file_addr is the last one that starts at or before it.
+  const std::vector<FunctionEntry> &functions = it->second;
+  auto pos = llvm::upper_bound(
+      functions, file_addr, [](lldb::addr_t addr, const FunctionEntry &entry) {
+        return addr < entry.low_pc;
+      });
+  if (pos == functions.begin() || file_addr >= std::prev(pos)->high_pc)
+    return {};
+  return comp_unit.FindFunctionByUID(std::prev(pos)->uid);
 }
 
 /// Build the inlined blocks of \p func from the inlined calls in its line
@@ -665,14 +685,20 @@ FunctionSP StandaloneDWARFLineTableInfo::FindFunction(CompileUnit &comp_unit,
 /// earlier row, so every step goes back in the sequence and the walk always
 /// ends. Some cubins give a row itself as its context. That row's caller is
 /// unknown, and its inlined function gets a block directly in \p func, without
-/// a call site.
+/// a call site. Calls nested deeper than max_inline_depth get no blocks of
+/// their own: their code stays in the block at that depth.
+///
+/// Each row is visited once: its block comes from its call-site row's, which
+/// is earlier and already done. A block's code ranges are merged with its
+/// children's from the innermost blocks out, then added parents first, so the
+/// work stays linear in the number of rows however deep the calls nest.
 size_t StandaloneDWARFLineTableInfo::ParseBlocksRecursive(Function &func) {
   CompileUnit *comp_unit = func.GetCompileUnit();
   if (!comp_unit)
     return 0;
   const llvm::DWARFDebugLine::LineTable *line_table =
       GetLineTable(comp_unit->GetID());
-  if (!line_table || line_table->InlineRows.empty())
+  if (!UsesInlineInfo(line_table))
     return 0;
   AddressRanges func_ranges = func.GetAddressRanges();
   if (func_ranges.empty())
@@ -692,7 +718,8 @@ size_t StandaloneDWARFLineTableInfo::ParseBlocksRecursive(Function &func) {
   // part of an inlined call or the name isn't in .debug_str.
   auto inlined_function = [&](uint32_t row) -> const char * {
     const auto *info = line_table->getInlineInfo(row);
-    if (!info || info->Context == 0)
+    if (!info || info->Context == 0 || string_base >= strings.GetByteSize() ||
+        info->FunctionNameOffset >= strings.GetByteSize() - string_base)
       return nullptr;
     lldb::offset_t offset = string_base + info->FunctionNameOffset;
     return strings.GetCStr(&offset);
@@ -703,42 +730,64 @@ size_t StandaloneDWARFLineTableInfo::ParseBlocksRecursive(Function &func) {
     return info ? info->CallSiteRow : std::nullopt;
   };
 
+  // Inlined calls nest at most this deep. Real ones nest a few dozen levels;
+  // anything deeper comes from a bad table, and LLDB walks block trees
+  // recursively, so a deep enough tree would overflow the stack.
+  constexpr uint32_t max_inline_depth = 256;
+
+  // This struct holds an inlined block made here, the index in `inlined` of
+  // its parent (or npos when the parent is the function's block), and its
+  // code ranges.
+  struct InlinedBlock {
+    Block *block;
+    size_t parent;
+    Block::RangeList ranges;
+  };
+  constexpr size_t npos = std::numeric_limits<size_t>::max();
+  std::vector<InlinedBlock> inlined;
+  // This variable holds the index in `inlined` of the block of each inlined
+  // function, by call-site row (UINT32_MAX when the caller is unknown) and
+  // function name.
+  std::map<std::pair<uint32_t, const char *>, size_t> block_index;
+
   const SupportFileList &support_files = comp_unit->GetSupportFiles();
   Block &func_block = func.GetBlock(/*can_create=*/false);
-  // The block of each inlined function, by call-site row (UINT32_MAX when the
-  // caller is unknown) and function name.
-  std::map<std::pair<uint32_t, const char *>, Block *> blocks;
-  llvm::SmallVector<uint32_t, 32> chain;
   size_t unknown_callers = 0;
+  size_t too_deep = 0;
+  // These variables hold, for each row of the current sequence, the index in
+  // `inlined` of its innermost block (npos for code of func) and how deep
+  // that block nests.
+  std::vector<size_t> row_block;
+  std::vector<uint32_t> row_depth;
   for (const llvm::DWARFDebugLine::Sequence &seq : line_table->Sequences) {
     if (seq.LowPC < low_pc || seq.LowPC >= high_pc)
       continue;
-    for (uint32_t idx = seq.FirstRowIndex; idx + 1 < seq.LastRowIndex; ++idx) {
-      const llvm::DWARFDebugLine::Row &row = line_table->Rows[idx];
-      const llvm::DWARFDebugLine::Row &next = line_table->Rows[idx + 1];
-      if (next.Address.Address == row.Address.Address)
+    const uint32_t first = seq.FirstRowIndex;
+    row_block.assign(seq.LastRowIndex - first, npos);
+    row_depth.assign(seq.LastRowIndex - first, 0);
+    for (uint32_t idx = first; idx < seq.LastRowIndex; ++idx) {
+      const char *name = inlined_function(idx);
+      if (!name)
         continue;
-      const lldb::addr_t start = std::max(row.Address.Address, low_pc);
-      const lldb::addr_t end = std::min(next.Address.Address, high_pc);
-      if (start >= end)
-        continue;
-
-      // The rows of the chain, innermost first. Each one is code of an inlined
-      // function, and the next one is its call site.
-      chain.clear();
-      for (std::optional<uint32_t> r = idx; r && inlined_function(*r);
-           r = call_site_row(*r))
-        chain.push_back(*r);
-
-      // Find or make the blocks, outermost first, and add the row's code to
-      // each of them.
-      Block *parent = &func_block;
-      for (uint32_t r : llvm::reverse(chain)) {
-        const char *name = inlined_function(r);
-        const std::optional<uint32_t> call_row = call_site_row(r);
-        Block *&block = blocks[{call_row.value_or(UINT32_MAX), name}];
-        if (!block) {
-          BlockSP block_sp = parent->CreateChild(m_next_uid++);
+      // The call site is an earlier row of this sequence, already done.
+      std::optional<uint32_t> call_row = call_site_row(idx);
+      if (call_row && (*call_row < first || *call_row >= idx))
+        call_row.reset();
+      const size_t parent = call_row ? row_block[*call_row - first] : npos;
+      const uint32_t depth = call_row ? row_depth[*call_row - first] + 1 : 1;
+      size_t index = parent;
+      if (depth > max_inline_depth) {
+        // Fold the row into the block at max_inline_depth.
+        ++too_deep;
+        row_block[idx - first] = parent;
+        row_depth[idx - first] = depth - 1;
+      } else {
+        auto [it, inserted] = block_index.try_emplace(
+            {call_row.value_or(UINT32_MAX), name}, inlined.size());
+        if (inserted) {
+          Block &parent_block =
+              parent == npos ? func_block : *inlined[parent].block;
+          BlockSP block_sp = parent_block.CreateChild(m_next_uid++);
           if (call_row) {
             const llvm::DWARFDebugLine::Row &call = line_table->Rows[*call_row];
             Declaration call_site(support_files.GetFileSpecAtIndex(call.File),
@@ -750,21 +799,51 @@ size_t StandaloneDWARFLineTableInfo::ParseBlocksRecursive(Function &func) {
             block_sp->SetInlinedFunctionInfo(name, name, /*decl_ptr=*/nullptr,
                                              /*call_decl_ptr=*/nullptr);
           }
-          block = block_sp.get();
+          inlined.push_back({block_sp.get(), parent, {}});
         }
-        block->AddRange(Block::Range(start - func_addr, end - start));
-        parent = block;
+        index = it->second;
+        row_block[idx - first] = index;
+        row_depth[idx - first] = depth;
       }
+
+      // The row's code is from its address to the next row's, within func.
+      if (idx + 1 >= seq.LastRowIndex)
+        continue;
+      const lldb::addr_t start =
+          std::max(line_table->Rows[idx].Address.Address, low_pc);
+      const lldb::addr_t end =
+          std::min(line_table->Rows[idx + 1].Address.Address, high_pc);
+      if (start < end && index != npos)
+        inlined[index].ranges.Append(
+            Block::Range(start - func_addr, end - start));
     }
   }
-  for (auto &entry : blocks)
-    entry.second->FinalizeRanges();
-  if (unknown_callers)
+
+  // A parent's code includes its children's. Children are made after their
+  // parents, so merging from the last block back reaches each child before
+  // its parent.
+  for (size_t i = inlined.size(); i-- > 0;) {
+    Block::RangeList &ranges = inlined[i].ranges;
+    ranges.Sort();
+    ranges.CombineConsecutiveRanges();
+    if (inlined[i].parent != npos)
+      for (size_t r = 0; r < ranges.GetSize(); ++r)
+        inlined[inlined[i].parent].ranges.Append(ranges.GetEntryRef(r));
+  }
+  // Add the ranges parents first, so each child's range is already in its
+  // parent when Block::AddRange checks.
+  for (InlinedBlock &entry : inlined) {
+    for (size_t r = 0; r < entry.ranges.GetSize(); ++r)
+      entry.block->AddRange(entry.ranges.GetEntryRef(r));
+    entry.block->FinalizeRanges();
+  }
+  if (unknown_callers || too_deep)
     LLDB_LOG(GetLog(DWARFLog::DebugInfo),
              "{0}: {1} inlined blocks have no call site, because their rows' "
-             "contexts aren't earlier rows",
-             func.GetName(), unknown_callers);
-  return blocks.size();
+             "contexts aren't earlier rows; {2} rows nest deeper than {3} "
+             "levels and stay in the block at that depth",
+             func.GetName(), unknown_callers, too_deep, max_inline_depth);
+  return inlined.size();
 }
 
 void SymbolFileDWARF::Initialize() {

@@ -641,12 +641,14 @@ void DWARFDebugLine::ParsingState::appendInlineInfo(unsigned RowNumber) {
   // row can be the calling context.
   if (RowContext <= RowNumber - Sequence.FirstRowIndex)
     Info.CallSiteRow = Sequence.FirstRowIndex + RowContext - 1;
-  const uint64_t NameOffset =
-      LineTable->Prologue.FunctionNameBase.value_or(0) + RowFunctionName;
-  if (NameOffset < DebugStr.size())
-    Info.FunctionName = DebugStr.drop_front(NameOffset).take_until([](char C) {
-      return C == '\0';
-    });
+  // Both the base and the register come from the table, so check each
+  // against the section size before adding them.
+  const uint64_t Base = LineTable->Prologue.FunctionNameBase.value_or(0);
+  if (Base < DebugStr.size() && RowFunctionName < DebugStr.size() - Base)
+    Info.FunctionName =
+        DebugStr.drop_front(Base + RowFunctionName).take_until([](char C) {
+          return C == '\0';
+        });
 }
 
 const DWARFDebugLine::LineTable *
