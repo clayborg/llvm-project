@@ -32,7 +32,7 @@ namespace lldb_private {
 class ValueObjectConstResultImpl {
 public:
   ValueObjectConstResultImpl(ValueObject *valobj,
-                             lldb::addr_t live_address = LLDB_INVALID_ADDRESS);
+                             ProcessAddress live_address = ProcessAddress());
 
   virtual ~ValueObjectConstResultImpl() = default;
 
@@ -48,11 +48,11 @@ public:
 
   lldb::ValueObjectSP AddressOf(Status &error);
 
-  lldb::addr_t GetLiveAddress() { return m_live_address; }
+  ProcessAddress GetLiveAddress() { return m_live_address; }
 
   lldb::ValueObjectSP Cast(const CompilerType &compiler_type);
 
-  void SetLiveAddress(lldb::addr_t addr = LLDB_INVALID_ADDRESS,
+  void SetLiveAddress(ProcessAddress addr = ProcessAddress(),
                       AddressType address_type = eAddressTypeLoad) {
     m_live_address = addr;
     m_live_address_type = address_type;
@@ -70,7 +70,7 @@ private:
   /// This address is used to request additional memory when the actual data
   /// size exceeds the initial local buffer size, such as when a dynamic type
   /// resolution results in a type larger than its statically determined type.
-  lldb::addr_t m_live_address;
+  ProcessAddress m_live_address;
   AddressType m_live_address_type;
   lldb::ValueObjectSP m_address_of_backend;
 

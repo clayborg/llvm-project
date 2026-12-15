@@ -44,7 +44,7 @@ static CompilerType GetBasicType(lldb::TypeSystemSP type_system,
 
 static lldb::ValueObjectSP
 ArrayToPointerConversion(ValueObject &valobj, ExecutionContextScope &ctx) {
-  uint64_t addr = valobj.GetLoadAddress();
+  uint64_t addr = valobj.GetLoadAddress().GetValue();
   ExecutionContext exe_ctx;
   ctx.CalculateExecutionContext(exe_ctx);
   return ValueObject::CreateValueObjectFromAddress(

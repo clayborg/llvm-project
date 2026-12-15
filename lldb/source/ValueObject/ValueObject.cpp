@@ -2836,7 +2836,7 @@ ValueObjectSP ValueObject::CreateConstantValue(ConstString name) {
 
     valobj_sp = ValueObjectConstResult::Create(
         exe_ctx.GetBestExecutionContextScope(), GetCompilerType(), name, data,
-        GetAddressOf().address.GetValue());
+        GetAddressOf().address);
   }
 
   if (!valobj_sp) {
@@ -3090,26 +3090,23 @@ ValueObjectSP ValueObject::CastPointerType(const char *name, TypeSP &type_sp) {
   return valobj_sp;
 }
 
-lldb::addr_t ValueObject::GetLoadAddress() {
+ProcessAddress ValueObject::GetLoadAddress() {
   if (auto target_sp = GetTargetSP()) {
     const bool scalar_is_load_address = true;
     auto [address, addr_type] = GetAddressOf(scalar_is_load_address);
-    lldb::addr_t addr_value = address.GetValue();
     if (addr_type == eAddressTypeFile) {
       lldb::ModuleSP module_sp(GetModule());
       if (!module_sp)
-        addr_value = LLDB_INVALID_ADDRESS;
-      else {
-        Address tmp_addr;
-        module_sp->ResolveFileAddress(addr_value, tmp_addr);
-        addr_value = tmp_addr.GetLoadAddress(target_sp.get());
-      }
-    } else if (addr_type == eAddressTypeHost ||
-               addr_type == eAddressTypeInvalid)
-      addr_value = LLDB_INVALID_ADDRESS;
-    return addr_value;
+        return ProcessAddress();
+      Address tmp_addr;
+      module_sp->ResolveFileAddress(address.GetValue(), tmp_addr);
+      return tmp_addr.GetLoadAddress(target_sp.get());
+    }
+    if (addr_type == eAddressTypeHost || addr_type == eAddressTypeInvalid)
+      return ProcessAddress();
+    return address;
   }
-  return LLDB_INVALID_ADDRESS;
+  return ProcessAddress();
 }
 
 llvm::Expected<lldb::ValueObjectSP> ValueObject::CastDerivedToBaseType(
@@ -3166,7 +3163,7 @@ llvm::Expected<lldb::ValueObjectSP> ValueObject::CastDerivedToBaseType(
           "casted value doesn't match the desired type",
           llvm::inconvertibleErrorCode());
 
-    uintptr_t addr = inner_value->GetLoadAddress();
+    uintptr_t addr = inner_value->GetLoadAddress().GetValue();
     llvm::StringRef name = "";
     ExecutionContext exe_ctx(target.get(), false);
     return ValueObject::CreateValueObjectFromAddress(name, addr, exe_ctx, type,
@@ -3230,8 +3227,8 @@ ValueObject::CastBaseToDerivedType(CompilerType type, uint64_t offset) {
   auto pointer_type =
       type.IsPointerType() ? type : type.GetNonReferenceType().GetPointerType();
 
-  uintptr_t addr =
-      type.IsPointerType() ? GetValueAsUnsigned(0) : GetLoadAddress();
+  uintptr_t addr = type.IsPointerType() ? GetValueAsUnsigned(0)
+                                        : GetLoadAddress().GetValue();
 
   llvm::StringRef name = "";
   ExecutionContext exe_ctx(target.get(), false);

@@ -22,7 +22,7 @@ using namespace lldb_private;
 
 ValueObjectConstResultCast::ValueObjectConstResultCast(
     ValueObject &parent, ConstString name, const CompilerType &cast_type,
-    lldb::addr_t live_address)
+    ProcessAddress live_address)
     : ValueObjectCast(parent, name, cast_type), m_impl(this, live_address) {
   m_name = name;
 }

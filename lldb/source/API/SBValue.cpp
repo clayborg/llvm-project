@@ -1322,7 +1322,7 @@ lldb::addr_t SBValue::GetLoadAddress() {
   ValueLocker locker;
   lldb::ValueObjectSP value_sp(GetSP(locker));
   if (value_sp)
-    return value_sp->GetLoadAddress();
+    return value_sp->GetLoadAddress().GetValue();
 
   return value;
 }

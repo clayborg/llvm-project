@@ -29,7 +29,7 @@ using namespace lldb_private;
 ValueObjectSP ValueObjectConstResult::Create(ExecutionContextScope *exe_scope,
                                              ByteOrder byte_order,
                                              uint32_t addr_byte_size,
-                                             lldb::addr_t address) {
+                                             ProcessAddress address) {
   auto manager_sp = ValueObjectManager::Create();
   return (new ValueObjectConstResult(exe_scope, *manager_sp, byte_order,
                                      addr_byte_size, address))
@@ -40,7 +40,7 @@ ValueObjectConstResult::ValueObjectConstResult(ExecutionContextScope *exe_scope,
                                                ValueObjectManager &manager,
                                                ByteOrder byte_order,
                                                uint32_t addr_byte_size,
-                                               lldb::addr_t address)
+                                               ProcessAddress address)
     : ValueObject(exe_scope, manager), m_impl(this, address) {
   SetIsConstant();
   SetValueIsValid(true);
@@ -53,7 +53,7 @@ ValueObjectSP ValueObjectConstResult::Create(ExecutionContextScope *exe_scope,
                                              const CompilerType &compiler_type,
                                              ConstString name,
                                              const DataExtractor &data,
-                                             lldb::addr_t address) {
+                                             ProcessAddress address) {
   auto manager_sp = ValueObjectManager::Create();
   return (new ValueObjectConstResult(exe_scope, *manager_sp, compiler_type,
                                      name, data, address))
@@ -63,7 +63,7 @@ ValueObjectSP ValueObjectConstResult::Create(ExecutionContextScope *exe_scope,
 ValueObjectConstResult::ValueObjectConstResult(
     ExecutionContextScope *exe_scope, ValueObjectManager &manager,
     const CompilerType &compiler_type, ConstString name,
-    const DataExtractor &data, lldb::addr_t address)
+    const DataExtractor &data, ProcessAddress address)
     : ValueObject(exe_scope, manager), m_impl(this, address) {
   m_data = data;
 
@@ -88,7 +88,7 @@ ValueObjectSP ValueObjectConstResult::Create(ExecutionContextScope *exe_scope,
                                              const lldb::DataBufferSP &data_sp,
                                              lldb::ByteOrder data_byte_order,
                                              uint32_t data_addr_size,
-                                             lldb::addr_t address) {
+                                             ProcessAddress address) {
   auto manager_sp = ValueObjectManager::Create();
   return (new ValueObjectConstResult(exe_scope, *manager_sp, compiler_type,
                                      name, data_sp, data_byte_order,
@@ -119,7 +119,7 @@ ValueObjectConstResult::ValueObjectConstResult(
     ExecutionContextScope *exe_scope, ValueObjectManager &manager,
     const CompilerType &compiler_type, ConstString name,
     const lldb::DataBufferSP &data_sp, lldb::ByteOrder data_byte_order,
-    uint32_t data_addr_size, lldb::addr_t address)
+    uint32_t data_addr_size, ProcessAddress address)
     : ValueObject(exe_scope, manager), m_impl(this, address) {
   m_data.SetByteOrder(data_byte_order);
   m_data.SetAddressByteSize(data_addr_size);
@@ -136,7 +136,7 @@ ValueObjectConstResult::ValueObjectConstResult(
 ValueObjectSP ValueObjectConstResult::Create(ExecutionContextScope *exe_scope,
                                              const CompilerType &compiler_type,
                                              ConstString name,
-                                             lldb::addr_t address,
+                                             ProcessAddress address,
                                              AddressType address_type,
                                              uint32_t addr_byte_size) {
   auto manager_sp = ValueObjectManager::Create();
@@ -148,10 +148,12 @@ ValueObjectSP ValueObjectConstResult::Create(ExecutionContextScope *exe_scope,
 
 ValueObjectConstResult::ValueObjectConstResult(
     ExecutionContextScope *exe_scope, ValueObjectManager &manager,
-    const CompilerType &compiler_type, ConstString name, lldb::addr_t address,
+    const CompilerType &compiler_type, ConstString name, ProcessAddress address,
     AddressType address_type, uint32_t addr_byte_size)
     : ValueObject(exe_scope, manager), m_type_name(), m_impl(this, address) {
-  m_value.GetScalar() = address;
+  m_value.GetScalar() = address.GetValue();
+  if (!address.IsInDefaultAddressSpace())
+    m_value.SetAddressSpaceId(address.GetAddressSpace());
   m_data.SetAddressByteSize(addr_byte_size);
   m_value.GetScalar().GetData(m_data, addr_byte_size);
   // m_value.SetValueType(Value::ValueType::HostAddress);

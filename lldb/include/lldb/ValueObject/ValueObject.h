@@ -662,9 +662,9 @@ public:
 
   virtual lldb::ValueObjectSP AddressOf(Status &error);
 
-  virtual lldb::addr_t GetLiveAddress() { return LLDB_INVALID_ADDRESS; }
+  virtual ProcessAddress GetLiveAddress() { return ProcessAddress(); }
 
-  virtual void SetLiveAddress(lldb::addr_t addr = LLDB_INVALID_ADDRESS,
+  virtual void SetLiveAddress(ProcessAddress addr = ProcessAddress(),
                               AddressType address_type = eAddressTypeLoad) {}
 
   lldb::ValueObjectSP Cast(const CompilerType &compiler_type);
@@ -678,7 +678,8 @@ public:
                                               lldb::TypeSP &type_sp);
 
   /// Return the target load address associated with this value object.
-  lldb::addr_t GetLoadAddress();
+  /// The load address of this value, in the address space it is stored in.
+  ProcessAddress GetLoadAddress();
 
   /// Take a ValueObject whose type is an inherited class, and cast it to
   /// 'type', which should be one of its base classes. 'base_type_indices'
