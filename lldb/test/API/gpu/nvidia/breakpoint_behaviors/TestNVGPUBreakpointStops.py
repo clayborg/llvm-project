@@ -15,13 +15,29 @@ from breakpoint_behaviors import (
     BreakpointBehaviorsTestCase,
 )
 from lldbsuite.test.decorators import expectedFailureAll
+from lldbsuite.test.tools.gpu.nvgpu_decorators import WARP_STEPPING, skipUnlessNVGPU
 
 
 class TestNVGPUBreakpointStops(BreakpointBehaviorsTestCase):
-    def test_breakpoint_at_the_current_pc_is_not_hit_until_the_next_pass(self):
-        """A breakpoint set at the stopped thread's PC does not stop the
-        thread again where it is. The hit there is consumed, and the next
-        stop is the next iteration, where both breakpoints report."""
+    @skipUnlessNVGPU(WARP_STEPPING)
+    def test_new_breakpoint_at_the_pc_after_stepi(self):
+        """A step stops before the next instruction. A breakpoint first
+        installed there must fire before the loop advances."""
+        breakpoint, thread = self.run_to_loop()
+        old_pc = thread.frame[0].GetPC()
+        self.step_gpu_instruction(thread)
+        pc = thread.frame[0].GetPC()
+        self.assertNotEqual(pc, old_pc)
+        at_pc = self.gpu_target.BreakpointCreateByAddress(pc)
+        self.continue_gpu_until_breakpoint(at_pc, max_continues=1)
+        hit = self.one_thread_at(at_pc)
+        self.assertEqual(hit.frame[0].GetPC(), pc)
+        self.assert_int_variable(hit.frame[0], "i", 0)
+        self.assertEqual(breakpoint.GetHitCount(), 1)
+
+    def test_second_breakpoint_at_a_consumed_site(self):
+        """Adding another owner to a site that already fired leaves the hit
+        consumed. Both breakpoints report on the next pass."""
         breakpoint, thread = self.run_to_loop()
         at_pc = self.gpu_target.BreakpointCreateBySBAddress(
             thread.frame[0].GetPCAddress()

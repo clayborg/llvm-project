@@ -24,6 +24,7 @@ from lldbsuite.test.tools.gpu import nvgpu_host
 from lldbsuite.test.tools.gpu.nvgpu_decorators import (
     BREAKPOINT_HANDLES,
     SM,
+    DeviceCount,
     Driver,
     skipUnlessNVGPU,
     skipUnlessNVGPUDevice,
@@ -497,6 +498,13 @@ class TestNVGPUGating(TestBase):
             SM(at_least=9)
         with self.assertRaises(TypeError):
             SM(90)
+
+    def test_device_count(self):
+        two = DeviceCount(at_least=2)
+        self.assertIsNone(two.reason(gpu_info(TWO_GPUS, 13)))
+        self.assertIn("needs 2 GPUs", two.reason(gpu_info(TWO_GPUS[:1], 13)))
+        with self.assertRaises(ValueError):
+            DeviceCount(at_least=1)
 
     def test_driver_version(self):
         def reason(major, minor):

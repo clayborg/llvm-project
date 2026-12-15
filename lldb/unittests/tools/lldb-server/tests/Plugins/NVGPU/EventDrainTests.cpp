@@ -172,6 +172,7 @@ protected:
   enum class Scenario {
     FailedAck,
     SuccessfulAck,
+    SharedBreakpoint,
     FailedDeviceSnapshot,
     InternalError,
     ExitDuringEventFetch,
@@ -298,13 +299,15 @@ protected:
   CUDBGResult m_step_result = CUDBG_SUCCESS;
   std::atomic<unsigned> m_steps{0};
   std::atomic<unsigned> m_resumes{0};
+  std::atomic<unsigned> m_suspends{0};
+  std::vector<std::pair<uint32_t, uint64_t>> m_breakpoint_sets;
   // The revision of API 13.2 that the driver advertises.
   uint32_t m_api_revision = 0;
   // Whether the device snapshot shows a warp, and the handle of the
   // breakpoint that the warp is at.
   bool m_has_warp = false;
   std::optional<CUDBGBreakpointHandle> m_warp_handle;
-  // When present, a second device has one live lane in a held warp.
+  // When present, a second device has one live lane.
   std::optional<lldb::addr_t> m_held_warp_pc;
   // Whether a module loads before the devices next stop at a breakpoint.
   bool m_module_load_on_resume = false;
@@ -316,7 +319,8 @@ private:
   // The GPU loop owns the queue and notifier after the plug-in connects.
   std::deque<CUDBGEvent> m_events;
   std::optional<CUDBGEvent> m_deferred_step_complete;
-  bool m_warp_at_breakpoint = true;
+  uint64_t m_broken_devices = 1;
+  lldb::addr_t m_warp_pc = 0x1000;
   void (*m_notify)(void *) = nullptr;
   void *m_notify_data = nullptr;
   CUDBGAPI_st m_api = MakeDebuggerAPI();
@@ -346,6 +350,7 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
     const Scenario scenario = s_active_test->m_scenario;
     const bool has_device = scenario == Scenario::FailedAck ||
                             scenario == Scenario::SuccessfulAck ||
+                            scenario == Scenario::SharedBreakpoint ||
                             scenario == Scenario::FailedDeviceSnapshot ||
                             scenario == Scenario::ExitDuringDeviceSnapshot ||
                             scenario == Scenario::ExitDuringAcknowledgement;
@@ -412,7 +417,7 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
     encoded.AppendU8(test.m_has_warp ? 1 : 0);
     if (test.m_has_warp) {
       encoded.AppendU64(1);       // Valid warps.
-      encoded.AppendU64(dev == 0 && test.m_warp_at_breakpoint);
+      encoded.AppendU64((test.m_broken_devices >> dev) & 1);
       encoded.AppendU32(0);       // SM attributes.
       encoded.AppendU64(1);       // Grid ID.
       for (int i = 0; i < 6; ++i) // Block and base thread coordinates.
@@ -426,7 +431,7 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
         encoded.AppendU64(*handle);
       if (dev == 0)
         encoded.AppendU64(0xff0); // The lane that does not run.
-      encoded.AppendU64(dev == 0 ? 0x1000 : *test.m_held_warp_pc);
+      encoded.AppendU64(dev == 0 ? test.m_warp_pc : *test.m_held_warp_pc);
     }
     DataExtractor data(encoded.GetData().data(), encoded.GetByteSize(),
                        encoded.GetByteOrder(), encoded.GetAddressByteSize());
@@ -447,10 +452,25 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
     s_active_test->m_notify_data = data;
     return CUDBG_SUCCESS;
   };
+  api.resumeDevice = api.suspendDevice = [](uint32_t dev) {
+    ADD_FAILURE() << "Unexpected per-device run control on device " << dev;
+    return CUDBG_ERROR_INTERNAL;
+  };
   api.resumeAllDevices = [] {
     NVGPUEventDrainTest &test = *s_active_test;
     ++test.m_resumes;
-    if (test.m_scenario == Scenario::InternalError) {
+    if (test.m_scenario == Scenario::SharedBreakpoint) {
+      // Run until interrupted. The first continue after the interrupt hits
+      // the new breakpoint. The next advances that warp past the hit while
+      // the second device reaches the same address.
+      if (test.m_resumes == 2)
+        test.m_events.push_back(MakeSuspendedEvent(1));
+      else if (test.m_resumes == 3) {
+        test.m_warp_pc += 0x10;
+        *test.m_held_warp_pc = 0x1000;
+        test.m_events.push_back(MakeSuspendedEvent(2));
+      }
+    } else if (test.m_scenario == Scenario::InternalError) {
       CUDBGEvent event{};
       event.kind = CUDBG_EVENT_INTERNAL_ERROR;
       event.cases.internalError.errorType = CUDBG_ERROR_COMMUNICATION_FAILURE;
@@ -466,12 +486,12 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
       }
       // The first continue after the trace delivers the interrupt's suspension.
       // When the server resumes again, the warp reaches a program breakpoint.
-      test.m_warp_at_breakpoint =
+      const bool at_breakpoint =
           !(test.m_step_end == StepEnd::CompletesAfterDyldStop &&
             test.m_resumes == 2);
       if (std::exchange(test.m_module_load_on_resume, false))
         test.m_events.push_back(MakeElfLoadedEvent(1));
-      test.m_events.push_back(MakeSuspendedEvent(test.m_warp_at_breakpoint));
+      test.m_events.push_back(MakeSuspendedEvent(at_breakpoint));
     }
     return CUDBG_SUCCESS;
   };
@@ -480,7 +500,14 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
     *adjusted = address;
     return CUDBG_SUCCESS;
   };
-  api.setBreakpoint = [](uint32_t, uint64_t) { return CUDBG_SUCCESS; };
+  api.setBreakpoint = [](uint32_t dev, uint64_t address) {
+    s_active_test->m_breakpoint_sets.emplace_back(dev, address);
+    return CUDBG_SUCCESS;
+  };
+  api.unsetBreakpoint = [](uint32_t dev, uint64_t address) {
+    ADD_FAILURE() << "Unexpected breakpoint removal on device " << dev;
+    return CUDBG_SUCCESS;
+  };
   api.singleStepWarp = [](uint32_t dev, uint32_t sm, uint32_t warp, uint32_t,
                           uint32_t steps, uint32_t flags, uint64_t *) {
     NVGPUEventDrainTest &test = *s_active_test;
@@ -524,7 +551,11 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
   api.suspendAllDevices = [](uint32_t non_blocking) {
     EXPECT_EQ(non_blocking, 1u);
     NVGPUEventDrainTest &test = *s_active_test;
-    test.m_events.push_back(MakeElfLoadedEvent(1));
+    ++test.m_suspends;
+    if (test.m_scenario == Scenario::SharedBreakpoint)
+      test.m_events.push_back(MakeSuspendedEvent(0));
+    else
+      test.m_events.push_back(MakeElfLoadedEvent(1));
     if (test.m_deferred_step_complete) {
       test.m_events.push_back(*test.m_deferred_step_complete);
       test.m_deferred_step_complete.reset();
@@ -562,6 +593,9 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
 
     *event = test.m_events.front();
     test.m_events.pop_front();
+    if (event->kind == CUDBG_EVENT_ALL_DEVICES_SUSPENDED)
+      test.m_broken_devices =
+          event->cases.allDevicesSuspended.brokenDevicesMask;
     return CUDBG_SUCCESS;
   };
   api.getElfImageByHandle = [](uint32_t, uint64_t, CUDBGElfImageType,
@@ -586,6 +620,7 @@ CUDBGAPI_st NVGPUEventDrainTest::MakeDebuggerAPI() {
       return CUDBG_SUCCESS;
     }
     if (test.m_scenario == Scenario::SuccessfulAck ||
+        test.m_scenario == Scenario::SharedBreakpoint ||
         test.m_scenario == Scenario::ExitDuringDeviceSnapshot)
       return CUDBG_SUCCESS;
     if (test.m_scenario != Scenario::StaleSuspension)
@@ -917,6 +952,45 @@ TEST_F(NVGPUEventDrainTest, ContinuesWhenDriverCannotStep) {
   EXPECT_THAT(next_stop, HasSubstr("implicitly_resumed_threads:"));
   EXPECT_EQ(m_steps.load(), 0u);
   EXPECT_EQ(m_resumes.load(), 2u);
+}
+
+class NVGPUGlobalContinueTest : public NVGPUEventDrainTest,
+                                public testing::WithParamInterface<uint32_t> {};
+
+// A continue must leave the breakpoint installed even when the driver can
+// single-step the warp that hit it.
+INSTANTIATE_TEST_SUITE_P(APIRevision, NVGPUGlobalContinueTest,
+                         testing::Values(0u, 171u));
+
+TEST_P(NVGPUGlobalContinueTest, PreservesSharedBreakpoint) {
+  m_api_revision = GetParam();
+  m_has_warp = true;
+  m_held_warp_pc = 0xff0;
+  ASSERT_NO_FATAL_FAILURE(ConnectAndContinue(Scenario::SharedBreakpoint));
+  ASSERT_NO_FATAL_FAILURE(Interrupt());
+  ASSERT_THAT(ReadPacket(), HasSubstr("reason:signal;"));
+  const std::vector<std::string> tids = ListThreads();
+  ASSERT_EQ(tids.size(), 3u);
+  EXPECT_EQ(m_suspends.load(), 1u);
+  EXPECT_EQ(m_resumes.load(), 1u);
+
+  // The interrupt left device 0's active lane at an unexecuted instruction.
+  ASSERT_NO_FATAL_FAILURE(SetBreakpoint(0x1000));
+  const std::string first = Request("vCont;c");
+  ASSERT_THAT(first, HasSubstr("reason:breakpoint;"));
+  EXPECT_THAT(first, HasSubstr("thread:" + tids[1] + ";"));
+  EXPECT_EQ(m_resumes.load(), 2u);
+
+  const std::string second = Request("vCont;c");
+  ASSERT_THAT(second, HasSubstr("reason:breakpoint;"));
+  EXPECT_THAT(second, HasSubstr("thread:" + tids[2] + ";"));
+  JoinGPULoop();
+  EXPECT_EQ(m_resumes.load(), 3u);
+  EXPECT_EQ(m_suspends.load(), 1u);
+  EXPECT_EQ(m_steps.load(), 0u);
+  EXPECT_THAT(m_breakpoint_sets,
+              testing::UnorderedElementsAre(testing::Pair(0u, 0x1000u),
+                                            testing::Pair(1u, 0x1000u)));
 }
 
 TEST_F(NVGPUEventDrainTest, ContinueReportsHeldThreadsAsResumed) {

@@ -1135,6 +1135,25 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
             description=description,
         )
 
+    def continue_gpu_to_same_breakpoint(self, breakpoint: lldb.SBBreakpoint) -> None:
+        """Continue once from a hit to the next hit of the same breakpoint.
+        Check that the GPU client sends a plain continue and leaves the
+        breakpoint installed."""
+        self.assert_gpu_stop_at_breakpoint(breakpoint)
+        sent = self.gpu_packets_sent_during(
+            lambda: self.continue_gpu_until_breakpoint(breakpoint, max_continues=1)
+        )
+        self.assertEqual(
+            sum("$c#" in line or "$vCont;c" in line for line in sent),
+            1,
+            f"expected one continue packet among:\n{sent}",
+        )
+        # A step is a bare `s` or `S<signal>` packet, or an `s` or `S` action
+        # in a `vCont` packet, which lldb puts after the `c` actions.
+        step_or_breakpoint = re.compile(r"\$([zZ]0,|[sS][0-9a-f]*#|vCont[^#]*;[sS])")
+        mutations = [line for line in sent if step_or_breakpoint.search(line)]
+        self.assertEqual(mutations, [], "breakpoint and step packets between two stops")
+
     def reported_breakpoints(self, thread: lldb.SBThread) -> Dict[int, int]:
         """The breakpoints that `thread`'s stop reports, as breakpoint ID to
         the ID of the location the thread is at. A stop reports every

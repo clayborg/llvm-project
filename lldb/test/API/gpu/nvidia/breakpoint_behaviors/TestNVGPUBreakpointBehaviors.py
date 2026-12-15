@@ -4,7 +4,6 @@ TestNVGPUBreakpointStops tests what happens at a hit.
 breakpoint_behaviors.py describes the program.
 """
 
-import re
 from typing import Dict
 
 import lldb
@@ -305,17 +304,8 @@ class TestNVGPUBreakpointBehaviors(BreakpointBehaviorsTestCase):
         or step packet, where it would send a CPU process the remove,
         single-step and reinsert. The debugger API itself steps a warp that
         stopped at a breakpoint past it on resume."""
-        breakpoint, _ = self.run_to_loop()
-        sent = self.gpu_packets_sent_during(
-            lambda: self.continue_gpu_until_breakpoint(breakpoint)
-        )
+        breakpoint, thread = self.run_to_loop()
+        self.assert_iteration(thread, 0)
+        self.continue_gpu_to_same_breakpoint(breakpoint)
         self.assert_iteration(self.one_thread_at(breakpoint), 1)
-        self.assertTrue(
-            any("$c#" in line or "$vCont;c" in line for line in sent),
-            f"a continue packet among:\n{sent}",
-        )
-        # A step is a bare `s` or `S<signal>` packet, or an `s` or `S` action
-        # in a `vCont` packet, which lldb puts after the `c` actions.
-        step_or_breakpoint = re.compile(r"\$([zZ]0,|[sS][0-9a-f]*#|vCont[^#]*;[sS])")
-        mutations = [line for line in sent if step_or_breakpoint.search(line)]
-        self.assertEqual(mutations, [], "breakpoint and step packets between two stops")
+        self.assertEqual(breakpoint.GetHitCount(), 2)

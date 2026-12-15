@@ -444,6 +444,12 @@ another source file of the same module. A breakpoint on that name then has its
 location in the host function disabled as well; enable it with
 ``breakpoint enable``.
 
+On the GPU target, ``continue`` resumes every device. With a CUDA 13.2 or
+newer driver, LLDB resumes them in one call. Older drivers resume one device
+at a time. The driver advances each warp past the breakpoint it hit while
+the breakpoint stays enabled. Another warp can hit it on any device, and
+the same warp can hit it again on the next loop iteration.
+
 Continuing into a compiled-in breakpoint instruction such as ``brkpt`` or
 ``__trap()`` stops with ``signal SIGTRAP``. Continuing again lets the kernel
 run on. Under LLDB, ``cudaDeviceSynchronize`` can then return success even
@@ -600,6 +606,10 @@ not meet them:
 
   @skipUnlessNVGPU(Driver(at_least=(13, 2)))  # a CUDA 13.2 or newer driver
   def test_interrupt(self):
+      ...
+
+  @skipUnlessNVGPU(DeviceCount(at_least=2), Driver(at_least=(13, 2)))
+  def test_continue_to_another_device(self):
       ...
 
 Device 0 is the first GPU the program sees, in CUDA's device order, which puts

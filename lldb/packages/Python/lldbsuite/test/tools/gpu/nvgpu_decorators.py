@@ -31,11 +31,11 @@ nvgpu_host.py); under a bare lldb-dotest, this module runs the probe itself.
 Either way, the nvcc check runs here, on the nvcc that dotest builds with.
 
 A test declares what it needs, as NEEDS_GPU and the marks do, and setUp checks
-it before the test starts. Add the next requirement, such as a number of GPUs,
-as a class like SM, with its first test. A class decorator would decide when
-the file is imported and override the marks on the class's methods. Tests do
-not read the GPU info: it describes the machine that runs lit, not the one
-that runs the program on a remote platform.
+it before the test starts. Add the next requirement as a class like SM, with
+its first test. A class decorator would decide when the file is imported and
+override the marks on the class's methods. Tests do not read the GPU info,
+which describes the machine that runs lit and can differ from the remote
+platform that runs the program.
 """
 
 import json
@@ -92,6 +92,21 @@ class SM:
         return (
             f"device 0 is sm_{major}{minor}; the test needs sm_{self.at_least} or newer"
         )
+
+
+class DeviceCount:
+    """The minimum number of CUDA devices visible to the program."""
+
+    def __init__(self, *, at_least):
+        if at_least < 2:
+            raise ValueError("a live test already requires one GPU")
+        self.at_least = at_least
+
+    def reason(self, info):
+        count = len(info["devices"])
+        if count >= self.at_least:
+            return None
+        return f"the test needs {self.at_least} GPUs (found {count})"
 
 
 class Driver:
