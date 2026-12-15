@@ -80,9 +80,9 @@ bool TypeFormatImpl_Format::FormatObject(ValueObject *valobj,
               Status error;
               WritableDataBufferSP buffer_sp(
                   new DataBufferHeap(max_len + 1, 0));
+              Address address(valobj->GetPointerValue().address);
               target_sp->ReadCStringFromMemory(
-                  valobj->GetPointerValue().address,
-                  (char *)buffer_sp->GetBytes(), max_len, error);
+                  address, (char *)buffer_sp->GetBytes(), max_len, error);
               if (error.Success())
                 data.SetData(buffer_sp);
             }

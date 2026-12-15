@@ -430,8 +430,8 @@ lldb::ValueObjectSP LibCxxListFrontEnd::GetChildAtIndex(uint32_t idx) {
       return lldb::ValueObjectSP();
 
     // if we grabbed the __next_ pointer, then the child is one pointer deep-er
-    ProcessAddress addr = current_sp->GetParent()->GetPointerValue().address +
-                          2 * process_sp->GetAddressByteSize();
+    lldb::addr_t addr = current_sp->GetParent()->GetPointerValue().address;
+    addr = addr + 2 * process_sp->GetAddressByteSize();
     ExecutionContext exe_ctx(process_sp);
     current_sp =
         CreateValueObjectFromAddress("__value_", addr, exe_ctx, m_element_type);

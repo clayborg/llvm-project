@@ -870,16 +870,7 @@ protected:
                                      command.GetArgumentAtIndex(0));
       return;
     }
-    auto [address, addr_type] = valobj_sp->GetAddressOf(false);
-    // Watchpoints watch memory in the default address space.
-    if (addr_type == eAddressTypeLoad && !address.IsInDefaultAddressSpace()) {
-      result.AppendErrorWithFormatv(
-          "can't watch '{0}' at {1}: watchpoints only watch the default "
-          "address space",
-          command.GetArgumentAtIndex(0), address);
-      return;
-    }
-    lldb::addr_t addr = address.GetValue();
+    auto [addr, addr_type] = valobj_sp->GetAddressOf(false);
     if (addr_type == eAddressTypeLoad) {
       // We're in business.
       // Find out the size of this variable.

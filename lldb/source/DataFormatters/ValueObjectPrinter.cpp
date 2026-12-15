@@ -470,7 +470,7 @@ bool ValueObjectPrinter::PrintValueAndSummaryIfNeeded(bool &value_printed,
         } else {
           if (auto stripped = valobj.GetStrippedPointerValue(
                   valobj.GetPointerValue().address))
-            m_stream->Printf(" (actual=0x%" PRIx64 ")", stripped->GetValue());
+            m_stream->Printf(" (actual=0x%" PRIx64 ")", *stripped);
           if (ShouldShowName())
             m_stream->PutChar(' ');
           m_stream->PutCString(m_value);
@@ -539,7 +539,7 @@ bool ValueObjectPrinter::ShouldPrintChildren(
   if (is_ptr || is_ref) {
     // We have a pointer or reference whose value is an address. Make sure
     // that address is not NULL
-    if (valobj.GetPointerValue().address.IsNil())
+    if (valobj.GetPointerValue().address == 0)
       return false;
 
     const bool is_root_level = m_curr_depth == 0;

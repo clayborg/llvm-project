@@ -10,7 +10,6 @@
 #define LLDB_EXPRESSION_IRMEMORYMAP_H
 
 #include "lldb/Utility/DataBufferHeap.h"
-#include "lldb/Utility/ProcessAddress.h"
 #include "lldb/Utility/UserID.h"
 #include "lldb/lldb-public.h"
 #include "llvm/Support/Error.h"
@@ -66,10 +65,8 @@ public:
                    size_t size, Status &error);
   void WriteScalarToMemory(lldb::addr_t process_address, Scalar &scalar,
                            size_t size, Status &error);
-  /// Write \a pointer at \a process_address as a pointer into the default
-  /// address space: a pointer into another address space is an error.
-  void WritePointerToMemory(lldb::addr_t process_address,
-                            const ProcessAddress &pointer, Status &error);
+  void WritePointerToMemory(lldb::addr_t process_address, lldb::addr_t pointer,
+                            Status &error);
   void ReadMemory(uint8_t *bytes, lldb::addr_t process_address, size_t size,
                   Status &error);
   void ReadScalarFromMemory(Scalar &scalar, lldb::addr_t process_address,

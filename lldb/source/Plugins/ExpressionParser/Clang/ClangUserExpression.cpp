@@ -868,7 +868,7 @@ bool ClangUserExpression::AddArguments(ExecutionContext &exe_ctx,
                                        std::vector<lldb::addr_t> &args,
                                        lldb::addr_t struct_address,
                                        DiagnosticManager &diagnostic_manager) {
-  ProcessAddress object_ptr;
+  lldb::addr_t object_ptr = LLDB_INVALID_ADDRESS;
   lldb::addr_t cmd_ptr = LLDB_INVALID_ADDRESS;
 
   if (m_needs_object_ptr) {
@@ -891,11 +891,9 @@ bool ClangUserExpression::AddArguments(ExecutionContext &exe_ctx,
     Status object_ptr_error;
 
     if (m_ctx_obj) {
-      // The expression gets the object's address as a pointer into the default
-      // address space.
       ValueObject::AddrAndType address = m_ctx_obj->GetAddressOf(false);
-      if (!address.address.IsValid() || address.type != eAddressTypeLoad ||
-          !address.address.IsInDefaultAddressSpace())
+      if (address.address == LLDB_INVALID_ADDRESS ||
+          address.type != eAddressTypeLoad)
         object_ptr_error = Status::FromErrorString("Can't get context object's "
                                                    "debuggee address");
       else
@@ -930,7 +928,7 @@ bool ClangUserExpression::AddArguments(ExecutionContext &exe_ctx,
       }
     }
 
-    args.push_back(object_ptr.GetValue());
+    args.push_back(object_ptr);
 
     if (m_in_objectivec_method)
       args.push_back(cmd_ptr);

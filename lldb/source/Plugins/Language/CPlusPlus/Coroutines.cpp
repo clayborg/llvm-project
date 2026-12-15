@@ -16,41 +16,39 @@ using namespace lldb;
 using namespace lldb_private;
 using namespace lldb_private::formatters;
 
-/// The address of the coroutine frame the coroutine handle \a valobj_sp points
-/// to, or an invalid address if it points to none.
-static ProcessAddress GetCoroFramePtrFromHandle(ValueObjectSP valobj_sp) {
+static lldb::addr_t GetCoroFramePtrFromHandle(ValueObjectSP valobj_sp) {
   if (!valobj_sp)
-    return ProcessAddress();
+    return LLDB_INVALID_ADDRESS;
 
   // We expect a single pointer in the `coroutine_handle` class.
   // We don't care about its name.
   if (valobj_sp->GetNumChildrenIgnoringErrors() != 1)
-    return ProcessAddress();
+    return LLDB_INVALID_ADDRESS;
   ValueObjectSP ptr_sp(valobj_sp->GetChildAtIndex(0));
   if (!ptr_sp)
-    return ProcessAddress();
+    return LLDB_INVALID_ADDRESS;
   if (!ptr_sp->GetCompilerType().IsPointerType())
-    return ProcessAddress();
+    return LLDB_INVALID_ADDRESS;
 
-  auto [frame_ptr, addr_type] = ptr_sp->GetPointerValue();
-  if (!frame_ptr.CanBeDereferenced())
-    return ProcessAddress();
+  auto [frame_ptr_addr, addr_type] = ptr_sp->GetPointerValue();
+  if (!frame_ptr_addr || frame_ptr_addr == LLDB_INVALID_ADDRESS)
+    return LLDB_INVALID_ADDRESS;
   lldbassert(addr_type == AddressType::eAddressTypeLoad);
   if (addr_type != AddressType::eAddressTypeLoad)
-    return ProcessAddress();
+    return LLDB_INVALID_ADDRESS;
 
-  return frame_ptr;
+  return frame_ptr_addr;
 }
 
-/// The function that destroys the coroutine whose frame is at \a frame_ptr.
 static Function *ExtractDestroyFunction(lldb::TargetSP target_sp,
-                                        const ProcessAddress &frame_ptr) {
+                                        lldb::addr_t frame_ptr_addr) {
   lldb::ProcessSP process_sp = target_sp->GetProcessSP();
   auto ptr_size = process_sp->GetAddressByteSize();
 
   Status error;
+  auto destroy_func_ptr_addr = frame_ptr_addr + ptr_size;
   lldb::addr_t destroy_func_addr =
-      process_sp->ReadPointerFromMemory(frame_ptr + ptr_size, error);
+      process_sp->ReadPointerFromMemory(destroy_func_ptr_addr, error);
   if (error.Fail())
     return nullptr;
 
@@ -85,15 +83,15 @@ static CompilerType InferArtificialCoroType(Function *destroy_func,
 
 bool lldb_private::formatters::StdlibCoroutineHandleSummaryProvider(
     ValueObject &valobj, Stream &stream, const TypeSummaryOptions &options) {
-  ProcessAddress frame_ptr =
+  lldb::addr_t frame_ptr_addr =
       GetCoroFramePtrFromHandle(valobj.GetNonSyntheticValue());
-  if (!frame_ptr.IsValid())
+  if (frame_ptr_addr == LLDB_INVALID_ADDRESS)
     return false;
 
-  if (frame_ptr.IsNil()) {
+  if (frame_ptr_addr == 0) {
     stream << "nullptr";
   } else {
-    stream.Printf("coro frame = 0x%" PRIx64, frame_ptr.GetValue());
+    stream.Printf("coro frame = 0x%" PRIx64, frame_ptr_addr);
   }
 
   return true;
@@ -127,8 +125,8 @@ lldb_private::formatters::StdlibCoroutineHandleSyntheticFrontEnd::Update() {
   if (!valobj_sp)
     return lldb::ChildCacheState::eRefetch;
 
-  ProcessAddress frame_ptr = GetCoroFramePtrFromHandle(valobj_sp);
-  if (!frame_ptr.CanBeDereferenced())
+  lldb::addr_t frame_ptr_addr = GetCoroFramePtrFromHandle(valobj_sp);
+  if (frame_ptr_addr == 0 || frame_ptr_addr == LLDB_INVALID_ADDRESS)
     return lldb::ChildCacheState::eRefetch;
 
   lldb::TargetSP target_sp = m_backend.GetTargetSP();
@@ -142,7 +140,7 @@ lldb_private::formatters::StdlibCoroutineHandleSyntheticFrontEnd::Update() {
   // Determine the coroutine frame type and the promise type. Fall back
   // to `void`, since even the pointer itself might be useful, even if the
   // type inference failed.
-  Function *destroy_func = ExtractDestroyFunction(target_sp, frame_ptr);
+  Function *destroy_func = ExtractDestroyFunction(target_sp, frame_ptr_addr);
   CompilerType void_type = ast_ctx->GetBasicType(lldb::eBasicTypeVoid);
   CompilerType promise_type;
   if (CompilerType template_arg =
@@ -169,11 +167,11 @@ lldb_private::formatters::StdlibCoroutineHandleSyntheticFrontEnd::Update() {
       /*is_variadic=*/false, /*qualifiers=*/0);
   CompilerType coro_func_ptr_type = coro_func_type.GetPointerType();
   ValueObjectSP resume_ptr_sp = CreateValueObjectFromAddress(
-      "resume", frame_ptr + 0 * ptr_size, exe_ctx, coro_func_ptr_type);
+      "resume", frame_ptr_addr + 0 * ptr_size, exe_ctx, coro_func_ptr_type);
   assert(resume_ptr_sp);
   m_children.push_back(std::move(resume_ptr_sp));
   ValueObjectSP destroy_ptr_sp = CreateValueObjectFromAddress(
-      "destroy", frame_ptr + 1 * ptr_size, exe_ctx, coro_func_ptr_type);
+      "destroy", frame_ptr_addr + 1 * ptr_size, exe_ctx, coro_func_ptr_type);
   assert(destroy_ptr_sp);
   m_children.push_back(std::move(destroy_ptr_sp));
 
@@ -184,11 +182,11 @@ lldb_private::formatters::StdlibCoroutineHandleSyntheticFrontEnd::Update() {
   // there is a cycle formed between `std::coroutine_handle`s and their
   // promises.
   ValueObjectSP promise_ptr_sp = CreateValueObjectFromAddress(
-      "promise", frame_ptr + 2 * ptr_size, exe_ctx,
+      "promise", frame_ptr_addr + 2 * ptr_size, exe_ctx,
       promise_type.GetPointerType(), /*do_deref=*/false);
   m_children.push_back(std::move(promise_ptr_sp));
   ValueObjectSP coroframe_ptr_sp = CreateValueObjectFromAddress(
-      "coro_frame", frame_ptr, exe_ctx, coro_frame_type.GetPointerType(),
+      "coro_frame", frame_ptr_addr, exe_ctx, coro_frame_type.GetPointerType(),
       /*do_deref=*/false);
   m_children.push_back(std::move(coroframe_ptr_sp));
 

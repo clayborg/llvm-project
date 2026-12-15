@@ -120,14 +120,11 @@ lldb_private::formatters::GetArrayAddressOrPointerValue(ValueObject &valobj) {
   else if (valobj.IsArrayType())
     data_addr = valobj.GetAddressOf(/*scalar_is_load_address=*/true);
 
-  // A file address is an address in the module's object file.
-  if (data_addr.address.IsValid() && data_addr.type == eAddressTypeFile)
-    return Address(data_addr.address.GetValue(),
-                   valobj.GetModule()->GetSectionList());
+  if (data_addr.address != LLDB_INVALID_ADDRESS &&
+      data_addr.type == eAddressTypeFile)
+    return Address(data_addr.address, valobj.GetModule()->GetSectionList());
 
-  // FIXME: An Address without a section only names the default address space,
-  // so this can't return an address in another one.
-  return data_addr.address.GetValue();
+  return data_addr.address;
 }
 
 void lldb_private::formatters::DumpCxxSmartPtrPointerSummary(

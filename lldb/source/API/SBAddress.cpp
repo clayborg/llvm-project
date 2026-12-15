@@ -269,10 +269,6 @@ SBLineEntry SBAddress::GetLineEntry() {
   return sb_line_entry;
 }
 
-SBProcessAddress::SBProcessAddress() : m_opaque_up(new ProcessAddress()) {
-  LLDB_INSTRUMENT_VA(this);
-}
-
 SBProcessAddress::SBProcessAddress(const SBProcessAddress &rhs)
     : m_opaque_up(new ProcessAddress(rhs.ref())) {
   LLDB_INSTRUMENT_VA(this, rhs);
@@ -297,34 +293,7 @@ SBProcessAddress::SBProcessAddress(lldb::addr_t addr,
   LLDB_INSTRUMENT_VA(this, addr, address_space_id, thread);
 }
 
-SBProcessAddress::SBProcessAddress(const ProcessAddress &process_address)
-    : m_opaque_up(new ProcessAddress(process_address)) {}
-
 SBProcessAddress::~SBProcessAddress() = default;
-
-bool SBProcessAddress::IsValid() const {
-  LLDB_INSTRUMENT_VA(this);
-  return this->operator bool();
-}
-SBProcessAddress::operator bool() const {
-  LLDB_INSTRUMENT_VA(this);
-  return m_opaque_up->IsValid();
-}
-
-lldb::addr_t SBProcessAddress::GetValue() const {
-  LLDB_INSTRUMENT_VA(this);
-  return m_opaque_up->GetValue();
-}
-
-lldb::addr_space_t SBProcessAddress::GetAddressSpace() const {
-  LLDB_INSTRUMENT_VA(this);
-  return m_opaque_up->GetAddressSpace();
-}
-
-lldb::tid_t SBProcessAddress::GetThreadID() const {
-  LLDB_INSTRUMENT_VA(this);
-  return m_opaque_up->GetThreadID().value_or(LLDB_INVALID_THREAD_ID);
-}
 
 ProcessAddress &SBProcessAddress::ref() { return *m_opaque_up; }
 

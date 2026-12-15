@@ -66,9 +66,11 @@ TypeAndOrName ItaniumABILanguageRuntime::GetTypeInfo(
       Log *log = GetLog(LLDBLog::Object);
       llvm::StringRef symbol_name =
           vtable_info.symbol->GetMangled().GetDemangledName().GetStringRef();
-      LLDB_LOG(log, "{0}: static-type = '{1}' has vtable symbol '{2}'",
-               in_value.GetPointerValue().address, in_value.GetTypeName(),
-               symbol_name);
+      LLDB_LOGF(log,
+                "0x%16.16" PRIx64
+                ": static-type = '%s' has vtable symbol '%s'\n",
+                in_value.GetPointerValue().address,
+                in_value.GetTypeName().GetCString(), symbol_name.str().c_str());
       // We are a C++ class, that's good.  Get the class name and look it
       // up:
       llvm::StringRef class_name = symbol_name;
@@ -107,8 +109,8 @@ TypeAndOrName ItaniumABILanguageRuntime::GetTypeInfo(
 
       lldb::TypeSP type_sp;
       if (class_types.Empty()) {
-        LLDB_LOG(log, "{0}: is not dynamic",
-                 in_value.GetPointerValue().address);
+        LLDB_LOGF(log, "0x%16.16" PRIx64 ": is not dynamic\n",
+                  in_value.GetPointerValue().address);
         return TypeAndOrName();
       }
       if (class_types.GetSize() == 1) {
@@ -116,11 +118,13 @@ TypeAndOrName ItaniumABILanguageRuntime::GetTypeInfo(
         if (type_sp) {
           if (TypeSystemClang::IsCXXClassType(
                   type_sp->GetForwardCompilerType())) {
-            LLDB_LOG(log,
-                     "{0}: static-type = '{1}' has dynamic type: "
-                     "uid={{{2:x}}, type-name='{3}'",
-                     in_value.GetPointerValue().address, in_value.GetTypeName(),
-                     type_sp->GetID(), type_sp->GetName());
+            LLDB_LOGF(log,
+                      "0x%16.16" PRIx64
+                      ": static-type = '%s' has dynamic type: uid={0x%" PRIx64
+                      "}, type-name='%s'\n",
+                      in_value.GetPointerValue().address,
+                      in_value.GetTypeName().AsCString(), type_sp->GetID(),
+                      type_sp->GetName().GetCString());
             type_info.SetTypeSP(type_sp);
           }
         }
@@ -130,12 +134,13 @@ TypeAndOrName ItaniumABILanguageRuntime::GetTypeInfo(
           for (i = 0; i < class_types.GetSize(); i++) {
             type_sp = class_types.GetTypeAtIndex(i);
             if (type_sp) {
-              LLDB_LOG(log,
-                       "{0}: static-type = '{1}' has multiple matching "
-                       "dynamic types: uid={{{2:x}}, type-name='{3}'",
-                       in_value.GetPointerValue().address,
-                       in_value.GetTypeName(), type_sp->GetID(),
-                       type_sp->GetName());
+              LLDB_LOGF(log,
+                        "0x%16.16" PRIx64
+                        ": static-type = '%s' has multiple matching dynamic "
+                        "types: uid={0x%" PRIx64 "}, type-name='%s'\n",
+                        in_value.GetPointerValue().address,
+                        in_value.GetTypeName().AsCString(), type_sp->GetID(),
+                        type_sp->GetName().GetCString());
             }
           }
         }
@@ -145,23 +150,25 @@ TypeAndOrName ItaniumABILanguageRuntime::GetTypeInfo(
           if (type_sp) {
             if (TypeSystemClang::IsCXXClassType(
                     type_sp->GetForwardCompilerType())) {
-              LLDB_LOG(log,
-                       "{0}: static-type = '{1}' has multiple matching "
-                       "dynamic types, picking this one: uid={{{2:x}}, "
-                       "type-name='{3}'",
-                       in_value.GetPointerValue().address,
-                       in_value.GetTypeName(), type_sp->GetID(),
-                       type_sp->GetName());
+              LLDB_LOGF(log,
+                        "0x%16.16" PRIx64 ": static-type = '%s' has multiple "
+                        "matching dynamic types, picking "
+                        "this one: uid={0x%" PRIx64 "}, type-name='%s'\n",
+                        in_value.GetPointerValue().address,
+                        in_value.GetTypeName().AsCString(), type_sp->GetID(),
+                        type_sp->GetName().GetCString());
               type_info.SetTypeSP(type_sp);
             }
           }
         }
 
         if (log) {
-          LLDB_LOG(log,
-                   "{0}: static-type = '{1}' has multiple matching dynamic "
-                   "types, didn't find a C++ match",
-                   in_value.GetPointerValue().address, in_value.GetTypeName());
+          LLDB_LOGF(log,
+                    "0x%16.16" PRIx64
+                    ": static-type = '%s' has multiple matching dynamic "
+                    "types, didn't find a C++ match\n",
+                    in_value.GetPointerValue().address,
+                    in_value.GetTypeName().AsCString());
         }
       }
       if (type_info)
@@ -220,22 +227,22 @@ llvm::Expected<LanguageRuntime::VTableInfo>
     return llvm::createStringError(std::errc::invalid_argument,
                                    "invalid process");
 
-  auto [original_address, address_type] =
+  auto [original_ptr, address_type] =
       type.IsPointerOrReferenceType()
           ? in_value.GetPointerValue()
           : in_value.GetAddressOf(/*scalar_is_load_address=*/true);
-  if (!original_address.IsValid() || address_type != eAddressTypeLoad)
+  if (original_ptr == LLDB_INVALID_ADDRESS || address_type != eAddressTypeLoad)
     return llvm::createStringError(std::errc::invalid_argument,
                                    "failed to get the address of the value");
 
   Status error;
   lldb::addr_t vtable_load_addr =
-      process->ReadPointerFromMemory(original_address, error);
+      process->ReadPointerFromMemory(original_ptr, error);
 
   if (!error.Success() || vtable_load_addr == LLDB_INVALID_ADDRESS)
-    return llvm::createStringErrorV(
-        std::make_error_code(std::errc::invalid_argument),
-        "failed to read vtable pointer from memory at {0}", original_address);
+    return llvm::createStringError(std::errc::invalid_argument,
+        "failed to read vtable pointer from memory at 0x%" PRIx64,
+        original_ptr);
 
   // The vtable load address can have authentication bits with
   // AArch64 targets on Darwin.
@@ -344,14 +351,11 @@ bool ItaniumABILanguageRuntime::GetDynamicTypeAndAddress(
     return false;
   // So the dynamic type is a value that starts at offset_to_top above
   // the original address.
-  const ProcessAddress dynamic_addr =
+  lldb::addr_t dynamic_addr =
       in_value.GetPointerValue().address + offset_to_top;
-  if (!m_process->GetTarget().ResolveLoadAddress(dynamic_addr,
-                                                 dynamic_address)) {
-    // An Address without a section only names the default address space.
-    if (!dynamic_addr.IsInDefaultAddressSpace())
-      return false;
-    dynamic_address.SetRawAddress(dynamic_addr.GetValue());
+  if (!m_process->GetTarget().ResolveLoadAddress(
+          dynamic_addr, dynamic_address)) {
+    dynamic_address.SetRawAddress(dynamic_addr);
   }
   return true;
 }

@@ -270,8 +270,8 @@ ObjCLanguageRuntime::GetClassDescriptor(ValueObject &valobj) {
   // pointers returned by the expression parser, don't consider this a valid
   // ObjC object)
   if (valobj.GetCompilerType().IsValid()) {
-    const ProcessAddress isa_pointer = valobj.GetPointerValue().address;
-    if (isa_pointer.IsValid()) {
+    addr_t isa_pointer = valobj.GetPointerValue().address;
+    if (isa_pointer != LLDB_INVALID_ADDRESS) {
       ExecutionContext exe_ctx(valobj.GetExecutionContextRef());
 
       Process *process = exe_ctx.GetProcessPtr();

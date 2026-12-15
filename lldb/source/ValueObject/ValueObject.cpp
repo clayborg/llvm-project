@@ -657,7 +657,8 @@ bool ValueObject::IsCStringContainer(bool check_pointer) {
     return true;
   if (type_flags.Test(eTypeIsArray))
     return true;
-  return GetPointerValue().address.IsValid();
+  addr_t cstr_address = GetPointerValue().address;
+  return (cstr_address != LLDB_INVALID_ADDRESS);
 }
 
 size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
@@ -705,15 +706,14 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
     lldb::DataBufferSP data_sp(heap_buf_ptr =
                                    new lldb_private::DataBufferHeap());
 
-    auto [address, addr_type] =
+    auto [addr, addr_type] =
         is_pointer_type ? GetPointerValue() : GetAddressOf(true);
 
     switch (addr_type) {
     case eAddressTypeFile: {
       ModuleSP module_sp(GetModule());
       if (module_sp) {
-        // A file address is an address in the module's object file.
-        lldb::addr_t addr = address.GetValue() + offset;
+        addr = addr + offset;
         Address so_addr;
         module_sp->ResolveFileAddress(addr, so_addr);
         ExecutionContext exe_ctx(GetExecutionContextRef());
@@ -733,9 +733,8 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
       ExecutionContext exe_ctx(GetExecutionContextRef());
       if (Target *target = exe_ctx.GetTargetPtr()) {
         heap_buf_ptr->SetByteSize(bytes);
-        // The items are in the address space of the pointee or the array, such
-        // as AMDGPU private or local memory.
-        const ProcessAddress target_addr = address + offset;
+        Address target_addr;
+        target_addr.SetLoadAddress(addr + offset, target);
         size_t bytes_read =
             target->ReadMemory(target_addr, heap_buf_ptr->GetBytes(), bytes,
                                error, /*force_live_memory=*/true);
@@ -763,7 +762,7 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
           GetCompilerType().GetByteSize(exe_ctx.GetBestExecutionContextScope());
       if (max_bytes && *max_bytes > offset) {
         size_t bytes_read = std::min<uint64_t>(*max_bytes - offset, bytes);
-        lldb::addr_t addr = m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS);
+        addr = m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS);
         if (addr == 0 || addr == LLDB_INVALID_ADDRESS)
           break;
         heap_buf_ptr->CopyData((uint8_t *)(addr + offset), bytes_read);
@@ -794,15 +793,6 @@ uint64_t ValueObject::GetData(DataExtractor &data, Status &error) {
   data.SetAddressByteSize(m_data.GetAddressByteSize());
   data.SetByteOrder(m_data.GetByteOrder());
   return data.GetByteSize();
-}
-
-llvm::Error ValueObject::CheckWritableAddressSpace() {
-  if (GetAddressSpace() == LLDB_DEFAULT_ADDRESS_SPACE_ID)
-    return llvm::Error::success();
-  return llvm::createStringErrorV(
-      "can't write {0} at {1}: only memory in the default address space can be "
-      "written",
-      GetName(), GetAddressOf().address);
 }
 
 bool ValueObject::SetData(DataExtractor &data, Status &error) {
@@ -837,10 +827,6 @@ bool ValueObject::SetData(DataExtractor &data, Status &error) {
   case Value::ValueType::LoadAddress: {
     // If it is a load address, then the scalar value is the storage location
     // of the data, and we have to shove this value down to that load location.
-    if (llvm::Error err = CheckWritableAddressSpace()) {
-      error = Status::FromError(std::move(err));
-      return false;
-    }
     ExecutionContext exe_ctx(GetExecutionContextRef());
     Process *process = exe_ctx.GetProcessPtr();
     if (process) {
@@ -946,7 +932,8 @@ ValueObject::ReadPointedString(lldb::WritableDataBufferSP &buffer_sp,
       cstr_address = GetPointerValue();
     }
 
-    if (!cstr_address.address.CanBeDereferenced()) {
+    if (cstr_address.address == 0 ||
+        cstr_address.address == LLDB_INVALID_ADDRESS) {
       if (cstr_address.type == eAddressTypeHost && is_array) {
         const char *cstr = GetDataExtractor().PeekCStr(0);
         if (cstr == nullptr) {
@@ -966,6 +953,7 @@ ValueObject::ReadPointedString(lldb::WritableDataBufferSP &buffer_sp,
       }
     }
 
+    Address cstr_so_addr(cstr_address.address);
     DataExtractor data;
     if (cstr_len > 0 && honor_array) {
       // I am using GetPointeeData() here to abstract the fact that some
@@ -1220,7 +1208,7 @@ llvm::Expected<bool> ValueObject::GetValueAsBool() {
       return value_or_err->isNonZero();
   }
   if (val_type.IsArrayType())
-    return !GetAddressOf().address.IsNil();
+    return GetAddressOf().address != 0;
 
   return llvm::make_error<llvm::StringError>("type cannot be converted to bool",
                                              llvm::inconvertibleErrorCode());
@@ -1622,21 +1610,6 @@ bool ValueObject::DumpPrintableRepresentation(
   return var_success;
 }
 
-/// \a address in \a address_space as \a valobj's thread sees it: an address
-/// space other than the default one, such as AMDGPU private or local memory,
-/// can name different memory in each thread.
-static ProcessAddress MakeProcessAddress(ValueObject &valobj,
-                                         lldb::addr_t address,
-                                         lldb::addr_space_t address_space) {
-  std::optional<lldb::tid_t> tid;
-  if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID) {
-    ExecutionContext exe_ctx(valobj.GetExecutionContextRef());
-    if (Thread *thread = exe_ctx.GetThreadPtr())
-      tid = thread->GetID();
-  }
-  return ProcessAddress(address, address_space, tid);
-}
-
 ValueObject::AddrAndType
 ValueObject::GetAddressOf(bool scalar_is_load_address) {
   // Can't take address of a bitfield
@@ -1658,9 +1631,7 @@ ValueObject::GetAddressOf(bool scalar_is_load_address) {
 
   case Value::ValueType::LoadAddress:
   case Value::ValueType::FileAddress:
-    return {MakeProcessAddress(
-                *this, m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS),
-                GetAddressSpace()),
+    return {m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS),
             m_value.GetValueAddressType()};
   case Value::ValueType::HostAddress:
     return {LLDB_INVALID_ADDRESS, m_value.GetValueAddressType()};
@@ -1668,15 +1639,12 @@ ValueObject::GetAddressOf(bool scalar_is_load_address) {
   llvm_unreachable("Unhandled value type!");
 }
 
-std::optional<ProcessAddress>
-ValueObject::GetStrippedPointerValue(const ProcessAddress &address) {
-  if (address.IsInDefaultAddressSpace() &&
-      GetCompilerType().HasPointerAuthQualifier()) {
+std::optional<addr_t> ValueObject::GetStrippedPointerValue(addr_t address) {
+  if (GetCompilerType().HasPointerAuthQualifier()) {
     ExecutionContext exe_ctx(GetExecutionContextRef());
     if (Process *process = exe_ctx.GetProcessPtr())
       if (ABISP abi_sp = process->GetABI())
-        return ProcessAddress(abi_sp->FixCodeAddress(address.GetValue()),
-                              address.GetAddressSpace(), address.GetThreadID());
+        return abi_sp->FixCodeAddress(address);
   }
   return std::nullopt;
 }
@@ -1690,39 +1658,30 @@ static lldb::addr_space_t GetPointeeAddressSpace(const CompilerType &type) {
 }
 
 ValueObject::AddrAndType
-ValueObject::MapPointerToLoadAddress(lldb::addr_t pointer,
-                                     AddressType address_type) {
-  if (pointer == LLDB_INVALID_ADDRESS)
-    return {ProcessAddress(), address_type};
-  if (!GetCompilerType().IsPointerOrReferenceType())
-    return {pointer, address_type};
-  lldb::addr_space_t address_space = GetChildAddressSpace();
+ValueObject::MapPointerToLoadAddress(AddrAndType pointer) {
+  if (pointer.address == LLDB_INVALID_ADDRESS ||
+      pointer.type != eAddressTypeLoad)
+    return pointer;
+  CompilerType type = GetCompilerType();
+  if (!type.IsPointerOrReferenceType())
+    return pointer;
   ExecutionContext exe_ctx(GetExecutionContextRef());
-  Process *process = exe_ctx.GetProcessPtr();
-  // A null pointer points to the null address. It is 0 in the default address
-  // space and in the one pointers point into by default, such as AMDGPU's
-  // generic address space; in others, such as AMDGPU private or local memory,
-  // 0 is a valid address.
-  if (pointer == 0 &&
-      (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID ||
-       (process && process->GetDefaultPointeeAddressSpace() == address_space)))
-    return {ProcessAddress(0), address_type};
-  // A pointer into the default address space maps only into target memory.
-  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID &&
-      address_type != eAddressTypeLoad)
-    return {pointer, address_type};
-  if (!process)
-    return {MakeProcessAddress(*this, pointer, address_space), address_type};
-  llvm::Expected<ProcessAddress> load_addr =
-      process->PointerToLoadAddress(pointer, address_space);
-  if (!load_addr) {
-    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), load_addr.takeError(),
-                   "Unable to map pointer to load address: {0}");
-    return {ProcessAddress(), address_type};
+  if (Process *process = exe_ctx.GetProcessPtr()) {
+    llvm::Expected<ProcessAddress> load_addr = process->PointerToLoadAddress(
+        pointer.address, GetPointeeAddressSpace(type));
+    if (load_addr) {
+      // AddrAndType only represents default-space load addresses; reject
+      // addresses in non-default spaces without a flat aperture.
+      pointer.address = load_addr->IsInDefaultAddressSpace()
+                            ? load_addr->GetValue()
+                            : LLDB_INVALID_ADDRESS;
+    } else {
+      LLDB_LOG_ERROR(GetLog(LLDBLog::Types), load_addr.takeError(),
+                     "Unable to map pointer to load address: {0}");
+      pointer.address = LLDB_INVALID_ADDRESS;
+    }
   }
-  return {MakeProcessAddress(*this, load_addr->GetValue(),
-                             load_addr->GetAddressSpace()),
-          address_type};
+  return pointer;
 }
 
 lldb::addr_space_t ValueObject::GetAddressSpace() {
@@ -1746,7 +1705,7 @@ lldb::addr_space_t ValueObject::GetChildAddressSpace() {
   return process_sp->GetDefaultPointeeAddressSpace();
 }
 
-ValueObject::AddrAndType ValueObject::GetPointerValue() {
+ValueObject::AddrAndType ValueObject::GetUnmappedPointerValue() {
   if (!UpdateValueIfNeeded(false))
     return {};
 
@@ -1754,23 +1713,83 @@ ValueObject::AddrAndType ValueObject::GetPointerValue() {
   case Value::ValueType::Invalid:
     return {};
   case Value::ValueType::Scalar:
-    return MapPointerToLoadAddress(
-        m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS),
-        GetAddressTypeOfChildren());
+    return {m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS),
+            GetAddressTypeOfChildren()};
 
   case Value::ValueType::HostAddress:
   case Value::ValueType::LoadAddress:
   case Value::ValueType::FileAddress: {
     lldb::offset_t data_offset = 0;
-    AddrAndType pointee = MapPointerToLoadAddress(
-        m_data.GetAddress(&data_offset), GetAddressTypeOfChildren());
-    if (auto stripped = GetStrippedPointerValue(pointee.address))
-      pointee.address = *stripped;
-    return pointee;
+    addr_t address = m_data.GetAddress(&data_offset);
+    if (auto stripped = GetStrippedPointerValue(address))
+      address = *stripped;
+    return {address, GetAddressTypeOfChildren()};
   }
   }
 
   llvm_unreachable("Unhandled value type!");
+}
+
+ValueObject::AddrAndType ValueObject::GetPointerValue() {
+  return MapPointerToLoadAddress(GetUnmappedPointerValue());
+}
+
+/// \a address in \a address_space as \a valobj's thread sees it: an address
+/// space other than the default one, such as AMDGPU private or local memory,
+/// can name different memory in each thread.
+static ProcessAddress MakeProcessAddress(ValueObject &valobj,
+                                         lldb::addr_t address,
+                                         lldb::addr_space_t address_space) {
+  std::optional<lldb::tid_t> tid;
+  if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID) {
+    ExecutionContext exe_ctx(valobj.GetExecutionContextRef());
+    if (Thread *thread = exe_ctx.GetThreadPtr())
+      tid = thread->GetID();
+  }
+  return ProcessAddress(address, address_space, tid);
+}
+
+ValueObject::ProcessAddrAndType
+ValueObject::GetProcessAddressOf(bool scalar_is_load_address) {
+  auto [address, type] = GetAddressOf(scalar_is_load_address);
+  if (address == LLDB_INVALID_ADDRESS)
+    return {ProcessAddress(), type};
+  return {MakeProcessAddress(*this, address, GetAddressSpace()), type};
+}
+
+ValueObject::ProcessAddrAndType ValueObject::GetPointeeProcessAddress() {
+  lldb::addr_space_t address_space = GetChildAddressSpace();
+  // A pointee in the default address space is where GetPointerValue() says.
+  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID) {
+    auto [address, type] = GetPointerValue();
+    return {ProcessAddress(address), type};
+  }
+  auto [pointer, type] = GetUnmappedPointerValue();
+  if (pointer == LLDB_INVALID_ADDRESS)
+    return {ProcessAddress(), type};
+  ExecutionContext exe_ctx(GetExecutionContextRef());
+  Process *process = exe_ctx.GetProcessPtr();
+  // A null pointer points to the null address. 0 is a null pointer in the
+  // address space pointers point into by default, such as AMDGPU's generic
+  // address space; in others, such as AMDGPU private or local memory, 0 is a
+  // valid address.
+  if (pointer == 0 && process &&
+      process->GetDefaultPointeeAddressSpace() == address_space)
+    return {ProcessAddress(0), type};
+  if (!process)
+    return {MakeProcessAddress(*this, pointer, address_space), type};
+  // A pointer into an address space with a flat aperture maps to the default
+  // address space; in one without, the pointer's value is the address.
+  llvm::Expected<ProcessAddress> load_addr =
+      process->PointerToLoadAddress(pointer, address_space);
+  if (!load_addr) {
+    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), load_addr.takeError(),
+                   "Unable to map pointer to load address: {0}");
+    return {ProcessAddress(), type};
+  }
+  return {MakeProcessAddress(*this, load_addr->GetValue(),
+                             load_addr->GetAddressSpace()),
+          type};
 }
 
 static const char *ConvertBoolean(lldb::LanguageType language_type,
@@ -1818,10 +1837,6 @@ bool ValueObject::SetValueFromCString(const char *value_str, Status &error) {
         // If it is a load address, then the scalar value is the storage
         // location of the data, and we have to shove this value down to that
         // load location.
-        if (llvm::Error err = CheckWritableAddressSpace()) {
-          error = Status::FromError(std::move(err));
-          return false;
-        }
         ExecutionContext exe_ctx(GetExecutionContextRef());
         Process *process = exe_ctx.GetProcessPtr();
         if (process) {
@@ -2986,9 +3001,9 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
   if (m_addr_of_valobj_sp)
     return m_addr_of_valobj_sp;
 
-  auto [address, address_type] = GetAddressOf(/*scalar_is_load_address=*/false);
+  auto [addr, address_type] = GetAddressOf(/*scalar_is_load_address=*/false);
   error.Clear();
-  if (address.IsValid() && address_type != eAddressTypeHost) {
+  if (addr != LLDB_INVALID_ADDRESS && address_type != eAddressTypeHost) {
     switch (address_type) {
     case eAddressTypeInvalid: {
       StreamString expr_path_strm;
@@ -3005,26 +3020,15 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
         name.append(m_name.AsCString(""));
         ExecutionContext exe_ctx(GetExecutionContextRef());
 
-        // &x of a value in an address space pointers don't point into, such
-        // as AMDGPU private or local memory, points into that address space:
-        // its pointee type names the address space, and it holds x's address
-        // there.
-        CompilerType pointer_type = compiler_type.GetPointerType();
-        CompilerType pointer_to_address =
-            GetPointerTypeTo(pointer_type, address, exe_ctx);
-        const bool points_into_own_space = pointer_to_address != pointer_type;
-        pointer_type = pointer_to_address;
-
-        // The pointer's value: the target's pointer encoding of the address.
-        lldb::addr_t pointer = address.GetValue();
-        if (address_type == eAddressTypeLoad && !points_into_own_space) {
+        // The resulting pointer holds the target's pointer encoding of addr.
+        if (address_type == eAddressTypeLoad) {
           if (Process *process = exe_ctx.GetProcessPtr()) {
             llvm::Expected<ProcessAddress> ptr_addr =
                 process->LoadAddressToPointer(
-                    pointer, GetCompilerType().GetTargetAddressSpace().value_or(
-                                 LLDB_DEFAULT_ADDRESS_SPACE_ID));
+                    addr, GetCompilerType().GetTargetAddressSpace().value_or(
+                              LLDB_DEFAULT_ADDRESS_SPACE_ID));
             if (ptr_addr)
-              pointer = ptr_addr->GetValue();
+              addr = ptr_addr->GetValue();
             else {
               error = Status::FromError(ptr_addr.takeError());
               return ValueObjectSP();
@@ -3033,11 +3037,11 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
         }
 
         lldb::DataBufferSP buffer(
-            new lldb_private::DataBufferHeap(&pointer, sizeof(lldb::addr_t)));
+            new lldb_private::DataBufferHeap(&addr, sizeof(lldb::addr_t)));
         m_addr_of_valobj_sp = ValueObjectConstResult::Create(
-            exe_ctx.GetBestExecutionContextScope(), pointer_type,
-            ConstString(name.c_str()), buffer, endian::InlHostByteOrder(),
-            exe_ctx.GetAddressByteSize());
+            exe_ctx.GetBestExecutionContextScope(),
+            compiler_type.GetPointerType(), ConstString(name.c_str()), buffer,
+            endian::InlHostByteOrder(), exe_ctx.GetAddressByteSize());
       }
     } break;
     default:
@@ -3097,21 +3101,13 @@ lldb::ValueObjectSP ValueObject::Clone(ConstString new_name) {
   return ValueObjectCast::Create(*this, new_name, GetCompilerType());
 }
 
-/// The address the pointer \a valobj points to, as an Address: invalid unless
-/// it is in the default address space, the only one an Address names.
-static Address GetPointeeAddressInDefaultAddressSpace(ValueObject &valobj) {
-  ProcessAddress pointee = valobj.GetPointerValue().address;
-  if (!pointee.IsValid() || !pointee.IsInDefaultAddressSpace())
-    return Address();
-  return Address(pointee.GetValue());
-}
-
 ValueObjectSP ValueObject::CastPointerType(const char *name,
                                            CompilerType &compiler_type) {
   ValueObjectSP valobj_sp;
-  Address ptr_addr = GetPointeeAddressInDefaultAddressSpace(*this);
+  addr_t ptr_value = GetPointerValue().address;
 
-  if (ptr_addr.IsValid()) {
+  if (ptr_value != LLDB_INVALID_ADDRESS) {
+    Address ptr_addr(ptr_value);
     ExecutionContext exe_ctx(GetExecutionContextRef());
     valobj_sp = ValueObjectMemory::Create(
         exe_ctx.GetBestExecutionContextScope(), name, ptr_addr, compiler_type);
@@ -3121,9 +3117,10 @@ ValueObjectSP ValueObject::CastPointerType(const char *name,
 
 ValueObjectSP ValueObject::CastPointerType(const char *name, TypeSP &type_sp) {
   ValueObjectSP valobj_sp;
-  Address ptr_addr = GetPointeeAddressInDefaultAddressSpace(*this);
+  addr_t ptr_value = GetPointerValue().address;
 
-  if (ptr_addr.IsValid()) {
+  if (ptr_value != LLDB_INVALID_ADDRESS) {
+    Address ptr_addr(ptr_value);
     ExecutionContext exe_ctx(GetExecutionContextRef());
     valobj_sp = ValueObjectMemory::Create(
         exe_ctx.GetBestExecutionContextScope(), name, ptr_addr, type_sp);
@@ -3131,25 +3128,25 @@ ValueObjectSP ValueObject::CastPointerType(const char *name, TypeSP &type_sp) {
   return valobj_sp;
 }
 
-ProcessAddress ValueObject::GetLoadAddress() {
+lldb::addr_t ValueObject::GetLoadAddress() {
   if (auto target_sp = GetTargetSP()) {
     const bool scalar_is_load_address = true;
-    auto [address, addr_type] = GetAddressOf(scalar_is_load_address);
+    auto [addr_value, addr_type] = GetAddressOf(scalar_is_load_address);
     if (addr_type == eAddressTypeFile) {
       lldb::ModuleSP module_sp(GetModule());
       if (!module_sp)
-        return ProcessAddress();
-      // A file address is an address in the module's object file, loaded
-      // where its section is, in the section's address space.
-      Address tmp_addr;
-      module_sp->ResolveFileAddress(address.GetValue(), tmp_addr);
-      return tmp_addr.GetProcessAddress(target_sp.get());
-    }
-    if (addr_type == eAddressTypeHost || addr_type == eAddressTypeInvalid)
-      return ProcessAddress();
-    return address;
+        addr_value = LLDB_INVALID_ADDRESS;
+      else {
+        Address tmp_addr;
+        module_sp->ResolveFileAddress(addr_value, tmp_addr);
+        addr_value = tmp_addr.GetLoadAddress(target_sp.get());
+      }
+    } else if (addr_type == eAddressTypeHost ||
+               addr_type == eAddressTypeInvalid)
+      addr_value = LLDB_INVALID_ADDRESS;
+    return addr_value;
   }
-  return ProcessAddress();
+  return LLDB_INVALID_ADDRESS;
 }
 
 llvm::Expected<lldb::ValueObjectSP> ValueObject::CastDerivedToBaseType(
@@ -3206,13 +3203,9 @@ llvm::Expected<lldb::ValueObjectSP> ValueObject::CastDerivedToBaseType(
           "casted value doesn't match the desired type",
           llvm::inconvertibleErrorCode());
 
-    ProcessAddress addr = inner_value->GetLoadAddress();
+    uintptr_t addr = inner_value->GetLoadAddress();
     llvm::StringRef name = "";
-    // An address in another address space, such as AMDGPU private memory, is
-    // read as this value's thread sees it.
-    ExecutionContext exe_ctx = addr.IsInDefaultAddressSpace()
-                                   ? ExecutionContext(target.get(), false)
-                                   : ExecutionContext(GetExecutionContextRef());
+    ExecutionContext exe_ctx(target.get(), false);
     return ValueObject::CreateValueObjectFromAddress(name, addr, exe_ctx, type,
                                                      /* do deref */ false);
   }
@@ -3274,20 +3267,13 @@ ValueObject::CastBaseToDerivedType(CompilerType type, uint64_t offset) {
   auto pointer_type =
       type.IsPointerType() ? type : type.GetNonReferenceType().GetPointerType();
 
-  // The derived object is in the address space the base object is in: the
-  // pointee's for a pointer, and this value's for a reference.
-  ProcessAddress base_addr =
-      type.IsPointerType() ? GetPointerValue().address : GetLoadAddress();
-  ProcessAddress addr = base_addr - offset;
+  uintptr_t addr =
+      type.IsPointerType() ? GetValueAsUnsigned(0) : GetLoadAddress();
 
   llvm::StringRef name = "";
-  // An address in another address space, such as AMDGPU private memory, is
-  // read as this value's thread sees it.
-  ExecutionContext exe_ctx = addr.IsInDefaultAddressSpace()
-                                 ? ExecutionContext(target.get(), false)
-                                 : ExecutionContext(GetExecutionContextRef());
+  ExecutionContext exe_ctx(target.get(), false);
   lldb::ValueObjectSP value = ValueObject::CreateValueObjectFromAddress(
-      name, addr, exe_ctx, pointer_type, /* do_deref */ false);
+      name, addr - offset, exe_ctx, pointer_type, /* do_deref */ false);
 
   if (type.IsPointerType())
     return value;
@@ -3700,41 +3686,16 @@ lldb::ValueObjectSP ValueObject::CreateValueObjectFromExpression(
   return retval_sp;
 }
 
-CompilerType ValueObject::GetPointerTypeTo(CompilerType pointer_type,
-                                           const ProcessAddress &address,
-                                           const ExecutionContext &exe_ctx) {
-  if (address.IsInDefaultAddressSpace())
-    return pointer_type;
-  if (Process *process = exe_ctx.GetProcessPtr())
-    if (process->GetDefaultPointeeAddressSpace() == address.GetAddressSpace())
-      return pointer_type;
-  CompilerType pointee_type = pointer_type.GetPointeeType();
-  if (!pointee_type)
-    return pointer_type;
-  llvm::Expected<CompilerType> qualified_or_err =
-      pointee_type.AddAddressSpaceModifier(address.GetAddressSpace());
-  if (!qualified_or_err) {
-    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), qualified_or_err.takeError(),
-                   "Unable to add address space modifier: {0}");
-    return pointer_type;
-  }
-  return qualified_or_err->GetPointerType();
-}
-
 lldb::ValueObjectSP ValueObject::CreateValueObjectFromAddress(
-    llvm::StringRef name, ProcessAddress process_address,
-    const ExecutionContext &exe_ctx, CompilerType type, bool do_deref) {
-  // The pointer's value: the address, in the address space its type names.
-  // Only an address in the default address space has non-address bits.
-  lldb::addr_t address = process_address.GetValue();
-  if (do_deref && process_address.IsInDefaultAddressSpace())
+    llvm::StringRef name, uint64_t address, const ExecutionContext &exe_ctx,
+    CompilerType type, bool do_deref) {
+  if (do_deref)
     if (Process *process = exe_ctx.GetProcessPtr())
       address = process->FixAnyAddress(address);
   if (type) {
     CompilerType pointer_type(type.GetPointerType());
     if (!do_deref)
       pointer_type = type;
-    pointer_type = GetPointerTypeTo(pointer_type, process_address, exe_ctx);
     if (pointer_type) {
       lldb::DataBufferSP buffer(
           new lldb_private::DataBufferHeap(&address, sizeof(lldb::addr_t)));

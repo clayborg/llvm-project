@@ -574,39 +574,46 @@ public:
   /// child as well.
   void SetName(ConstString name) { m_name = name; }
 
-  /// An address and the kind of address it is.
   struct AddrAndType {
-    /// The address with the address space it is in, such as AMDGPU private
-    /// memory for a GPU variable or the generic address space for a GPU
-    /// pointer's pointee, and the thread whose memory it is for an address
-    /// space other than the default one.
+    lldb::addr_t address = LLDB_INVALID_ADDRESS;
+    AddressType type = eAddressTypeInvalid;
+  };
+
+  virtual AddrAndType GetAddressOf(bool scalar_is_load_address = true);
+
+  /// Remove ptrauth bits from address if the type has a ptrauth qualifier.
+  std::optional<lldb::addr_t> GetStrippedPointerValue(lldb::addr_t address);
+
+  AddrAndType GetPointerValue();
+
+  /// The pointer value as stored: an address in its pointee's address space,
+  /// which GetPointerValue() maps to a process load address.
+  AddrAndType GetUnmappedPointerValue();
+
+  /// Map \p pointer to the process load address of its pointee using the
+  /// pointee's address space.
+  AddrAndType MapPointerToLoadAddress(AddrAndType pointer);
+
+  /// An address with the address space it is in, and the kind of address it
+  /// is.
+  struct ProcessAddrAndType {
     ProcessAddress address;
     AddressType type = eAddressTypeInvalid;
   };
 
-  /// The address of this value, in the address space it is stored in.
-  virtual AddrAndType GetAddressOf(bool scalar_is_load_address = true);
+  /// GetAddressOf() with the address space this value is stored in, such as
+  /// AMDGPU private memory, and, for an address space other than the default
+  /// one, the thread whose memory it is.
+  ProcessAddrAndType GetProcessAddressOf(bool scalar_is_load_address = true);
 
-  /// Remove ptrauth bits from \a address if the type has a ptrauth qualifier.
-  /// Only addresses in the default address space carry them.
-  std::optional<ProcessAddress>
-  GetStrippedPointerValue(const ProcessAddress &address);
-
-  /// The address this pointer or reference points to, in its pointee's
-  /// address space (see GetChildAddressSpace()). A null pointer points to the
-  /// null address (see ProcessAddress::IsNil()).
-  AddrAndType GetPointerValue();
-
-  /// Map \p pointer, this pointer's value as stored, to the address of its
-  /// pointee in the pointee's address space. A pointer into an address space
-  /// with a flat aperture maps to the default address space; in one without,
-  /// such as AMDGPU's generic, local or private memory, the pointer's value is
-  /// the address. A null pointer maps to the null address: 0 in the default
-  /// address space, and in the one pointers point into by default (see
-  /// Process::GetDefaultPointeeAddressSpace()). In other address spaces 0 is
-  /// a valid address.
-  AddrAndType MapPointerToLoadAddress(lldb::addr_t pointer,
-                                      AddressType address_type);
+  /// The address this pointer or reference points to, with the address space
+  /// its pointee is in (see GetChildAddressSpace()) and, for an address space
+  /// other than the default one, the thread whose memory it is. Unlike
+  /// GetPointerValue(), a pointer into an address space without a flat
+  /// aperture, such as AMDGPU generic, local or private memory, keeps its
+  /// address space. A null pointer points to the null address (see
+  /// ProcessAddress::IsNil()).
+  ProcessAddrAndType GetPointeeProcessAddress();
 
   /// The address space this value is stored in. LLDB_DEFAULT_ADDRESS_SPACE_ID
   /// for the default address space or a value that is not in target memory.
@@ -669,9 +676,9 @@ public:
 
   virtual lldb::ValueObjectSP AddressOf(Status &error);
 
-  virtual ProcessAddress GetLiveAddress() { return ProcessAddress(); }
+  virtual lldb::addr_t GetLiveAddress() { return LLDB_INVALID_ADDRESS; }
 
-  virtual void SetLiveAddress(ProcessAddress addr = ProcessAddress(),
+  virtual void SetLiveAddress(lldb::addr_t addr = LLDB_INVALID_ADDRESS,
                               AddressType address_type = eAddressTypeLoad) {}
 
   lldb::ValueObjectSP Cast(const CompilerType &compiler_type);
@@ -685,8 +692,7 @@ public:
                                               lldb::TypeSP &type_sp);
 
   /// Return the target load address associated with this value object.
-  /// The load address of this value, in the address space it is stored in.
-  ProcessAddress GetLoadAddress();
+  lldb::addr_t GetLoadAddress();
 
   /// Take a ValueObject whose type is an inherited class, and cast it to
   /// 'type', which should be one of its base classes. 'base_type_indices'
@@ -752,24 +758,12 @@ public:
                                   const ExecutionContext &exe_ctx,
                                   const EvaluateExpressionOptions &options);
 
-  /// \a pointer_type, a pointer to \a address, with its pointee type naming
-  /// \a address's address space when pointers whose type names no address
-  /// space don't point there: an address space other than the default one and
-  /// the process's default pointee address space, such as AMDGPU private or
-  /// local memory.
-  static CompilerType GetPointerTypeTo(CompilerType pointer_type,
-                                       const ProcessAddress &address,
-                                       const ExecutionContext &exe_ctx);
-
   /// Given an address either create a value object containing the value at
   /// that address, or create a value object containing the address itself
   /// (pointer value), depending on whether the parameter 'do_deref' is true or
-  /// false. A pointer to an address in an address space other than the default
-  /// one and the process's default pointee address space, such as AMDGPU
-  /// private or local memory, names that address space on its pointee type,
-  /// so the value is read there.
+  /// false.
   static lldb::ValueObjectSP
-  CreateValueObjectFromAddress(llvm::StringRef name, ProcessAddress address,
+  CreateValueObjectFromAddress(llvm::StringRef name, uint64_t address,
                                const ExecutionContext &exe_ctx,
                                CompilerType type, bool do_deref = true);
 
@@ -1151,12 +1145,6 @@ protected:
   bool IsChecksumEmpty() { return m_value_checksum.empty(); }
 
   void SetPreferredDisplayLanguageIfNeeded(lldb::LanguageType);
-
-  /// An error if this value is stored in an address space other than the
-  /// default one, such as AMDGPU private memory: Process::WriteMemory only
-  /// writes the default address space, so writing at the value's address
-  /// there would write other memory.
-  llvm::Error CheckWritableAddressSpace();
 
 protected:
   virtual void DoUpdateChildrenAddressType(ValueObject &valobj) {};

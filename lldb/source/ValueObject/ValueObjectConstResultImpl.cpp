@@ -34,7 +34,7 @@ using namespace lldb;
 using namespace lldb_private;
 
 ValueObjectConstResultImpl::ValueObjectConstResultImpl(
-    ValueObject *valobj, ProcessAddress live_address)
+    ValueObject *valobj, lldb::addr_t live_address)
     : m_impl_backend(valobj), m_live_address(live_address),
       m_live_address_type(eAddressTypeLoad), m_address_of_backend() {}
 
@@ -84,13 +84,13 @@ ValueObject *ValueObjectConstResultImpl::CreateChildAtIndex(size_t idx) {
     return nullptr;
   }
 
-  ProcessAddress child_live_addr;
+  lldb::addr_t child_live_addr = LLDB_INVALID_ADDRESS;
   // Transfer the live address (with offset) to the child.  But if
   // the parent is a pointer, the live address is where that pointer
   // value lives in memory, so the children live addresses aren't
   // offsets from that value, they are just other load addresses that
   // are recorded in the Value of the child ValueObjects.
-  if (m_live_address.IsValid() && !compiler_type.IsPointerType())
+  if (m_live_address != LLDB_INVALID_ADDRESS && !compiler_type.IsPointerType())
     child_live_addr = m_live_address + child_byte_offset;
 
   return new ValueObjectConstResultChild(
@@ -142,13 +142,13 @@ ValueObjectConstResultImpl::CreateSyntheticArrayMember(size_t idx) {
 
   child_byte_offset += child_byte_size * idx;
 
-  ProcessAddress child_live_addr;
+  lldb::addr_t child_live_addr = LLDB_INVALID_ADDRESS;
   // Transfer the live address (with offset) to the child.  But if
   // the parent is a pointer, the live address is where that pointer
   // value lives in memory, so the children live addresses aren't
   // offsets from that value, they are just other load addresses that
   // are recorded in the Value of the child ValueObjects.
-  if (m_live_address.IsValid() && !compiler_type.IsPointerType())
+  if (m_live_address != LLDB_INVALID_ADDRESS && !compiler_type.IsPointerType())
     child_live_addr = m_live_address + child_byte_offset;
   return new ValueObjectConstResultChild(
       *m_impl_backend, *child_compiler_type_or_err, ConstString(child_name),
@@ -173,27 +173,22 @@ lldb::ValueObjectSP ValueObjectConstResultImpl::AddressOf(Status &error) {
 
   if (m_impl_backend == nullptr)
     return lldb::ValueObjectSP();
-  if (m_live_address.IsValid()) {
+  if (m_live_address != LLDB_INVALID_ADDRESS) {
     CompilerType compiler_type(m_impl_backend->GetCompilerType());
 
-    // The pointer's value: the live address, in the address space the
-    // pointer's type names.
-    lldb::addr_t live_address = m_live_address.GetValue();
-    lldb::DataBufferSP buffer(
-        new lldb_private::DataBufferHeap(&live_address, sizeof(lldb::addr_t)));
+    lldb::DataBufferSP buffer(new lldb_private::DataBufferHeap(
+        &m_live_address, sizeof(lldb::addr_t)));
 
     std::string new_name("&");
     new_name.append(m_impl_backend->GetName().AsCString(""));
     ExecutionContext exe_ctx(m_impl_backend->GetExecutionContextRef());
     m_address_of_backend = ValueObjectConstResult::Create(
-        exe_ctx.GetBestExecutionContextScope(),
-        ValueObject::GetPointerTypeTo(compiler_type.GetPointerType(),
-                                      m_live_address, exe_ctx),
+        exe_ctx.GetBestExecutionContextScope(), compiler_type.GetPointerType(),
         ConstString(new_name.c_str()), buffer, endian::InlHostByteOrder(),
         exe_ctx.GetAddressByteSize());
 
     m_address_of_backend->GetValue().SetValueType(Value::ValueType::Scalar);
-    m_address_of_backend->GetValue().GetScalar() = live_address;
+    m_address_of_backend->GetValue().GetScalar() = m_live_address;
 
     return m_address_of_backend;
   } else
@@ -217,7 +212,7 @@ ValueObjectConstResultImpl::GetAddressOf(bool scalar_is_load_address) {
   if (m_impl_backend == nullptr)
     return {0, eAddressTypeInvalid};
 
-  if (!m_live_address.IsValid())
+  if (m_live_address == LLDB_INVALID_ADDRESS)
     return m_impl_backend->ValueObject::GetAddressOf(scalar_is_load_address);
 
   return {m_live_address, m_live_address_type};

@@ -916,12 +916,8 @@ bool AppleObjCRuntimeV2::GetDynamicTypeAndAddress(
     // be the ISA pointer.
     ClassDescriptorSP objc_class_sp(GetNonKVOClassDescriptor(in_value));
     if (objc_class_sp) {
-      // An Address without a section only names the default address space,
-      // which Objective-C objects are in.
-      const ProcessAddress object_ptr = in_value.GetPointerValue().address;
-      if (!object_ptr.IsInDefaultAddressSpace())
-        return false;
-      address.SetRawAddress(object_ptr.GetValue());
+      const addr_t object_ptr = in_value.GetPointerValue().address;
+      address.SetRawAddress(object_ptr);
 
       ConstString class_name(objc_class_sp->GetClassName());
       class_type_or_name.SetName(class_name);
@@ -1649,12 +1645,11 @@ AppleObjCRuntimeV2::GetClassDescriptorImpl(ValueObject &valobj,
   // ObjC object)
   if (!valobj.GetCompilerType().IsValid())
     return objc_class_sp;
-  const ProcessAddress isa_pointer = valobj.GetPointerValue().address;
+  addr_t isa_pointer = valobj.GetPointerValue().address;
 
   // tagged pointer
-  if (IsTaggedPointer(isa_pointer.GetValue()))
-    return m_tagged_pointer_vendor_up->GetClassDescriptor(
-        isa_pointer.GetValue());
+  if (IsTaggedPointer(isa_pointer))
+    return m_tagged_pointer_vendor_up->GetClassDescriptor(isa_pointer);
   ExecutionContext exe_ctx(valobj.GetExecutionContextRef());
 
   Process *process = exe_ctx.GetProcessPtr();
@@ -1675,10 +1670,10 @@ AppleObjCRuntimeV2::GetClassDescriptorImpl(ValueObject &valobj,
 
   if (isa && !objc_class_sp) {
     Log *log = GetLog(LLDBLog::Process | LLDBLog::Types);
-    LLDB_LOG(log,
-             "{0}: AppleObjCRuntimeV2::GetClassDescriptor() ISA was not in "
-             "class descriptor cache {1:x}",
-             isa_pointer, isa);
+    LLDB_LOGF(log,
+              "0x%" PRIx64 ": AppleObjCRuntimeV2::GetClassDescriptor() ISA was "
+              "not in class descriptor cache 0x%" PRIx64,
+              isa_pointer, isa);
   }
   return objc_class_sp;
 }

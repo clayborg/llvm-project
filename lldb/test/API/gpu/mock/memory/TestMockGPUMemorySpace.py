@@ -73,24 +73,6 @@ class TestMockGPUMemorySpace(GpuTestCaseBase):
             bytes_data, b"2222222222222222", "Thread space should return '2' bytes"
         )
 
-    def test_process_address_accessors(self):
-        """Test that an SBProcessAddress reports its address, address space and
-        thread."""
-        error = lldb.SBError()
-        space_id = self.gpu_process.GetAddressSpaceID("Thread", error)
-        self.assertSuccess(error, "Thread address space")
-        address = lldb.SBProcessAddress(0x1000, space_id, self.mock_gpu_thread)
-        self.assertTrue(address.IsValid())
-        self.assertEqual(address.GetValue(), 0x1000)
-        self.assertEqual(address.GetAddressSpace(), space_id)
-        self.assertEqual(address.GetThreadID(), self.mock_gpu_thread.GetThreadID())
-
-        address = lldb.SBProcessAddress(0x2000)
-        self.assertEqual(address.GetAddressSpace(), 0)
-        self.assertEqual(address.GetThreadID(), lldb.LLDB_INVALID_THREAD_ID)
-        self.assertFalse(lldb.SBProcessAddress(lldb.LLDB_INVALID_ADDRESS).IsValid())
-        self.assertFalse(lldb.SBProcessAddress().IsValid())
-
     def test_invalid_memory_space_name_is_rejected(self):
         """Test that invalid memory space names are properly rejected."""
         error = lldb.SBError()

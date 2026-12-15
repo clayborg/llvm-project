@@ -504,9 +504,9 @@ public:
         return;
       }
     } else {
-      const ProcessAddress addr_of_valobj =
+      lldb::addr_t addr_of_valobj =
           valobj_sp->GetAddressOf(/*scalar_is_load_address=*/false).address;
-      if (addr_of_valobj.IsValid()) {
+      if (addr_of_valobj != LLDB_INVALID_ADDRESS) {
         Status write_error;
         map.WritePointerToMemory(load_addr, addr_of_valobj, write_error);
 

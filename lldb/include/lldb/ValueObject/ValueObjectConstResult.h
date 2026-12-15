@@ -35,25 +35,24 @@ class ValueObjectConstResult : public ValueObject {
 public:
   ~ValueObjectConstResult() override;
 
-  static lldb::ValueObjectSP Create(ExecutionContextScope *exe_scope,
-                                    lldb::ByteOrder byte_order,
-                                    uint32_t addr_byte_size,
-                                    ProcessAddress address = ProcessAddress());
+  static lldb::ValueObjectSP
+  Create(ExecutionContextScope *exe_scope, lldb::ByteOrder byte_order,
+         uint32_t addr_byte_size, lldb::addr_t address = LLDB_INVALID_ADDRESS);
 
-  static lldb::ValueObjectSP Create(ExecutionContextScope *exe_scope,
-                                    const CompilerType &compiler_type,
-                                    ConstString name, const DataExtractor &data,
-                                    ProcessAddress address = ProcessAddress());
+  static lldb::ValueObjectSP
+  Create(ExecutionContextScope *exe_scope, const CompilerType &compiler_type,
+         ConstString name, const DataExtractor &data,
+         lldb::addr_t address = LLDB_INVALID_ADDRESS);
 
   static lldb::ValueObjectSP
   Create(ExecutionContextScope *exe_scope, const CompilerType &compiler_type,
          ConstString name, const lldb::DataBufferSP &result_data_sp,
          lldb::ByteOrder byte_order, uint32_t addr_size,
-         ProcessAddress address = ProcessAddress());
+         lldb::addr_t address = LLDB_INVALID_ADDRESS);
 
   static lldb::ValueObjectSP Create(ExecutionContextScope *exe_scope,
                                     const CompilerType &compiler_type,
-                                    ConstString name, ProcessAddress address,
+                                    ConstString name, lldb::addr_t address,
                                     AddressType address_type,
                                     uint32_t addr_byte_size);
 
@@ -97,9 +96,9 @@ public:
   size_t GetPointeeData(DataExtractor &data, uint32_t item_idx = 0,
                         uint32_t item_count = 1) override;
 
-  ProcessAddress GetLiveAddress() override { return m_impl.GetLiveAddress(); }
+  lldb::addr_t GetLiveAddress() override { return m_impl.GetLiveAddress(); }
 
-  void SetLiveAddress(ProcessAddress addr = ProcessAddress(),
+  void SetLiveAddress(lldb::addr_t addr = LLDB_INVALID_ADDRESS,
                       AddressType address_type = eAddressTypeLoad) override {
     m_impl.SetLiveAddress(addr, address_type);
   }
@@ -127,24 +126,24 @@ private:
   ValueObjectConstResult(ExecutionContextScope *exe_scope,
                          ValueObjectManager &manager,
                          lldb::ByteOrder byte_order, uint32_t addr_byte_size,
-                         ProcessAddress address);
+                         lldb::addr_t address);
 
   ValueObjectConstResult(ExecutionContextScope *exe_scope,
                          ValueObjectManager &manager,
                          const CompilerType &compiler_type, ConstString name,
-                         const DataExtractor &data, ProcessAddress address);
+                         const DataExtractor &data, lldb::addr_t address);
 
   ValueObjectConstResult(ExecutionContextScope *exe_scope,
                          ValueObjectManager &manager,
                          const CompilerType &compiler_type, ConstString name,
                          const lldb::DataBufferSP &result_data_sp,
                          lldb::ByteOrder byte_order, uint32_t addr_size,
-                         ProcessAddress address);
+                         lldb::addr_t address);
 
   ValueObjectConstResult(ExecutionContextScope *exe_scope,
                          ValueObjectManager &manager,
                          const CompilerType &compiler_type, ConstString name,
-                         ProcessAddress address, AddressType address_type,
+                         lldb::addr_t address, AddressType address_type,
                          uint32_t addr_byte_size);
 
   ValueObjectConstResult(ExecutionContextScope *exe_scope,

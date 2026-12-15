@@ -117,11 +117,9 @@ bool ValueObjectChild::UpdateValue() {
           ((m_is_base_class) &&
            (parent_type_flags.AnySet(lldb::eTypeInstanceIsPointer)));
 
-      // The parent's value is in the address space the parent says its
-      // children are in; a pointer's pointee address says which one it is.
       lldb::addr_space_t address_space = parent->GetChildAddressSpace();
       if (parent->GetCompilerType().ShouldTreatScalarValueAsAddress()) {
-        ProcessAddress pointee = parent->GetPointerValue().address;
+        ProcessAddress pointee = parent->GetPointeeProcessAddress().address;
         m_value.GetScalar() = pointee.GetValue();
         address_space = pointee.GetAddressSpace();
 
@@ -187,7 +185,8 @@ bool ValueObjectChild::UpdateValue() {
           // Set this object's scalar value to the address of its value by
           // adding its byte offset to the parent address
           m_value.GetScalar() += m_byte_offset;
-          m_value.SetAddressSpaceId(address_space);
+          if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID)
+            m_value.SetAddressSpaceId(address_space);
         }
       } break;
 

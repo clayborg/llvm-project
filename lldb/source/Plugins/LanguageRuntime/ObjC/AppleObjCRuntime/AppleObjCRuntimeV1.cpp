@@ -55,12 +55,8 @@ bool AppleObjCRuntimeV1::GetDynamicTypeAndAddress(
     auto class_descriptor(GetClassDescriptor(in_value));
     if (class_descriptor && class_descriptor->IsValid() &&
         class_descriptor->GetClassName()) {
-      // An Address without a section only names the default address space,
-      // which Objective-C objects are in.
-      const ProcessAddress object_ptr = in_value.GetPointerValue().address;
-      if (!object_ptr.IsInDefaultAddressSpace())
-        return false;
-      address.SetRawAddress(object_ptr.GetValue());
+      const addr_t object_ptr = in_value.GetPointerValue().address;
+      address.SetRawAddress(object_ptr);
       class_type_or_name.SetName(class_descriptor->GetClassName());
     }
   }

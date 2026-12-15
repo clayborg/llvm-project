@@ -2138,13 +2138,12 @@ bool CPlusPlusLanguage::IsNilReference(ValueObject &valobj) {
       !valobj.IsPointerType())
     return false;
   bool canReadValue = true;
-  valobj.GetValueAsUnsigned(0, &canReadValue);
-  if (!canReadValue)
+  bool isZero = valobj.GetValueAsUnsigned(0, &canReadValue) == 0;
+  if (!canReadValue || !isZero)
     return false;
-  // A null pointer points to the null address. In an address space with a
-  // non-zero flat aperture base, target pointer 0 maps to a valid non-zero
-  // load address rather than nullptr.
-  return valobj.GetPointerValue().address.IsNil();
+  // In an address space with a non-zero flat aperture base, target pointer 0
+  // maps to a valid non-zero load address rather than nullptr.
+  return valobj.GetPointerValue().address == 0;
 }
 
 bool CPlusPlusLanguage::IsSourceFile(llvm::StringRef file_path) const {

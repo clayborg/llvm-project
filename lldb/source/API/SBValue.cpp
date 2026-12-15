@@ -9,7 +9,6 @@
 #include "lldb/API/SBValue.h"
 #include "lldb/Utility/Instrumentation.h"
 
-#include "lldb/API/SBAddress.h"
 #include "lldb/API/SBDeclaration.h"
 #include "lldb/API/SBStream.h"
 #include "lldb/API/SBTypeFilter.h"
@@ -1316,47 +1315,16 @@ lldb::SBValue SBValue::AddressOf() {
   return sb_value;
 }
 
-/// \a address, a load address of \a value, in the default address space if
-/// its address space has a flat aperture there.
-static ProcessAddress MapToDefaultAddressSpace(ValueObject &value,
-                                               const ProcessAddress &address) {
-  if (!address.IsValid() || address.IsInDefaultAddressSpace())
-    return address;
-  if (ProcessSP process_sp = value.GetProcessSP()) {
-    llvm::Expected<ProcessAddress> mapped = process_sp->PointerToLoadAddress(
-        address.GetValue(), address.GetAddressSpace());
-    if (!mapped)
-      llvm::consumeError(mapped.takeError());
-    else if (mapped->IsInDefaultAddressSpace())
-      return *mapped;
-  }
-  return address;
-}
-
 lldb::addr_t SBValue::GetLoadAddress() {
   LLDB_INSTRUMENT_VA(this);
 
-  ValueLocker locker;
-  lldb::ValueObjectSP value_sp(GetSP(locker));
-  if (value_sp) {
-    // An lldb::addr_t only names the default address space. GetProcessAddress
-    // returns an address in another one, such as AMDGPU private memory.
-    ProcessAddress address =
-        MapToDefaultAddressSpace(*value_sp, value_sp->GetLoadAddress());
-    if (address.IsInDefaultAddressSpace())
-      return address.GetValue();
-  }
-  return LLDB_INVALID_ADDRESS;
-}
-
-lldb::SBProcessAddress SBValue::GetProcessAddress() {
-  LLDB_INSTRUMENT_VA(this);
-
+  lldb::addr_t value = LLDB_INVALID_ADDRESS;
   ValueLocker locker;
   lldb::ValueObjectSP value_sp(GetSP(locker));
   if (value_sp)
-    return SBProcessAddress(value_sp->GetLoadAddress());
-  return SBProcessAddress();
+    return value_sp->GetLoadAddress();
+
+  return value;
 }
 
 lldb::SBAddress SBValue::GetAddress() {
@@ -1368,22 +1336,17 @@ lldb::SBAddress SBValue::GetAddress() {
   if (value_sp) {
     TargetSP target_sp(value_sp->GetTargetSP());
     if (target_sp) {
-      auto [address, addr_type] =
+      auto [value, addr_type] =
           value_sp->GetAddressOf(/*scalar_is_load_address=*/true);
       if (addr_type == eAddressTypeFile) {
-        // A file address is an address in the module's object file.
         ModuleSP module_sp(value_sp->GetModule());
         if (module_sp)
-          module_sp->ResolveFileAddress(address.GetValue(), addr);
+          module_sp->ResolveFileAddress(value, addr);
       } else if (addr_type == eAddressTypeLoad) {
-        // If it can actually do the resolve addr will be in the form
-        // (section,offset), otherwise it will simply be returned as
-        // (NULL, value), which only names the default address space.
-        ProcessAddress load_address =
-            MapToDefaultAddressSpace(*value_sp, address);
-        if (!target_sp->ResolveLoadAddress(load_address, addr) &&
-            load_address.IsInDefaultAddressSpace())
-          addr.SetRawAddress(load_address.GetValue());
+        // no need to check the return value on this.. if it can actually do
+        // the resolve addr will be in the form (section,offset), otherwise it
+        // will simply be returned as (NULL, value)
+        addr.SetLoadAddress(value, target_sp.get());
       }
     }
   }
@@ -1506,21 +1469,9 @@ lldb::SBWatchpoint SBValue::Watch(bool resolve_location, bool read, bool write,
     if (!IsInScope())
       return sb_watchpoint;
 
-    ProcessAddress address =
-        MapToDefaultAddressSpace(*value_sp, value_sp->GetLoadAddress());
-    if (!address.IsValid())
+    addr_t addr = GetLoadAddress();
+    if (addr == LLDB_INVALID_ADDRESS)
       return sb_watchpoint;
-    // Watchpoints watch memory in the default address space.
-    if (!address.IsInDefaultAddressSpace()) {
-      error.SetErrorString(
-          llvm::formatv("can't watch memory at {0}: watchpoints only watch the "
-                        "default address space",
-                        address)
-              .str()
-              .c_str());
-      return sb_watchpoint;
-    }
-    addr_t addr = address.GetValue();
     size_t byte_size = GetByteSize();
     if (byte_size == 0)
       return sb_watchpoint;

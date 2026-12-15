@@ -29,7 +29,7 @@ class ValueObjectConstResultCast : public ValueObjectCast {
 public:
   ValueObjectConstResultCast(ValueObject &parent, ConstString name,
                              const CompilerType &cast_type,
-                             ProcessAddress live_address = ProcessAddress());
+                             lldb::addr_t live_address = LLDB_INVALID_ADDRESS);
 
   ~ValueObjectConstResultCast() override;
 
