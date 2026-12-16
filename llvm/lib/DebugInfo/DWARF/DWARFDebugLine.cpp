@@ -11,6 +11,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/BinaryFormat/Dwarf.h"
+#include "llvm/DebugInfo/DWARF/DWARFContext.h"
 #include "llvm/DebugInfo/DWARF/DWARFDataExtractor.h"
 #include "llvm/DebugInfo/DWARF/DWARFDie.h"
 #include "llvm/DebugInfo/DWARF/DWARFFormValue.h"
@@ -112,6 +113,7 @@ void DWARFDebugLine::Prologue::clear() {
   StandardOpcodeLengths.clear();
   IncludeDirectories.clear();
   FileNames.clear();
+  FunctionNameBase.reset();
 }
 
 void DWARFDebugLine::Prologue::dump(raw_ostream &OS,
@@ -180,6 +182,8 @@ void DWARFDebugLine::Prologue::dump(raw_ostream &OS,
       }
     }
   }
+  if (FunctionNameBase)
+    OS << format("function_name_base: 0x%8.8" PRIx64 "\n", *FunctionNameBase);
 }
 
 // Parse v2-v4 directory and file tables.
@@ -467,6 +471,11 @@ Error DWARFDebugLine::Prologue::parse(
     return Error::success();
   }
 
+  // NVIDIA writes the .debug_str offset that the function_name register is
+  // relative to as 4 bytes after the file name table.
+  if (*OffsetPtr < EndPrologueOffset && EndPrologueOffset - *OffsetPtr >= 4)
+    FunctionNameBase = DebugLineData.getU32(OffsetPtr);
+
   assert(*OffsetPtr <= EndPrologueOffset);
   if (*OffsetPtr != EndPrologueOffset) {
     RecoverableErrorHandler(createStringError(
@@ -536,6 +545,24 @@ void DWARFDebugLine::Sequence::reset() {
 
 DWARFDebugLine::LineTable::LineTable() { clear(); }
 
+/// Print the inlined call that row \p RowIndex of \p LT is part of, if any.
+static void dumpInlineInfo(raw_ostream &OS, const DWARFDebugLine::LineTable &LT,
+                           uint32_t RowIndex) {
+  const DWARFDebugLine::LineTable::InlineInfo *Info = LT.getInlineInfo(RowIndex);
+  if (!Info || Info->Context == 0)
+    return;
+  OS << "                   inlined: "
+     << (Info->FunctionName.empty() ? "<no name>" : Info->FunctionName)
+     << format(" (context %" PRIu64, Info->Context);
+  if (Info->CallSiteRow) {
+    const DWARFDebugLine::Row &CallSite = LT.Rows[*Info->CallSiteRow];
+    OS << format(", called from file %u line %u column %u)\n", CallSite.File,
+                 CallSite.Line, CallSite.Column);
+  } else {
+    OS << ", not an earlier row)\n";
+  }
+}
+
 void DWARFDebugLine::LineTable::dump(raw_ostream &OS,
                                      DIDumpOptions DumpOptions) const {
   Prologue.dump(OS, DumpOptions);
@@ -543,8 +570,9 @@ void DWARFDebugLine::LineTable::dump(raw_ostream &OS,
   if (!Rows.empty()) {
     OS << '\n';
     Row::dumpTableHeader(OS, 0);
-    for (const Row &R : Rows) {
-      R.dump(OS);
+    for (uint32_t I = 0; I != Rows.size(); ++I) {
+      Rows[I].dump(OS);
+      dumpInlineInfo(OS, *this, I);
     }
   }
 
@@ -557,6 +585,7 @@ void DWARFDebugLine::LineTable::clear() {
   Prologue.clear();
   Rows.clear();
   Sequences.clear();
+  InlineRows.clear();
 }
 
 DWARFDebugLine::ParsingState::ParsingState(
@@ -568,6 +597,8 @@ void DWARFDebugLine::ParsingState::resetRowAndSequence(uint64_t Offset) {
   Row.reset(LineTable->Prologue.DefaultIsStmt);
   Sequence.reset();
   Sequence.StmtSeqOffset = Offset;
+  Context = 0;
+  FunctionName = 0;
 }
 
 void DWARFDebugLine::ParsingState::appendRowToMatrix() {
@@ -579,6 +610,7 @@ void DWARFDebugLine::ParsingState::appendRowToMatrix() {
     Sequence.FirstRowIndex = RowNumber;
   }
   LineTable->appendRow(Row);
+  appendInlineInfo(RowNumber);
   if (Row.EndSequence) {
     // Record the end of instruction sequence.
     Sequence.HighPC = Row.Address.Address;
@@ -589,6 +621,34 @@ void DWARFDebugLine::ParsingState::appendRowToMatrix() {
     Sequence.reset();
   }
   Row.postAppend();
+}
+
+void DWARFDebugLine::ParsingState::appendInlineInfo(unsigned RowNumber) {
+  std::vector<LineTable::InlineInfo> &Infos = LineTable->InlineRows;
+  // The end of a sequence is not a statement, so it has no calling context.
+  const uint64_t RowContext = Row.EndSequence ? 0 : Context;
+  const uint64_t RowFunctionName = Row.EndSequence ? 0 : FunctionName;
+  // Only keep the vector parallel to Rows once a row sets the registers.
+  if (RowContext == 0 && RowFunctionName == 0 && Infos.empty())
+    return;
+  Infos.resize(RowNumber);
+  LineTable::InlineInfo &Info = Infos.emplace_back();
+  Info.Context = RowContext;
+  Info.FunctionNameOffset = RowFunctionName;
+  if (RowContext == 0)
+    return;
+  // The context is a 1-based row number within the sequence. Only an earlier
+  // row can be the calling context.
+  if (RowContext <= RowNumber - Sequence.FirstRowIndex)
+    Info.CallSiteRow = Sequence.FirstRowIndex + RowContext - 1;
+  // Both the base and the register come from the table, so check each
+  // against the section size before adding them.
+  const uint64_t Base = LineTable->Prologue.FunctionNameBase.value_or(0);
+  if (Base < DebugStr.size() && RowFunctionName < DebugStr.size() - Base)
+    Info.FunctionName =
+        DebugStr.drop_front(Base + RowFunctionName).take_until([](char C) {
+          return C == '\0';
+        });
 }
 
 const DWARFDebugLine::LineTable *
@@ -842,6 +902,7 @@ Error DWARFDebugLine::LineTable::parse(
            Prologue.getAddressSize() == TableData.getAddressSize());
 
   ParsingState State(this, DebugLineOffset, RecoverableErrorHandler);
+  State.DebugStr = Ctx.getDWARFObj().getStrSection();
 
   *OffsetPtr = DebugLineOffset + Prologue.getLength();
   if (OS && *OffsetPtr < EndOffset) {
@@ -862,6 +923,8 @@ Error DWARFDebugLine::LineTable::parse(
       if (OS)
         State.Row.dump(*OS);
       State.appendRowToMatrix();
+      if (OS)
+        dumpInlineInfo(*OS, *this, Rows.size() - 1);
     }
   };
   while (*OffsetPtr < EndOffset) {
@@ -1020,6 +1083,24 @@ Error DWARFDebugLine::LineTable::parse(
         State.Row.Discriminator = TableData.getULEB128(Cursor);
         if (Cursor && Verbose)
           *OS << " (" << State.Row.Discriminator << ")";
+        break;
+
+      // DW_LNS_inlined_call of DWARF issue 140906.1: set the context and
+      // function_name registers.
+      case DW_LNE_NVIDIA_inlined_call:
+        State.Context = TableData.getULEB128(Cursor);
+        State.FunctionName = TableData.getULEB128(Cursor);
+        if (Cursor && Verbose)
+          *OS << format(" (context %" PRIu64 ", function_name 0x%" PRIx64 ")",
+                        State.Context, State.FunctionName);
+        break;
+
+      // DW_LNE_set_function_name of DWARF issue 140906.1: set the
+      // function_name register.
+      case DW_LNE_NVIDIA_set_function_name:
+        State.FunctionName = TableData.getULEB128(Cursor);
+        if (Cursor && Verbose)
+          *OS << format(" (0x%" PRIx64 ")", State.FunctionName);
         break;
 
       default:

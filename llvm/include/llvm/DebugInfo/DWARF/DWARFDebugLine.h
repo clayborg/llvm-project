@@ -92,6 +92,11 @@ public:
     std::vector<uint8_t> StandardOpcodeLengths;
     std::vector<DWARFFormValue> IncludeDirectories;
     std::vector<FileNameEntry> FileNames;
+    /// The .debug_str offset that the function_name register is relative to.
+    /// In DWARF issue 140906.1 (two-level line tables), function names are
+    /// relative to the start of .debug_str. NVIDIA writes this base as 4 bytes
+    /// after the file name table.
+    std::optional<uint64_t> FunctionNameBase;
 
     const dwarf::FormParams getFormParams() const { return FormParams; }
     uint16_t getVersion() const { return FormParams.Version; }
@@ -310,6 +315,40 @@ public:
     RowVector Rows;
     SequenceVector Sequences;
 
+    /// The context and function_name registers of a row, from DWARF issue
+    /// 140906.1 (two-level line tables). The table is a logical line table
+    /// with no actuals table, so each row is a logical statement. NVIDIA's
+    /// DW_LNE_NVIDIA_inlined_call and DW_LNE_NVIDIA_set_function_name set them.
+    struct InlineInfo {
+      /// The context register: the number of the row that is this row's
+      /// calling context, the statement that holds the inlined call. 0 if the
+      /// row isn't part of an inlined call. The proposal numbers the rows of
+      /// the whole table from 1; NVIDIA numbers the rows of each sequence
+      /// from 1, and so does this.
+      uint64_t Context = 0;
+      /// The function_name register: the .debug_str offset, relative to
+      /// Prologue.FunctionNameBase, of the name of the function that holds
+      /// the row.
+      uint64_t FunctionNameOffset = 0;
+      /// That function's name, if the row is part of an inlined call and the
+      /// name is in .debug_str.
+      StringRef FunctionName;
+      /// The index in Rows of the calling context's row, the call site. Set
+      /// only if Context names an earlier row of the same sequence: a
+      /// statement can't be its own calling context, and with only earlier
+      /// rows, following calling contexts always ends.
+      std::optional<uint32_t> CallSiteRow;
+    };
+    /// Parallel to Rows once a row sets the context or function_name
+    /// register, otherwise empty.
+    std::vector<InlineInfo> InlineRows;
+
+    /// The context and function_name registers of row \p RowIndex, if the
+    /// table has any.
+    const InlineInfo *getInlineInfo(uint32_t RowIndex) const {
+      return RowIndex < InlineRows.size() ? &InlineRows[RowIndex] : nullptr;
+    }
+
   private:
     uint32_t findRowInSeq(const DWARFDebugLine::Sequence &Seq,
                           object::SectionedAddress Address) const;
@@ -406,6 +445,9 @@ private:
 
     LLVM_ABI void resetRowAndSequence(uint64_t Offset);
     LLVM_ABI void appendRowToMatrix();
+    /// Record the context and function_name registers of the row just added
+    /// at \p RowNumber.
+    LLVM_ABI void appendInlineInfo(unsigned RowNumber);
 
     struct AddrOpIndexDelta {
       uint64_t AddrOffset;
@@ -444,6 +486,13 @@ private:
     struct LineTable *LineTable;
     struct Row Row;
     struct Sequence Sequence;
+    /// The context and function_name registers of DWARF issue 140906.1. They
+    /// are 0 at the start of each sequence, and only the inline opcodes change
+    /// them.
+    uint64_t Context = 0;
+    uint64_t FunctionName = 0;
+    /// The .debug_str section that function names are read from.
+    StringRef DebugStr;
 
   private:
     uint64_t LineTableOffset;
