@@ -56,11 +56,9 @@ class WatchpointAmdGpuTestCase(AmdGpuTestCaseBase):
     def get_reporting_thread(self, watchpoint):
         """Return the thread that reports the watchpoint hit. The kernel runs
         one wave, and one lane of a wave reports its hit."""
-        threads = [
-            thread
-            for thread in self.gpu_process.threads
-            if thread.GetStopReason() == lldb.eStopReasonWatchpoint
-        ]
+        threads = lldbutil.get_stopped_threads(
+            self.gpu_process, lldb.eStopReasonWatchpoint
+        )
         self.assertEqual(len(threads), 1, "one lane should report the hit")
         self.assertEqual(threads[0].GetStopReasonDataAtIndex(0), watchpoint.GetID())
         return threads[0]

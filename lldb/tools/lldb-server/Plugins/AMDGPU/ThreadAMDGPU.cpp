@@ -9,6 +9,7 @@
 #include "ProcessAMDGPU.h"
 #include "lldb/Utility/AmdDbgApiUtils.h"
 #include "lldb/lldb-enumerations.h"
+#include "llvm/ADT/bit.h"
 #include <limits>
 #include <memory>
 
@@ -47,10 +48,19 @@ bool ThreadAMDGPU::GetStopReason(ThreadStopInfo &stop_info,
     return false;
 
   // amd-dbgapi reports a watchpoint hit for the whole wave without saying
-  // which lane made the access, so only one lane of the wave reports it. If
-  // every lane reported it, LLDB would count one access once per lane.
+  // which lane made the access. One lane reports it, or LLDB would count one
+  // access once per lane: the lane that the latest resume named, since LLDB
+  // ignores a stop from a thread that it didn't let run, else the first active
+  // lane. A stopped wave can have an empty execution mask; then lane 0 does.
+  auto reports_watchpoint_hit = [this] {
+    lldb::tid_t resumed_lane = m_wave->GetResumedLaneThreadID();
+    if (resumed_lane != LLDB_INVALID_THREAD_ID)
+      return GetID() == resumed_lane;
+    uint64_t exec_mask = m_wave->GetExecMask();
+    return m_lane_id == (exec_mask ? llvm::countr_zero(exec_mask) : 0u);
+  };
   if (stop_info.reason == lldb::eStopReasonWatchpoint &&
-      GetID() != m_wave->GetWatchpointLaneThreadID()) {
+      !reports_watchpoint_hit()) {
     stop_info.reason = lldb::eStopReasonNone;
     description.clear();
   }
@@ -69,14 +79,13 @@ bool ThreadAMDGPU::GetStopReason(ThreadStopInfo &stop_info,
   return true;
 }
 
-// Data watchpoints belong to the process, see ProcessAMDGPU::SetWatchpoint().
 Status ThreadAMDGPU::SetWatchpoint(lldb::addr_t addr, size_t size,
                                    uint32_t watch_flags, bool hardware) {
-  return Status::FromErrorString("watchpoints are set on the process");
+  return Status::FromErrorString("unimplemented");
 }
 
 Status ThreadAMDGPU::RemoveWatchpoint(lldb::addr_t addr) {
-  return Status::FromErrorString("watchpoints are set on the process");
+  return Status::FromErrorString("unimplemented");
 }
 
 Status ThreadAMDGPU::SetHardwareBreakpoint(lldb::addr_t addr, size_t size) {
