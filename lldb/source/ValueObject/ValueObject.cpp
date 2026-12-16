@@ -725,7 +725,7 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
           size_t bytes_read = target->ReadMemory(
               so_addr, heap_buf_ptr->GetBytes(), bytes, error, true);
           if (error.Success()) {
-            data.SetData(data_sp);
+            data.SetData(data_sp, 0, bytes_read);
             return bytes_read;
           }
         }
@@ -754,8 +754,10 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
             error = std::move(file_error);
           }
         }
-        if (error.Success() || bytes_read > 0) {
-          data.SetData(data_sp);
+        // Keep only the bytes read: a read can stop early, such as at an
+        // unreadable page.
+        if (bytes_read > 0) {
+          data.SetData(data_sp, 0, bytes_read);
           return bytes_read;
         }
       }
