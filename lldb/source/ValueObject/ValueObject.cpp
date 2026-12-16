@@ -1737,6 +1737,64 @@ ValueObject::AddrAndType ValueObject::GetPointerValue() {
   return MapPointerToLoadAddress(GetUnmappedPointerValue());
 }
 
+/// \a address in \a address_space as \a valobj's thread sees it: an address
+/// space other than the default one, such as AMDGPU private or local memory,
+/// can name different memory in each thread.
+static ProcessAddress MakeProcessAddress(ValueObject &valobj,
+                                         lldb::addr_t address,
+                                         lldb::addr_space_t address_space) {
+  std::optional<lldb::tid_t> tid;
+  if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID) {
+    ExecutionContext exe_ctx(valobj.GetExecutionContextRef());
+    if (Thread *thread = exe_ctx.GetThreadPtr())
+      tid = thread->GetID();
+  }
+  return ProcessAddress(address, address_space, tid);
+}
+
+ValueObject::ProcessAddrAndType
+ValueObject::GetProcessAddressOf(bool scalar_is_load_address) {
+  auto [address, type] = GetAddressOf(scalar_is_load_address);
+  if (address == LLDB_INVALID_ADDRESS)
+    return {ProcessAddress(), type};
+  return {MakeProcessAddress(*this, address, GetAddressSpace()), type};
+}
+
+ValueObject::ProcessAddrAndType ValueObject::GetPointeeProcessAddress() {
+  lldb::addr_space_t address_space = GetChildAddressSpace();
+  // A pointee in the default address space is where GetPointerValue() says.
+  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID) {
+    auto [address, type] = GetPointerValue();
+    return {ProcessAddress(address), type};
+  }
+  auto [pointer, type] = GetUnmappedPointerValue();
+  if (pointer == LLDB_INVALID_ADDRESS)
+    return {ProcessAddress(), type};
+  ExecutionContext exe_ctx(GetExecutionContextRef());
+  Process *process = exe_ctx.GetProcessPtr();
+  // A null pointer points to the null address. 0 is a null pointer in the
+  // address space pointers point into by default, such as AMDGPU's generic
+  // address space; in others, such as AMDGPU private or local memory, 0 is a
+  // valid address.
+  if (pointer == 0 && process &&
+      process->GetDefaultPointeeAddressSpace() == address_space)
+    return {ProcessAddress(0), type};
+  if (!process)
+    return {MakeProcessAddress(*this, pointer, address_space), type};
+  // A pointer into an address space with a flat aperture maps to the default
+  // address space; in one without, the pointer's value is the address.
+  llvm::Expected<ProcessAddress> load_addr =
+      process->PointerToLoadAddress(pointer, address_space);
+  if (!load_addr) {
+    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), load_addr.takeError(),
+                   "Unable to map pointer to load address: {0}");
+    return {ProcessAddress(), type};
+  }
+  return {MakeProcessAddress(*this, load_addr->GetValue(),
+                             load_addr->GetAddressSpace()),
+          type};
+}
+
 static const char *ConvertBoolean(lldb::LanguageType language_type,
                                   const char *value_str) {
   if (Language *language = Language::FindPlugin(language_type))
