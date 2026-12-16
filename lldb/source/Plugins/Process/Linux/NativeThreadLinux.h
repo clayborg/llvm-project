@@ -96,6 +96,14 @@ private:
 
   void SetStoppedWithNoReason();
 
+  // TODO: Upstream, NativeThreadProtocol holds the stop info and provides
+  // ClearStopInfo (83be200f418f). Remove this copy once that change is here.
+  /// Forgets the reason and description of the thread's last stop.
+  void ClearStopInfo() {
+    m_stop_info = ThreadStopInfo();
+    m_stop_description.clear();
+  }
+
   void SetStoppedByProcessorTrace(llvm::StringRef description);
 
   void SetExited();
