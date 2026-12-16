@@ -330,15 +330,8 @@ void ThreadPlanStepRange::ClearStaleNextBranchBreakpoint() {
 
   // Another thread may have stopped the process before this thread hit
   // its breakpoint. Keep the breakpoint so this thread hits it on resume.
-  Thread &thread = GetThread();
-  if (thread.GetIsActive()) {
-    BreakpointLocationSP location = m_next_branch_bp_sp->GetLocationAtIndex(0);
-    addr_t pc = thread.GetRegisterContext()->GetPC();
-    if (thread.IsStoppedAtUnexecutedBreakpoint(pc) && location &&
-        location->GetLoadAddress() == pc)
-      return;
-  }
-  ClearNextBranchBreakpoint();
+  if (!GetThread().IsActiveAtUnexecutedBreakpoint(*m_next_branch_bp_sp))
+    ClearNextBranchBreakpoint();
 }
 
 void ThreadPlanStepRange::ClearNextBranchBreakpointExplainedStop() {

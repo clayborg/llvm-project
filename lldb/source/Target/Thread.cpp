@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "lldb/Target/Thread.h"
-#include "lldb/Breakpoint/BreakpointLocation.h"
+#include "lldb/Breakpoint/Breakpoint.h"
 #include "lldb/Core/Debugger.h"
 #include "lldb/Core/FormatEntity.h"
 #include "lldb/Core/Module.h"
@@ -624,6 +624,19 @@ void Thread::WillStop() {
     return;
 
   current_plan->WillStop();
+}
+
+bool Thread::IsActiveAtUnexecutedBreakpoint(Breakpoint &bp) {
+  if (!GetIsActive())
+    return false;
+
+  RegisterContextSP reg_ctx_sp = GetRegisterContext();
+  if (!reg_ctx_sp)
+    return false;
+
+  const addr_t pc = reg_ctx_sp->GetPC();
+  return IsStoppedAtUnexecutedBreakpoint(pc) &&
+         bp.FindLocationByAddress(Address(pc));
 }
 
 bool Thread::SetupToStepOverBreakpointIfNeeded(RunDirection direction) {
