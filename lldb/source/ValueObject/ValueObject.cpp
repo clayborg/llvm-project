@@ -646,16 +646,6 @@ bool ValueObject::GetSummaryAsCString(std::string &destination,
   return GetSummaryAsCString(GetSummaryFormat().get(), destination, options);
 }
 
-/// The value of \a pointer as an address in its pointee's address space.
-/// GetPointerValue() rejects a pointer into an address space without a flat
-/// aperture, such as AMDGPU local or private memory named by the pointer's
-/// type, so take such a pointer's value as stored.
-static ValueObject::AddrAndType GetPointeeSpaceAddress(ValueObject &pointer) {
-  return pointer.GetChildAddressSpace() == LLDB_DEFAULT_ADDRESS_SPACE_ID
-             ? pointer.GetPointerValue()
-             : pointer.GetUnmappedPointerValue();
-}
-
 bool ValueObject::IsCStringContainer(bool check_pointer) {
   CompilerType pointee_or_element_compiler_type;
   const Flags type_flags(GetTypeInfo(&pointee_or_element_compiler_type));
@@ -667,8 +657,7 @@ bool ValueObject::IsCStringContainer(bool check_pointer) {
     return true;
   if (type_flags.Test(eTypeIsArray))
     return true;
-  addr_t cstr_address = GetPointeeSpaceAddress(*this).address;
-  return (cstr_address != LLDB_INVALID_ADDRESS);
+  return GetPointeeProcessAddress().address.IsValid();
 }
 
 size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
@@ -718,10 +707,9 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
 
     // The items live in the pointee's address space for a pointer, and where
     // the array is stored for an array.
-    const lldb::addr_space_t address_space =
-        is_pointer_type ? GetChildAddressSpace() : GetAddressSpace();
-    auto [addr, addr_type] =
-        is_pointer_type ? GetPointeeSpaceAddress(*this) : GetAddressOf(true);
+    auto [address, addr_type] = is_pointer_type ? GetPointeeProcessAddress()
+                                                : GetProcessAddressOf(true);
+    lldb::addr_t addr = address.GetValue();
 
     switch (addr_type) {
     case eAddressTypeFile: {
@@ -745,27 +733,15 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
     } break;
     case eAddressTypeLoad: {
       ExecutionContext exe_ctx(GetExecutionContextRef());
-      if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID) {
+      if (!address.IsInDefaultAddressSpace()) {
         // Read items in another address space, such as AMDGPU private or local
         // memory, there, as this value's thread sees it.
         Process *process = exe_ctx.GetProcessPtr();
         if (!process)
           break;
-        llvm::Expected<ProcessAddress> load_addr =
-            process->PointerToLoadAddress(addr + offset, address_space);
-        if (!load_addr) {
-          LLDB_LOG_ERROR(GetLog(LLDBLog::Types), load_addr.takeError(),
-                         "Unable to map pointee data address: {0}");
-          break;
-        }
-        std::optional<lldb::tid_t> tid;
-        if (Thread *thread = exe_ctx.GetThreadPtr())
-          tid = thread->GetID();
         heap_buf_ptr->SetByteSize(bytes);
         size_t bytes_read = process->ReadMemory(
-            ProcessAddress(load_addr->GetValue(), load_addr->GetAddressSpace(),
-                           tid),
-            heap_buf_ptr->GetBytes(), bytes, error);
+            address + offset, heap_buf_ptr->GetBytes(), bytes, error);
         if (error.Success() || bytes_read > 0) {
           data.SetData(data_sp);
           return bytes_read;
@@ -952,7 +928,7 @@ ValueObject::ReadPointedString(lldb::WritableDataBufferSP &buffer_sp,
   const Flags type_flags(GetTypeInfo(&elem_or_pointee_compiler_type));
   if (type_flags.AnySet(eTypeIsArray | eTypeIsPointer) &&
       elem_or_pointee_compiler_type.IsCharType()) {
-    AddrAndType cstr_address;
+    ProcessAddrAndType cstr_address;
 
     size_t cstr_len = 0;
     bool capped_data = false;
@@ -967,15 +943,14 @@ ValueObject::ReadPointedString(lldb::WritableDataBufferSP &buffer_sp,
           cstr_len = max_length;
         }
       }
-      cstr_address = GetAddressOf(true);
+      cstr_address = GetProcessAddressOf(true);
     } else {
       // We have a pointer; GetPointeeData() reads in its pointee's address
       // space.
-      cstr_address = GetPointeeSpaceAddress(*this);
+      cstr_address = GetPointeeProcessAddress();
     }
 
-    if (cstr_address.address == 0 ||
-        cstr_address.address == LLDB_INVALID_ADDRESS) {
+    if (!cstr_address.address.CanBeDereferenced()) {
       if (cstr_address.type == eAddressTypeHost && is_array) {
         const char *cstr = GetDataExtractor().PeekCStr(0);
         if (cstr == nullptr) {
@@ -995,7 +970,6 @@ ValueObject::ReadPointedString(lldb::WritableDataBufferSP &buffer_sp,
       }
     }
 
-    Address cstr_so_addr(cstr_address.address);
     DataExtractor data;
     if (cstr_len > 0 && honor_array) {
       // I am using GetPointeeData() here to abstract the fact that some
