@@ -327,11 +327,17 @@ register can be written.
 LLDB writes ``RA`` as ``R20`` and then ``R21``, so a write that fails part way
 leaves ``RA`` half changed.
 
-Only the innermost frame's ``PC`` is read-only. In an outer frame, ``pc`` is a
-return address, and can be written. LLDB writes it where it is: in the thread's
-local memory if a callee saved it there, like the other registers saved there,
-or in ``RA`` if it is the return address of the innermost function, which has
-not saved it yet.
+LLDB shows a function that was inlined as a frame of its own, but the frame
+shares the registers of the function it was inlined into. So the innermost
+frame, and the frames of the functions it was inlined into, all show the
+thread's live registers, and ``PC`` is read-only in each of them. In the other
+frames, ``pc`` is a return address, and can be written. LLDB writes it where it
+is: in the thread's local memory if a callee saved it there, like the other
+registers saved there, or in ``RA`` if the callee has not saved it yet.
+
+``R1`` and its alias ``SP`` can be written only in the frames that show the
+live registers. In the other frames, LLDB computes the stack pointer from the
+frame's callee, so they cannot be written.
 
 An expression can assign a variable that lives in one register, such as an
 ``int``. A variable that lives in two registers, such as a pointer, a ``long``,

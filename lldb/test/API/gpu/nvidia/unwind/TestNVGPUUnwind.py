@@ -258,6 +258,23 @@ class TestNVGPUUnwind(NVGPUTestCaseBase):
         )
         self.assertEqual(self.read_register(thread.GetFrameAtIndex(0), "RA"), value)
 
+    def test_stack_pointer_in_an_outer_frame(self):
+        """In an outer frame, R1, the stack pointer, is the CFA of the frame's
+        callee. LLDB computes it, so a write to it fails and leaves the
+        innermost frame's stack pointer unchanged."""
+        breakpoint = self.run_to_gpu_line(
+            "unwind.cu", "// gpu breakpoint", exe_name=self.build_shared("a.out")
+        )
+        thread = self.assert_gpu_stop_at_breakpoint(breakpoint)[0]
+
+        sp = self.read_register(thread.GetFrameAtIndex(0), "R1")
+        r1 = thread.GetFrameAtIndex(1).FindRegister("R1")
+        self.assertEqual(
+            r1.GetValueAsUnsigned(), thread.GetFrameAtIndex(0).GetCFA(), "R1 of frame 1"
+        )
+        self.assertFalse(r1.SetValueFromCString("0x1234"), "writing R1 of frame 1")
+        self.assertEqual(self.read_register(thread.GetFrameAtIndex(0), "R1"), sp)
+
     def test_unwind_at_kernel_entry(self):
         """Test that a kernel stopped at its first instruction has no caller.
 

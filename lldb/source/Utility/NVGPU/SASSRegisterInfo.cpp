@@ -177,6 +177,12 @@ static constexpr void BuildRegularRange(RegisterInfoTable &infos) {
     infos[regnum::GetRegularLLDB(i)] =
         BuildRegularInfo(i, g_uniform_names[i].data() + 1);
 
+  // R1 is the stack pointer, like the SP entry. The unwinder gives a caller's
+  // stack pointer the callee's CFA only through SP's generic kind, so R1 needs
+  // it too. Lookups by generic kind still find SP, the first entry with it.
+  infos[regnum::GetRegularLLDB(regnum::SASS_SP)].kinds[eRegisterKindGeneric] =
+      LLDB_REGNUM_GENERIC_SP;
+
   infos[regnum::LLDB_RZ] = {
       "RZ",
       "R255",
