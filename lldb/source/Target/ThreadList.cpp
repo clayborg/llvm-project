@@ -12,10 +12,12 @@
 
 #include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
+#include "lldb/Target/StopInfo.h"
 #include "lldb/Target/Thread.h"
 #include "lldb/Target/ThreadList.h"
 #include "lldb/Target/ThreadPlan.h"
 #include "lldb/Target/ThreadPlanStepOverBreakpoint.h"
+#include "lldb/Target/UnixSignals.h"
 #include "lldb/Utility/LLDBAssert.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
@@ -791,6 +793,60 @@ void ThreadList::DidStop() {
     if (StateIsRunningState(thread_sp->GetState()))
       thread_sp->DidStop();
   }
+}
+
+// The event records an interrupt request, but a real stop can race it.
+// TODO: Extend the interrupt-with-reason support from #150 to client-initiated
+// interrupts so lldb-server can report target sync directly.
+static bool LooksInterrupted(Thread &thread, StopInfo &info, uint64_t sigstop,
+                             uint64_t sigint) {
+  switch (info.GetStopReason()) {
+  case eStopReasonInterrupt:
+    return true;
+  case eStopReasonSignal:
+    // Some servers report the signal they used to interrupt the process.
+    return info.GetValue() == sigstop || info.GetValue() == sigint;
+  case eStopReasonTrace:
+    // A completed user step would report eStopReasonPlanComplete.
+    return true;
+  case eStopReasonBreakpoint:
+    // An internal breakpoint can be part of an unfinished step.
+    return !thread.GetCompletedPlan() && !info.ShouldSelect();
+  default:
+    return false;
+  }
+}
+
+void ThreadList::SetTargetSyncStopInfo(const TargetSP &sync_target_sp) {
+  const UnixSignalsSP &signals_sp = m_process.GetUnixSignals();
+  const auto sigstop = signals_sp->GetSignalNumberFromName("SIGSTOP");
+  const auto sigint = signals_sp->GetSignalNumberFromName("SIGINT");
+
+  // Check every thread before changing any stop reason.
+  std::lock_guard<std::recursive_mutex> guard(GetMutex());
+  llvm::SmallVector<ThreadSP, 1> interrupted;
+  ThreadSP first_thread_that_ran_sp;
+  for (const ThreadSP &thread_sp : m_threads) {
+    // Suspended threads still carry their previous stop reasons.
+    if (thread_sp->GetTemporaryResumeState() == eStateSuspended)
+      continue;
+    if (!first_thread_that_ran_sp)
+      first_thread_that_ran_sp = thread_sp;
+    StopInfoSP info_sp = thread_sp->GetStopInfo();
+    if (!info_sp || info_sp->GetStopReason() == eStopReasonNone ||
+        info_sp->GetStopReason() == eStopReasonTargetSync)
+      continue;
+    if (!LooksInterrupted(*thread_sp, *info_sp, sigstop, sigint))
+      return;
+    interrupted.push_back(thread_sp);
+  }
+
+  // Some servers report an interrupt without identifying a thread.
+  if (interrupted.empty() && first_thread_that_ran_sp)
+    interrupted.push_back(first_thread_that_ran_sp);
+  for (const ThreadSP &thread_sp : interrupted)
+    thread_sp->SetStopInfo(
+        StopInfo::CreateStopReasonTargetSync(*thread_sp, sync_target_sp));
 }
 
 ThreadSP ThreadList::GetSelectedThread() {

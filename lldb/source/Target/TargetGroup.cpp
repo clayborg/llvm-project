@@ -8,15 +8,11 @@
 
 #include "lldb/Target/TargetGroup.h"
 #include "lldb/Core/Debugger.h"
-#include "lldb/Host/ProcessRunLock.h"
 #include "lldb/Target/Process.h"
-#include "lldb/Target/StopInfo.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Target/TargetGroupList.h"
 #include "lldb/Target/TargetList.h"
-#include "lldb/Target/Thread.h"
 #include "lldb/Target/ThreadList.h"
-#include "lldb/Target/UnixSignals.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
 #include "llvm/ADT/STLExtras.h"
@@ -225,26 +221,10 @@ static void ReportWarning(Process &process, std::string message) {
                           process.GetTarget().GetDebugger().GetID());
 }
 
-/// Process::Resume() takes the public run lock before LLDB receives the
-/// running event. During that gap, GetState() can still report eStateStopped.
-static bool IsRunLockTaken(Process &process) {
-  ProcessRunLock::ProcessRunLocker locker;
-  return !locker.TryLock(&process.GetRunLock());
-}
-
-/// Whether \p process is stopped for the user, so that a group resume can
-/// resume it. A public eStateStopped is not enough: breakpoint commands and
-/// stop hooks run after the stop is public, and can restart the process.
-static bool CountsAsStopped(Process &process) {
-  return !IsRunLockTaken(process) && process.IsStoppedForUser();
-}
-
-/// Whether a group stop must still stop this process. It may report
-/// eStateStopped while its resume, or the breakpoint commands or stop hooks
-/// of its stop, are still in progress. A process that publishes a stop is
-/// stopped.
+// A stop hook may still restart a stopped peer. Once publication begins,
+// the peer is committed to staying stopped.
 static bool NeedsToStop(Process &process) {
-  if (CountsAsStopped(process) || process.IsPublishingStop())
+  if (process.IsStoppedForUser() || process.IsPublishingStop())
     return false;
   const StateType state = process.GetState();
   return state == eStateRunning || state == eStateStepping ||
@@ -269,87 +249,12 @@ static bool IsOnPrivateStateThread(llvm::ArrayRef<ProcessSP> members) {
   });
 }
 
-/// Whether \p stop_info is what the group's interrupt looks like on
-/// \p thread, rather than a stop of the thread's own.
-static bool LooksInterrupted(Thread &thread, StopInfo &stop_info,
-                             int32_t sigstop, int32_t sigint) {
-  switch (stop_info.GetStopReason()) {
-  case eStopReasonInterrupt:
-    // A server can report the interrupt itself.
-    return true;
-  case eStopReasonSignal:
-    return stop_info.GetValue() == sigstop || stop_info.GetValue() == sigint;
-  case eStopReasonTrace:
-    // An interrupt during a step that LLDB runs for itself, such as the step
-    // over a breakpoint when a process resumes from it. Thread::GetStopInfo()
-    // reports a finished step that the user asked for as
-    // eStopReasonPlanComplete instead.
-    return true;
-  case eStopReasonBreakpoint:
-    // ShouldSelect() is false when all breakpoints at this site are internal
-    // to LLDB, such as a temporary breakpoint used for stepping. A step that
-    // finished at one keeps its stop.
-    return !thread.GetCompletedPlan() && !stop_info.ShouldSelect();
-  default:
-    return false;
-  }
-}
-
-/// Mark threads interrupted by the group as stopped in sync with
-/// \p sync_target_sp.
-///
-/// The group stops a peer with an ordinary interrupt, which the server
-/// reports as the SIGSTOP it used, so the client labels the stop: only it
-/// knows why it sent the interrupt, since an interrupt request carries no
-/// reason. The caller checks that the interrupt caused the stop.
-static void SetTargetSyncStopInfo(Process &process,
-                                  const TargetSP &sync_target_sp) {
-  const UnixSignalsSP &signals_sp = process.GetUnixSignals();
-  const int32_t sigstop = signals_sp->GetSignalNumberFromName("SIGSTOP");
-  const int32_t sigint = signals_sp->GetSignalNumberFromName("SIGINT");
-  ThreadList &threads = process.GetThreadList();
-  std::lock_guard<std::recursive_mutex> guard(threads.GetMutex());
-  // Look at every thread before changing any stop reason. If one thread
-  // stopped for a reason of its own, such as a user breakpoint, an exception
-  // or a finished step, all threads keep their reasons.
-  std::vector<ThreadSP> interrupted_threads;
-  ThreadSP first_thread_that_ran_sp;
-  for (const ThreadSP &thread_sp : threads.Threads()) {
-    // A thread that was suspended during the last resume did not run, so
-    // the interrupt did not stop it. It still carries the reason of an
-    // earlier stop.
-    if (thread_sp->GetTemporaryResumeState() == eStateSuspended)
-      continue;
-    if (!first_thread_that_ran_sp)
-      first_thread_that_ran_sp = thread_sp;
-    StopInfoSP stop_info_sp = thread_sp->GetStopInfo();
-    if (!stop_info_sp || stop_info_sp->GetStopReason() == eStopReasonNone ||
-        stop_info_sp->GetStopReason() == eStopReasonTargetSync)
-      continue;
-    if (!LooksInterrupted(*thread_sp, *stop_info_sp, sigstop, sigint))
-      return;
-    interrupted_threads.push_back(thread_sp);
-  }
-  // Some servers report an interrupt without identifying a thread. Show the
-  // reason on the first thread that ran.
-  if (interrupted_threads.empty() && first_thread_that_ran_sp)
-    interrupted_threads.push_back(first_thread_that_ran_sp);
-  for (const ThreadSP &thread_sp : interrupted_threads)
-    thread_sp->SetStopInfo(
-        StopInfo::CreateStopReasonTargetSync(*thread_sp, sync_target_sp));
-}
-
 /// Warn about the peers that did not finish stopping within their
 /// target.process.interrupt-timeout. The group leaves them running.
 static void ReportStopTimeouts(Process &initiator,
                                llvm::ArrayRef<ProcessSP> timed_out) {
   for (const ProcessSP &process_sp : timed_out) {
-    // A peer can have stopped while another thread still runs that stop's
-    // breakpoint commands or stop hooks, which can resume it. Its stop is
-    // then public and its run lock free, but it is not stopped for the user
-    // yet.
-    const bool stopped =
-        process_sp->GetState() == eStateStopped && !IsRunLockTaken(*process_sp);
+    const bool stopped = process_sp->IsStoppedAndUnlocked();
     ReportWarning(
         initiator,
         llvm::formatv(stopped ? "{0} stopped, but its breakpoint commands or "
@@ -372,8 +277,13 @@ TargetGroupWithRunControl::GetEnabledGroup(Process &process) {
   std::shared_ptr<TargetGroupWithRunControl> group_sp =
       process.GetTarget()
           .GetFirstTargetGroupOfType<TargetGroupWithRunControl>();
-  if (group_sp && group_sp->IsRunControlEnabled())
+  if (!group_sp)
+    return nullptr;
+  if (group_sp->IsRunControlEnabled())
     return group_sp;
+  std::lock_guard<std::mutex> guard(group_sp->m_run_mutex);
+  group_sp->m_pending_stops.clear();
+  group_sp->m_stops_during_resume.clear();
   return nullptr;
 }
 
@@ -405,16 +315,13 @@ void TargetGroupWithRunControl::ProcessDidRestart(Process &process) {
       GetEnabledGroup(process);
   if (!group_sp)
     return;
-  bool pending = false;
   {
     std::lock_guard<std::mutex> guard(group_sp->m_run_mutex);
-    pending =
-        group_sp->FindPendingStop(process) != group_sp->m_pending_stops.end();
+    if (group_sp->FindPendingStop(process) == group_sp->m_pending_stops.end())
+      return;
   }
-  // The interrupt that the group sent while LLDB decided this stop found the
-  // process stopped, so the process dropped it.
-  if (pending)
-    process.SendAsyncInterrupt();
+  // The process may have dropped our first interrupt while stopped.
+  process.SendAsyncInterrupt();
 }
 
 void TargetGroupWithRunControl::StopPeers(Process &initiator) {
@@ -423,16 +330,12 @@ void TargetGroupWithRunControl::StopPeers(Process &initiator) {
     return;
   {
     std::lock_guard<std::mutex> guard(m_run_mutex);
-    // Stop the group once the resume has started every process. See
-    // HandleStopsDuringResume().
-    if (IsResuming()) {
+    if (m_resuming) {
       m_stops_during_resume.push_back(initiator.shared_from_this());
       return;
     }
   }
-  // A group resume cannot start before InterruptPeers() records the peers:
-  // it refuses to start while the initiator publishes its stop, which is the
-  // case whenever ProcessDidStop() runs.
+  // The initiator is publishing its stop, so a resume cannot start here.
   InterruptPeers(initiator, members);
 }
 
@@ -440,8 +343,7 @@ void TargetGroupWithRunControl::InterruptPeers(
     Process &stopped_process, llvm::ArrayRef<ProcessSP> candidates) {
   // If the process resumed meanwhile, for example while its stop waited for
   // a group resume to end, its stop is over and the peers keep running.
-  if (stopped_process.GetState() != eStateStopped ||
-      IsRunLockTaken(stopped_process))
+  if (!stopped_process.IsStoppedAndUnlocked())
     return;
 
   const TargetSP sync_target_sp =
@@ -491,29 +393,25 @@ bool TargetGroupWithRunControl::TakePendingStop(Process &process,
     if (it == m_pending_stops.end())
       return false;
     sync_target_sp = it->sync_target_wp.lock();
-    // Until Process publishes this stop, IsPublishingStop() keeps a group
-    // resume from starting, which would skip the peer.
+    // IsPublishingStop() still blocks resumes while we label the stop.
     m_pending_stops.erase(it);
   }
-  // The peer may have stopped on its own before the interrupt arrived.
-  // Only our interrupt can justify changing its stop reason.
+  // A signal alone cannot tell us whether LLDB requested an interrupt.
   if (interrupted && sync_target_sp)
-    SetTargetSyncStopInfo(process, sync_target_sp);
+    process.GetThreadList().SetTargetSyncStopInfo(sync_target_sp);
   return true;
 }
 
 void TargetGroupWithRunControl::PrunePendingStops(
-    std::vector<ProcessSP> &timed_out, std::vector<ProcessSP> &still_stopping) {
+    llvm::ArrayRef<ProcessSP> members, std::vector<ProcessSP> &timed_out,
+    std::vector<ProcessSP> &still_stopping) {
   const auto now = std::chrono::steady_clock::now();
   llvm::erase_if(m_pending_stops, [&](const PendingStop &pending) {
-    // Forget a peer that exited, or that is stopped for the user although its
-    // stop never reached TakePendingStop().
     ProcessSP process_sp = pending.process_wp.lock();
-    if (!process_sp || !process_sp->IsAlive() || CountsAsStopped(*process_sp))
+    if (!process_sp || !llvm::is_contained(members, process_sp) ||
+        process_sp->IsStoppedForUser())
       return true;
-    // A peer that publishes its stop is about to answer the group stop in
-    // TakePendingStop(). Keep waiting for it, without a timeout or another
-    // interrupt.
+    // The stop has arrived. Give LLDB time to finish publishing it.
     if (process_sp->IsPublishingStop())
       return false;
     if (now >= pending.deadline) {
@@ -539,11 +437,10 @@ std::optional<Status> TargetGroupWithRunControl::Resume(Process &process) {
 std::optional<Status>
 TargetGroupWithRunControl::ResumeGroup(Process &initiator) {
   const std::vector<ProcessSP> members = GetResumeOrder();
-  // On a private state thread, a plug-in resumes one process on purpose.
-  // Let Process::Resume() also handle a single process, and report errors
-  // such as an attempt to resume a process that is already running.
+  // Leave plug-in operations and single-process errors to Process::Resume().
   if (IsOnPrivateStateThread(members) || members.size() < 2 ||
-      initiator.GetState() != eStateStopped || IsRunLockTaken(initiator))
+      !llvm::is_contained(members, initiator.shared_from_this()) ||
+      !initiator.IsStoppedAndUnlocked())
     return std::nullopt;
 
   std::vector<ProcessSP> timed_out;
@@ -552,27 +449,19 @@ TargetGroupWithRunControl::ResumeGroup(Process &initiator) {
   bool waiting = false;
   {
     std::lock_guard<std::mutex> guard(m_run_mutex);
-    if (IsResuming()) {
-      if (ConsumeResumePermission(initiator))
-        return std::nullopt;
+    if (m_resuming)
       return Status::FromErrorString(g_resume_refused);
-    }
-    PrunePendingStops(timed_out, still_stopping);
-    // Also refuse while a member publishes a stop. A peer that publishes its
-    // stop is not stopped for the user yet, so this resume would skip it. Any
-    // other member is about to interrupt its peers. See
-    // Process::PublishUserStop().
+    PrunePendingStops(members, timed_out, still_stopping);
+    // A publishing member may still be recording or labeling peer stops.
     waiting = !m_pending_stops.empty() ||
               llvm::any_of(members, [](const ProcessSP &process_sp) {
                 return process_sp->IsPublishingStop();
               });
     if (!waiting) {
-      m_resume_thread = std::this_thread::get_id();
-      // Resume only the processes that are stopped as this resume starts. A
-      // process that stops after that has a stop that the user has not seen
-      // yet, and stops the group when this resume ends.
+      m_resuming = true;
+      // A later stop belongs to the next user command. Don't resume past it.
       for (const ProcessSP &process_sp : members)
-        if (process_sp.get() == &initiator || CountsAsStopped(*process_sp))
+        if (process_sp.get() == &initiator || process_sp->IsStoppedForUser())
           to_resume.push_back(process_sp);
     }
   }
@@ -589,19 +478,9 @@ TargetGroupWithRunControl::ResumeGroup(Process &initiator) {
            GetTargetName(initiator.GetTarget()));
   std::vector<ProcessSP> resumed_peers;
   Status error = ResumeMembers(initiator, to_resume, resumed_peers);
-  // If the initiator failed to resume, stop the peers that this resume
-  // started.
-  FinishGroupResume(initiator,
-                    error.Fail() ? resumed_peers : std::vector<ProcessSP>());
+  FinishGroupResume(initiator, error.Fail() ? llvm::ArrayRef(resumed_peers)
+                                            : llvm::ArrayRef<ProcessSP>());
   return error;
-}
-
-bool TargetGroupWithRunControl::ConsumeResumePermission(Process &process) {
-  if (m_resume_thread != std::this_thread::get_id() ||
-      m_resuming_process_wp.lock().get() != &process)
-    return false;
-  m_resuming_process_wp.reset();
-  return true;
 }
 
 Status TargetGroupWithRunControl::ResumeMembers(
@@ -611,23 +490,11 @@ Status TargetGroupWithRunControl::ResumeMembers(
     const bool is_initiator = process_sp.get() == &initiator;
     // Skip a peer that started running since, and leave expression
     // evaluation undisturbed.
-    if (!is_initiator && (!CountsAsStopped(*process_sp) ||
+    if (!is_initiator && (!process_sp->IsStoppedForUser() ||
                           process_sp->GetModIDRef().IsRunningExpression()))
       continue;
-    // Resume through Process::Resume(), so that the process takes its run
-    // lock. It calls back into the group, and ConsumeResumePermission() lets
-    // that call through.
-    {
-      std::lock_guard<std::mutex> guard(m_run_mutex);
-      m_resuming_process_wp = process_sp;
-    }
-    Status error = process_sp->Resume();
-    {
-      // A Process::Resume() that bypassed the group, for example because the
-      // group setting changed, left the permission.
-      std::lock_guard<std::mutex> guard(m_run_mutex);
-      m_resuming_process_wp.reset();
-    }
+    // Process::Resume() would reject this as a nested group resume.
+    Status error = process_sp->ResumeSingleProcess();
     if (is_initiator) {
       if (error.Fail())
         return error;
@@ -647,10 +514,11 @@ Status TargetGroupWithRunControl::ResumeMembers(
 
 void TargetGroupWithRunControl::FinishGroupResume(
     Process &initiator, llvm::ArrayRef<ProcessSP> peers_to_stop) {
-  // The user's stops go first, so that the peers show them as the reason of
-  // the target sync.
-  HandleStopsDuringResume();
-  InterruptPeers(initiator, peers_to_stop);
+  if (!peers_to_stop.empty()) {
+    // Give user stops precedence over the rollback as the reason for a sync.
+    HandleStopsDuringResume();
+    InterruptPeers(initiator, peers_to_stop);
+  }
   // More stops can arrive while we send interrupts. Keep the resume in
   // progress until every stop has interrupted its peers, so that another
   // resume cannot start first.
@@ -660,7 +528,7 @@ void TargetGroupWithRunControl::FinishGroupResume(
     HandleStopsDuringResume();
     lock.lock();
   }
-  m_resume_thread = std::thread::id();
+  m_resuming = false;
 }
 
 void TargetGroupWithRunControl::HandleStopsDuringResume() {

@@ -364,6 +364,7 @@ class Process : public std::enable_shared_from_this<Process>,
   friend class ProcessEventData;
   friend class StopInfo;
   friend class Target;
+  friend class TargetGroupWithRunControl;
   friend class ThreadList;
   friend class MemoryCache;
 
@@ -1307,21 +1308,14 @@ public:
   /// \see lldb::StateType
   lldb::StateType GetState();
 
-  /// Return true if the last state event outside an expression was a stop,
-  /// and LLDB published it: it ran the stop's breakpoint commands and stop
-  /// hooks, which can restart the process, and told the target group about
-  /// the stop.
-  ///
-  /// Process::Resume() takes the public run lock before LLDB handles the
-  /// running event. This method can still return true in that window.
-  /// Check the run lock too before deciding whether to resume the process.
-  bool IsStoppedForUser() const {
-    return m_user_stop_state == UserStopState::Stopped;
-  }
+  /// The process reports a stop and no resume has taken the run lock.
+  /// Breakpoint commands and stop hooks may still restart it.
+  bool IsStoppedAndUnlocked();
 
-  /// Return true while LLDB tells the target group about a stop that did not
-  /// restart the process, just before it publishes the stop. See
-  /// PublishUserStop().
+  /// A peer can join a group resume only after its stop is final.
+  bool IsStoppedForUser();
+
+  /// A group resume must wait until the group has handled this stop.
   bool IsPublishingStop() const {
     return m_user_stop_state == UserStopState::Publishing;
   }
@@ -3397,27 +3391,17 @@ protected:
   std::vector<PreResumeCallbackAndBaton> m_pre_resume_actions;
   ProcessRunLock m_public_run_lock;
   ProcessRunLock m_private_run_lock;
-  /// How far LLDB got with the last stop. LLDB updates this on the thread
-  /// that handles the stop event, and a target group reads it on other
-  /// threads:
-  /// - None: the process runs, or LLDB runs the stop's breakpoint commands
-  ///   and stop hooks, which can still restart it.
-  /// - Publishing: the stop holds, and LLDB tells the target group about it.
-  /// - Stopped: LLDB published the stop.
-  enum class UserStopState { None, Publishing, Stopped };
+  // Public state can already be stopped while a stop hook can still resume us.
+  // Only the final decision to stay stopped starts publication.
+  enum class UserStopState {
+    None,       // Running or still deciding whether to stop.
+    Publishing, // The group is interrupting peers or labeling our stop.
+    Stopped,    // Eligible for a group resume once the run lock is free.
+  };
   std::atomic<UserStopState> m_user_stop_state = UserStopState::None;
-  /// Tell the target group about a stop that did not restart the process,
-  /// then publish the stop.
-  ///
-  /// While the group handles the stop, it interrupts the process's peers or,
-  /// for a peer, labels the stop, and a group resume refuses to start. A
-  /// resume that started then could leave a process stopped while the rest
-  /// of the group runs. For example, if a continue on another thread
-  /// resumed the CPU after its breakpoint, but before the group interrupted
-  /// the GPU, the GPU would then stop alone. Likewise, a resume while the GPU
-  /// labels its interrupted stop would skip the GPU, which is not stopped for
-  /// the user yet. ProcessEventData::DoOnRemoval() and Halt() both tell the
-  /// group about a stop through this.
+
+  /// Keep group resumes out until the group has seen the stop. Otherwise a
+  /// resume could skip a peer between acknowledging its stop and labeling it.
   void PublishUserStop(bool interrupted);
   bool m_currently_handling_do_on_removals;
   bool m_resume_requested; // If m_currently_handling_event or
@@ -3560,6 +3544,10 @@ protected:
   void SetAddressableBitMasks(AddressableBits bit_masks);
 
 private:
+  /// Resume this process under its public run lock. The caller has already
+  /// decided which members of the group to resume.
+  Status ResumeSingleProcess();
+
   Status DestroyImpl(bool force_kill);
 
 #ifndef NDEBUG

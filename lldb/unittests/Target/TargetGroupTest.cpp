@@ -727,6 +727,21 @@ TEST_F(TargetGroupRunControlTest, SuspendedThreadsKeepTheirEarlierStops) {
   EXPECT_EQ(eStopReasonTargetSync, interrupted_sp->GetStopReason());
 }
 
+TEST_F(TargetGroupRunControlTest, FaultWinsOverGroupInterrupt) {
+  ASSERT_TRUE(m_cpu_sp->Resume().Success());
+  auto interrupted_sp = AddThread(*m_gpu_sp, "SIGSTOP");
+  auto faulting_sp = AddThread(*m_gpu_sp, "SIGSEGV");
+  StopAndPull(*m_cpu_sp);
+  ASSERT_TRUE(WaitUntilInterrupted(*m_gpu_sp));
+
+  // Even with the interrupt flag set, a fault on another thread means the
+  // process has its own reason to stop. Leave both threads' reasons intact.
+  StopAndPull(*m_gpu_sp, /*interrupted=*/true);
+  EXPECT_EQ(eStopReasonSignal, interrupted_sp->GetStopReason());
+  EXPECT_EQ(eStopReasonSignal, faulting_sp->GetStopReason());
+  EXPECT_TRUE(m_cpu_sp->Resume().Success());
+}
+
 TEST_F(TargetGroupRunControlTest, ResumeIsRefusedWhileAPeerPublishesItsStop) {
   // The accelerator's interrupted stop is delivered on another thread, which
   // holds while it labels the stop past the accelerator's timeout. The group
@@ -792,6 +807,41 @@ TEST_F(TargetGroupRunControlTest,
   EXPECT_FALSE(m_gpu_sp->IsStoppedForUser());
 }
 
+TEST_F(TargetGroupRunControlTest, DisablingRunControlForgetsPendingStops) {
+  // The user turns run control off while the group waits for the
+  // accelerator, resumes both processes on their own, and turns run control
+  // back on. The accelerator's next stop is a stop of its own and stops the
+  // group.
+  ASSERT_TRUE(m_cpu_sp->Resume().Success());
+  StopAndPull(*m_cpu_sp);
+  ASSERT_TRUE(WaitUntilInterrupted(*m_gpu_sp));
+
+  SetRunControl(false);
+  StopAndPull(*m_gpu_sp, /*interrupted=*/true);
+  ASSERT_TRUE(m_cpu_sp->Resume().Success());
+  ASSERT_TRUE(m_gpu_sp->Resume().Success());
+  SetRunControl(true);
+
+  StopAndPull(*m_gpu_sp);
+  EXPECT_TRUE(WaitUntilInterrupted(*m_cpu_sp));
+}
+
+TEST_F(TargetGroupRunControlTest, PeerThatLeavesTheGroupNoLongerBlocksResume) {
+  // The first accelerator leaves the group while the group waits for it. The
+  // group resumes without it.
+  std::shared_ptr<GroupMemberProcess> second_gpu_sp = AddAccelerator();
+  ASSERT_TRUE(m_cpu_sp->Resume().Success());
+  StopAndPull(*m_cpu_sp);
+  ASSERT_TRUE(WaitUntilInterrupted(*second_gpu_sp));
+  StopAndPull(*second_gpu_sp, /*interrupted=*/true);
+
+  ASSERT_TRUE(m_cpu_target_sp
+                  ->GetFirstTargetGroupOfType<TargetGroupCPUAndAccelerators>()
+                  ->RemoveTarget(m_gpu_target_sp));
+  EXPECT_TRUE(m_cpu_sp->Resume().Success());
+  EXPECT_EQ("", GetNextWarning());
+}
+
 TEST_F(TargetGroupRunControlTest, PeerThatStopsOnItsOwnKeepsItsStopReason) {
   // Two accelerators stop at the same time. The first one's stop interrupts
   // the CPU and the second accelerator, whose own stop then arrives. Its
@@ -842,6 +892,9 @@ TEST_F(TargetGroupRunControlTest,
   Status error;
   std::thread resume_thread([&] { error = m_cpu_sp->Resume(); });
   const bool in_resume = WaitFor([&] { return m_gpu_sp->in_resume.load(); });
+  // The run lock is already taken, even though no running event has arrived.
+  EXPECT_EQ(eStateStopped, m_gpu_sp->GetPublicState());
+  EXPECT_FALSE(m_gpu_sp->IsStoppedForUser());
   const int resume_count = second_gpu_sp->resume_count;
   StopAndPull(*second_gpu_sp);
   gate.set_value();
@@ -876,4 +929,24 @@ TEST_F(TargetGroupRunControlTest, FailedResumeInterruptsOnlyThePeersItResumed) {
 
   StopAndPull(*m_gpu_sp, /*interrupted=*/true);
   EXPECT_TRUE(m_cpu_sp->Resume().Success());
+}
+
+TEST_F(TargetGroupRunControlTest, CallbackCannotStartANestedGroupResume) {
+  // The GPU resumes first. Its callback tries to start the still-stopped CPU.
+  struct Callback {
+    Process &cpu;
+    Status result;
+  } callback{*m_cpu_sp, {}};
+  m_gpu_sp->AddPreResumeAction(
+      [](void *baton) {
+        auto &callback = *static_cast<Callback *>(baton);
+        callback.result = callback.cpu.Resume();
+        return true;
+      },
+      &callback);
+
+  EXPECT_TRUE(m_cpu_sp->Resume().Success());
+  ExpectResumeRefused(callback.result);
+  EXPECT_EQ(1, m_gpu_sp->resume_count.load());
+  EXPECT_EQ(1, m_cpu_sp->resume_count.load());
 }

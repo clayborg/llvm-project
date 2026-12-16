@@ -1311,6 +1311,18 @@ StateType Process::GetState() {
     return m_public_state.GetValue();
 }
 
+bool Process::IsStoppedAndUnlocked() {
+  // Resume takes the run lock before the running event updates GetState().
+  ProcessRunLock::ProcessRunLocker locker;
+  return GetState() == eStateStopped && locker.TryLock(&GetRunLock());
+}
+
+bool Process::IsStoppedForUser() {
+  ProcessRunLock::ProcessRunLocker locker;
+  return locker.TryLock(&GetRunLock()) &&
+         m_user_stop_state == UserStopState::Stopped;
+}
+
 void Process::SetPublicState(StateType new_state, bool restarted) {
   const bool new_state_is_stopped = StateIsStoppedState(new_state, false);
   if (new_state_is_stopped) {
@@ -1352,11 +1364,12 @@ void Process::SetPublicState(StateType new_state, bool restarted) {
 }
 
 Status Process::Resume() {
-  // Ask the group before taking the run lock. The group calls Resume()
-  // again for this process, and that call needs to take the lock itself.
   if (std::optional<Status> status = TargetGroupWithRunControl::Resume(*this))
     return std::move(*status);
+  return ResumeSingleProcess();
+}
 
+Status Process::ResumeSingleProcess() {
   Log *log(GetLog(LLDBLog::State | LLDBLog::Process));
   LLDB_LOGF(log, "(plugin = %s) -- locking run lock", GetPluginName().data());
   if (!m_public_run_lock.SetRunning()) {
