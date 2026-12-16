@@ -13,7 +13,6 @@
 #include "lldb/Symbol/Type.h"
 #include "lldb/Symbol/Variable.h"
 #include "lldb/Target/ExecutionContext.h"
-#include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
 #include "lldb/Target/StackFrame.h"
 #include "lldb/Target/Target.h"
@@ -505,24 +504,20 @@ public:
         return;
       }
     } else {
-      lldb::addr_t addr_of_valobj =
-          valobj_sp->GetAddressOf(/*scalar_is_load_address=*/false).address;
-      // The expression can only address memory in the default address space
-      // (0 is DW_ASPACE_LLVM_none). For a variable in another address space,
-      // such as AMDGPU private or local memory, give it a pointer to a view of
-      // the variable that reads the variable's memory in its address space.
-      const std::optional<uint64_t> address_space_id =
-          valobj_sp->GetValue().GetAddressSpaceId();
+      const ProcessAddress address =
+          valobj_sp->GetProcessAddressOf(/*scalar_is_load_address=*/false)
+              .address;
+      lldb::addr_t addr_of_valobj = address.GetValue();
+      // The expression can only address memory in the default address space.
+      // For a variable in another address space, such as AMDGPU private or
+      // local memory, give it a pointer to a view of the variable that reads
+      // the variable's memory in its address space.
       const uint64_t byte_size =
           llvm::expectedToOptional(GetByteSize(scope)).value_or(0);
-      if (addr_of_valobj != LLDB_INVALID_ADDRESS && byte_size != 0 &&
-          address_space_id && *address_space_id != 0) {
-        std::optional<lldb::tid_t> tid;
-        if (lldb::ThreadSP thread_sp = valobj_sp->GetThreadSP())
-          tid = thread_sp->GetID();
-        ProcessAddress target(addr_of_valobj, *address_space_id, tid);
+      if (address.IsValid() && !address.IsInDefaultAddressSpace() &&
+          byte_size != 0) {
         llvm::Expected<lldb::addr_t> alias_or_error =
-            map.MallocAlias(target, byte_size);
+            map.MallocAlias(address, byte_size);
         if (!alias_or_error) {
           err = Status::FromErrorStringWithFormat(
               "couldn't map %s for the expression: %s", GetName().AsCString(),

@@ -9,8 +9,8 @@
 #ifndef LLDB_EXPRESSION_IRMEMORYMAP_H
 #define LLDB_EXPRESSION_IRMEMORYMAP_H
 
-#include "lldb/Target/Process.h"
 #include "lldb/Utility/DataBufferHeap.h"
+#include "lldb/Utility/ProcessAddress.h"
 #include "lldb/Utility/UserID.h"
 #include "lldb/lldb-public.h"
 #include "llvm/Support/Error.h"
