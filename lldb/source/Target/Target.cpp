@@ -2172,6 +2172,34 @@ size_t Target::ReadMemory(const Address &addr, void *dst, size_t dst_len,
   return 0;
 }
 
+/// \a addr as an Address, if an Address can name it: an address in the default
+/// address space, or in a section \a target loaded in another address space.
+/// An Address has no thread, so a thread specific address is never one.
+static std::optional<Address> GetAddressFor(Target &target,
+                                            const ProcessAddress &addr) {
+  Address so_addr;
+  if (addr.IsInDefaultAddressSpace()) {
+    so_addr.SetLoadAddress(addr.GetValue(), &target);
+    return so_addr;
+  }
+  if (!addr.GetThreadID() && target.ResolveLoadAddress(addr, so_addr))
+    return so_addr;
+  return std::nullopt;
+}
+
+size_t Target::ReadMemory(const ProcessAddress &addr, void *dst, size_t dst_len,
+                          Status &error, bool force_live_memory) {
+  if (std::optional<Address> so_addr = GetAddressFor(*this, addr))
+    return ReadMemory(*so_addr, dst, dst_len, error, force_live_memory);
+  if (!ProcessIsValid()) {
+    error = Status::FromErrorStringWithFormatv(
+        "can't read memory at {0:x} in address space {1} without a process",
+        addr.GetValue(), addr.GetAddressSpace());
+    return 0;
+  }
+  return m_process_sp->ReadMemory(addr, dst, dst_len, error);
+}
+
 size_t Target::ReadCStringFromMemory(const Address &addr, std::string &out_str,
                                      Status &error, bool force_live_memory) {
   char buf[256];

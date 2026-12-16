@@ -1226,6 +1226,14 @@ public:
                             lldb::addr_t *load_addr_ptr = nullptr,
                             bool *did_read_live_memory = nullptr);
 
+  /// Read memory at \a addr, in its address space and as its thread sees it.
+  /// An address an Address can name, one in the default address space or in a
+  /// section loaded in another address space, is read as that Address above,
+  /// file cache included. Any other address, such as one in AMDGPU private or
+  /// local memory, is read from the process.
+  size_t ReadMemory(const ProcessAddress &addr, void *dst, size_t dst_len,
+                    Status &error, bool force_live_memory = false);
+
   size_t ReadCStringFromMemory(const Address &addr, std::string &out_str,
                                Status &error, bool force_live_memory = false);
 

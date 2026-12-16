@@ -733,27 +733,13 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
     } break;
     case eAddressTypeLoad: {
       ExecutionContext exe_ctx(GetExecutionContextRef());
-      if (!address.IsInDefaultAddressSpace()) {
-        // Read items in another address space, such as AMDGPU private or local
-        // memory, there, as this value's thread sees it.
-        Process *process = exe_ctx.GetProcessPtr();
-        if (!process)
-          break;
-        heap_buf_ptr->SetByteSize(bytes);
-        size_t bytes_read = process->ReadMemory(
-            address + offset, heap_buf_ptr->GetBytes(), bytes, error);
-        if (error.Success() || bytes_read > 0) {
-          data.SetData(data_sp);
-          return bytes_read;
-        }
-        break;
-      }
       if (Target *target = exe_ctx.GetTargetPtr()) {
         heap_buf_ptr->SetByteSize(bytes);
-        Address target_addr;
-        target_addr.SetLoadAddress(addr + offset, target);
+        // The items are read in their address space, such as AMDGPU private or
+        // local memory, as this value's thread sees it.
+        const ProcessAddress items_address = address + offset;
         size_t bytes_read =
-            target->ReadMemory(target_addr, heap_buf_ptr->GetBytes(), bytes,
+            target->ReadMemory(items_address, heap_buf_ptr->GetBytes(), bytes,
                                error, /*force_live_memory=*/true);
         if (!error.Success()) {
           // The live read failed. Fall back to the object file's read-only
@@ -761,7 +747,7 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
           // fails too.
           Status file_error;
           size_t file_bytes_read =
-              target->ReadMemory(target_addr, heap_buf_ptr->GetBytes(), bytes,
+              target->ReadMemory(items_address, heap_buf_ptr->GetBytes(), bytes,
                                  file_error, /*force_live_memory=*/false);
           if (file_error.Success() || file_bytes_read > 0) {
             bytes_read = file_bytes_read;
