@@ -834,7 +834,7 @@ TEST_F(TargetGroupRunControlTest,
        PeerThatStopsDuringAResumeIsNotResumedAndStopsTheGroup) {
   // A second accelerator runs on its own before the group resume, and stops
   // while the group resume holds in the first accelerator's resume. Its stop
-  // waits for the resume to end, then interrupts the others.
+  // interrupts the others when the resume ends.
   std::shared_ptr<GroupMemberProcess> second_gpu_sp = AddAccelerator();
   ResumeAlone(*second_gpu_sp);
   std::promise<void> gate;
@@ -843,18 +843,10 @@ TEST_F(TargetGroupRunControlTest,
   std::thread resume_thread([&] { error = m_cpu_sp->Resume(); });
   const bool in_resume = WaitFor([&] { return m_gpu_sp->in_resume.load(); });
   const int resume_count = second_gpu_sp->resume_count;
-  second_gpu_sp->DeliverStop();
-  std::thread second_gpu_thread(
-      [&] { PullEventsUntilStopped(*second_gpu_sp); });
-  // Give the stop time to reach the group.
-  const bool second_stopped =
-      WaitFor([&] { return second_gpu_sp->GetPublicState() == eStateStopped; });
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  StopAndPull(*second_gpu_sp);
   gate.set_value();
   resume_thread.join();
-  second_gpu_thread.join();
   ASSERT_TRUE(in_resume);
-  ASSERT_TRUE(second_stopped);
 
   ASSERT_TRUE(WaitUntilInterrupted(*m_cpu_sp));
   ASSERT_TRUE(WaitUntilInterrupted(*m_gpu_sp));
@@ -866,40 +858,18 @@ TEST_F(TargetGroupRunControlTest,
   EXPECT_TRUE(second_gpu_sp->IsStoppedForUser());
 }
 
-TEST_F(TargetGroupRunControlTest, StopDuringAShortResumeStopsTheGroup) {
-  // The accelerator stops while the group resume holds in the CPU's resume
-  // for a moment. Its stop waits for the resume to end, then interrupts the
-  // CPU.
-  std::promise<void> gate;
-  m_cpu_sp->resume_gate = gate.get_future().share();
-  Status error;
-  std::thread resume_thread([&] { error = m_cpu_sp->Resume(); });
-  const bool in_resume = WaitFor([&] { return m_cpu_sp->in_resume.load(); });
-  m_gpu_sp->DeliverStop();
-  std::thread gpu_thread([this] { PullEventsUntilStopped(*m_gpu_sp); });
-  const bool gpu_stopped =
-      WaitFor([&] { return m_gpu_sp->GetPublicState() == eStateStopped; });
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  gate.set_value();
-  resume_thread.join();
-  gpu_thread.join();
-  ASSERT_TRUE(in_resume);
-  ASSERT_TRUE(gpu_stopped);
-
-  ASSERT_TRUE(WaitUntilInterrupted(*m_cpu_sp));
-  StopAndPull(*m_cpu_sp, /*interrupted=*/true);
-  EXPECT_TRUE(error.Success());
-  EXPECT_EQ("", GetNextWarning());
-}
-
-TEST_F(TargetGroupRunControlTest, FailedResumeInterruptsThePeersItResumed) {
+TEST_F(TargetGroupRunControlTest, FailedResumeInterruptsOnlyThePeersItResumed) {
   // The CPU, which resumes last, fails to resume after the accelerator
   // resumed. The group interrupts the accelerator again, and refuses a resume
-  // until the accelerator has stopped.
+  // until the accelerator has stopped. A second accelerator that already ran
+  // on its own keeps running.
+  std::shared_ptr<GroupMemberProcess> second_gpu_sp = AddAccelerator();
+  ResumeAlone(*second_gpu_sp);
   m_cpu_sp->fail_resume = true;
   Status error = m_cpu_sp->Resume();
   EXPECT_STREQ("the process does not resume", error.AsCString());
   ASSERT_TRUE(WaitUntilInterrupted(*m_gpu_sp));
+  EXPECT_FALSE(WasInterrupted(*second_gpu_sp));
 
   m_cpu_sp->fail_resume = false;
   ExpectResumeRefused(m_cpu_sp->Resume());

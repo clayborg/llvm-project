@@ -11,12 +11,12 @@
 
 #include "lldb/Utility/Status.h"
 #include "lldb/lldb-forward.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ExtensibleRTTI.h"
 
 #include <chrono>
-#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -95,26 +95,36 @@ private:
   std::vector<Entry> m_entries;
 };
 
-/// Coordinate stops and asynchronous resumes across a group of processes.
+/// Coordinate stops and asynchronous resumes across a group of processes,
+/// such as a CPU process and its GPU processes.
 ///
-/// When a process stops for the user, the thread handling the event
-/// interrupts the other running processes (its peers) and returns. Each peer
-/// stops on its own, and a peer that stopped only for the interrupt reports
-/// a target sync stop. Until each peer has stopped, or reached its own
-/// target.process.interrupt-timeout, Process::Resume() fails for every
-/// process of the group. LLDB warns about a peer that times out and leaves it
-/// running. If a breakpoint's auto-continue restarts a peer that the group
-/// waits for, the group interrupts it again.
+/// Group stops. When a process stops for the user, ProcessDidStop()
+/// interrupts the other running processes of the group (its peers) and
+/// returns without waiting for them. The group records each interrupted peer
+/// as a pending stop until the peer's stop arrives. A peer that stopped only
+/// because of the interrupt reports a target sync stop, which names the
+/// target that stopped first.
 ///
-/// Process::Resume() requests a resume for each eligible stopped process.
-/// It returns without waiting for running events. Process::ResumeSynchronous()
-/// still resumes and waits for just one process.
+/// Group resumes. Process::Resume() of any process resumes every stopped
+/// process of the group, in GetResumeOrder(), and returns without waiting for
+/// running events. Until every pending peer has stopped, a resume is
+/// refused, so that the user cannot resume part of the group by accident. A
+/// peer that doesn't stop within its target.process.interrupt-timeout no
+/// longer holds up a resume: the next resume warns about it and leaves it
+/// running. Process::ResumeSynchronous() still resumes and waits for just one
+/// process.
 ///
-/// While a group resume runs, any other resume of a process in the group
-/// fails, even one that a callback makes on the resume's own thread. A
-/// group resume resumes only the processes that are stopped as it starts. A
-/// stop delivered on another thread during the resume waits for the resume to
-/// end, then stops the group.
+/// Stops and resumes arrive on different threads, so they can overlap:
+/// - a resume refuses to start while a process tells the group about its
+///   stop (see Process::IsPublishingStop()).
+/// - while a group resume runs, any other resume of a process in the group
+///   fails, even one that a callback makes on the resume's own thread.
+/// - a process can still stop during a group resume. The group stops its
+///   peers once the resume has started every process. See
+///   HandleStopsDuringResume().
+/// - if the resume fails, it interrupts the peers that it started.
+/// - if a breakpoint's auto-continue restarts a peer that the group waits
+///   for, the group interrupts it again.
 ///
 /// The group leaves expression evaluation to the process running it.
 /// Calls from a private state thread affect only that process. Stops that
@@ -128,12 +138,14 @@ public:
   static char ID;
 
   /// Called when a stop of \p process is for the user and will not restart,
-  /// while \p process publishes the stop (see Process::IsPublishingStop()).
-  /// \p interrupted tells whether an interrupt caused the stop. Interrupt the
-  /// running peers of \p process without waiting for them. Ignore the
-  /// initial stop on launch, attach or connect, the stop of a peer that a
-  /// group stop interrupted, and stops that another operation handles
-  /// through its own listener.
+  /// while \p process publishes the stop (see Process::PublishUserStop()).
+  /// \p interrupted tells whether an interrupt caused the stop.
+  ///
+  /// If the group waits for \p process, the stop answers the group's
+  /// interrupt (see TakePendingStop()). Otherwise, stop the group: interrupt
+  /// the running peers of \p process without waiting for them. Ignore the
+  /// initial stop on launch, attach or connect, and stops that another
+  /// operation, such as an expression, handles through its own listener.
   static void ProcessDidStop(Process &process, bool interrupted);
 
   /// Called when a stop of \p process restarted it, for example after a
@@ -164,47 +176,6 @@ protected:
   virtual std::vector<lldb::ProcessSP> GetResumeOrder() const = 0;
 
 private:
-  /// The group of \p process, if its run control is enabled right now.
-  static std::shared_ptr<TargetGroupWithRunControl>
-  GetEnabledGroup(Process &process);
-
-  /// Whether the calling thread is the private state thread of a process of
-  /// the group.
-  bool IsOnPrivateStateThread() const;
-
-  /// Stop the group for \p initiator, once no group resume runs on another
-  /// thread. A stop during a group resume on this thread is left to that
-  /// resume.
-  void StopPeers(Process &initiator);
-  /// Interrupt the running peers of \p initiator and put them in
-  /// m_pending_stops.
-  void InterruptPeers(Process &initiator);
-  /// If a group stop waits for \p process, forget it, label the stop as a
-  /// target sync if \p interrupted, and return true.
-  bool TakePendingStop(Process &process, bool interrupted);
-  /// Forget the pending peers that stopped or exited. Move the ones that
-  /// timed out to \p timed_out, and add the others to \p still_stopping. The
-  /// caller holds m_run_mutex.
-  void UpdatePendingStops(std::vector<lldb::ProcessSP> &timed_out,
-                          std::vector<lldb::ProcessSP> &still_stopping);
-  /// Resume the group for \p initiator. See Resume().
-  std::optional<Status> ResumeGroup(Process &initiator);
-  /// End the group resume and wake the threads that wait for it.
-  void EndResume();
-
-  /// Notified when a group resume ends. A stop delivered on another thread
-  /// waits on it before it stops the group.
-  std::condition_variable m_run_cv;
-  /// Protects the members below. Under it, only read process state that
-  /// cannot call back into the group. Release it before resuming,
-  /// interrupting or labeling a process.
-  std::mutex m_run_mutex;
-  /// Whether a group resume is in progress, and the thread that runs it.
-  bool m_resume_in_progress = false;
-  std::thread::id m_resume_thread;
-  /// Process::Resume() calls back into the group. Allow that call once for
-  /// this process, then clear it before any callbacks can run.
-  lldb::ProcessWP m_resuming_process_wp;
   /// A peer that a group stop interrupted and whose stop has not arrived yet.
   struct PendingStop {
     lldb::ProcessWP process_wp;
@@ -213,7 +184,107 @@ private:
     /// When the group gives up on the peer.
     std::chrono::steady_clock::time_point deadline;
   };
+
+  /// The group of \p process, if its run control is enabled right now.
+  static std::shared_ptr<TargetGroupWithRunControl>
+  GetEnabledGroup(Process &process);
+
+  // Group stops.
+
+  /// Stop the group for \p initiator, which stopped for the user. This only
+  /// decides when: during a group resume, the stop waits in
+  /// m_stops_during_resume (see HandleStopsDuringResume()). Otherwise, call
+  /// InterruptPeers() right away.
+  void StopPeers(Process &initiator);
+  /// Interrupt the running processes of \p candidates, other than \p
+  /// stopped_process, and record them in m_pending_stops, so that a resume
+  /// waits for them. Their stops show \p stopped_process as the reason of the
+  /// target sync. Besides StopPeers(), the end of a group resume calls this:
+  /// for the stops during the resume, and to stop again only the peers that
+  /// a failed resume started.
+  void InterruptPeers(Process &stopped_process,
+                      llvm::ArrayRef<lldb::ProcessSP> candidates);
+
+  // Pending stops. A pending stop is a peer that the group interrupted and
+  // still waits for. For example, the CPU stops at a breakpoint and the group
+  // interrupts the GPU. Until the GPU's stop arrives, a resume is refused.
+  // When it arrives, it is labeled as a target sync with the CPU. The caller
+  // holds m_run_mutex, except for TakePendingStop().
+
+  /// The pending stop of \p process, or m_pending_stops.end(). The group
+  /// records at most one per process. For example, when the CPU and the
+  /// first GPU stop at once, the GPU's group stop leaves alone a second GPU
+  /// that the CPU's group stop already interrupted.
+  std::vector<PendingStop>::iterator FindPendingStop(Process &process);
+  /// Called when the stop of \p process arrives. Return true if the group
+  /// waits for \p process: the stop then answers the group stop instead of
+  /// starting another one. Forget the pending stop, and label the stop as a
+  /// target sync if \p interrupted. For example, the GPU's interrupted stop
+  /// after the CPU's breakpoint is a target sync. If the GPU hit a breakpoint
+  /// of its own before the interrupt arrived, it keeps the breakpoint as its
+  /// reason, and still doesn't stop the group a second time.
+  bool TakePendingStop(Process &process, bool interrupted);
+  /// Called when a resume starts, to find out whether the group still waits
+  /// for a peer. Forget the pending stops that no longer hold up the resume:
+  /// the peer stopped or exited, or reached its interrupt timeout, which
+  /// also adds it to \p timed_out for a warning. Add the peers that the group
+  /// still waits for to \p still_stopping, so that the refused resume
+  /// interrupts them again, in case one missed its interrupt.
+  void PrunePendingStops(std::vector<lldb::ProcessSP> &timed_out,
+                         std::vector<lldb::ProcessSP> &still_stopping);
+
+  // Group resumes.
+
+  /// Resume the group for \p initiator. See Resume().
+  std::optional<Status> ResumeGroup(Process &initiator);
+  /// Whether a group resume is in progress. The caller holds m_run_mutex.
+  bool IsResuming() const { return m_resume_thread != std::thread::id(); }
+  /// Return true, once, if this thread runs the group resume and is resuming
+  /// \p process through Process::Resume(). For example, the group resumes
+  /// the GPU with Process::Resume(), which calls back into Resume(): this
+  /// lets that call resume the GPU on its own, instead of refusing it as a
+  /// second group resume. Any other call, such as a callback's, is refused.
+  /// The caller holds m_run_mutex.
+  bool ConsumeResumePermission(Process &process);
+  /// Resume \p to_resume in order, skipping the peers that are no longer
+  /// stopped or that evaluate an expression. Add the peers that resumed to
+  /// \p resumed_peers.
+  ///
+  /// \return
+  ///     The error if \p initiator fails to resume.
+  Status ResumeMembers(Process &initiator,
+                       llvm::ArrayRef<lldb::ProcessSP> to_resume,
+                       std::vector<lldb::ProcessSP> &resumed_peers);
+  /// Called once the group resume has started every process that it can.
+  /// Stop the group for the stops during the resume, interrupt \p
+  /// peers_to_stop, and end the resume. Until then, the resume stays in
+  /// progress, so another resume cannot start before the group stops.
+  void FinishGroupResume(Process &initiator,
+                         llvm::ArrayRef<lldb::ProcessSP> peers_to_stop);
+  /// Stop the group for each process that stopped during the group resume.
+  /// A group resume refuses other resumes, but a process can still stop. For
+  /// example, the group resumes the GPU first, and the GPU hits a breakpoint
+  /// while the group still resumes the CPU. Interrupting the peers right away
+  /// would find the CPU still stopped and leave it alone, and the resume
+  /// would then start it, leaving the GPU stopped alone. Once the resume has
+  /// started every process, the interrupt reaches the CPU.
+  void HandleStopsDuringResume();
+
+  /// Protects the members below. Under it, only read process state that
+  /// cannot call back into the group. Release it before resuming,
+  /// interrupting or labeling a process.
+  std::mutex m_run_mutex;
+  /// The thread that runs a group resume, if one is in progress.
+  std::thread::id m_resume_thread;
+  /// The process that the group resume is resuming through
+  /// Process::Resume(). See ConsumeResumePermission().
+  lldb::ProcessWP m_resuming_process_wp;
+  /// The peers that the group interrupted and still waits for. A resume is
+  /// refused while one is here.
   std::vector<PendingStop> m_pending_stops;
+  /// The processes that stopped for the user during a group resume. See
+  /// HandleStopsDuringResume().
+  std::vector<lldb::ProcessWP> m_stops_during_resume;
 };
 
 /// A group that accepts a CPU target as its first member, followed by
