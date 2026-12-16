@@ -138,25 +138,51 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
 
     @skipIfRemote
     def test_wave0_address_of(self):
-        """&x is a generic address that reads x back, as a pointer to x does."""
+        """&x points into the address space x is in, at x's address there, and
+        a cast of it still points to x."""
         gpu_target, gpu_process = self.load_core()
         wave = self.get_wave(gpu_process, 0)
         gpu_process.SetSelectedThread(wave)
         frame = wave.GetFrameAtIndex(0)
-        for array, index, expected in [("thread_array", 2, 2), ("shared_array", 5, 5)]:
-            address = frame.FindVariable(array).GetChildAtIndex(index).AddressOf()
+        error = lldb.SBError()
+        uchar_ptr = gpu_target.GetBasicType(
+            lldb.eBasicTypeUnsignedChar
+        ).GetPointerType()
+        for array, index, space_name, expected in [
+            ("thread_array", 2, "private_lane", 2),
+            ("shared_array", 5, "local", 5),
+        ]:
+            space = gpu_process.GetAddressSpaceID(space_name, error)
+            self.assertSuccess(error, f"{space_name} address space")
+            element = frame.FindVariable(array).GetChildAtIndex(index)
+            address = element.AddressOf()
             self.assertSuccess(address.GetError(), f"&{array}[{index}]")
-            self.assertEqual(address.Dereference().GetValueAsSigned(), expected)
-            error = lldb.SBError()
-            generic = gpu_process.GetAddressSpaceID("generic", error)
-            self.assertSuccess(error, "generic address space")
-            data = gpu_process.ReadMemory(
-                lldb.SBProcessAddress(address.GetValueAsUnsigned(), generic, wave),
-                4,
-                error,
+            self.assertEqual(
+                address.GetTypeName(),
+                f"__attribute__((address_space({space}))) int *",
+                f"&{array}[{index}]",
             )
-            self.assertSuccess(error, f"read &{array}[{index}] as generic")
-            self.assertEqual(int.from_bytes(data, "little"), expected)
+            self.assertEqual(
+                address.GetValueAsUnsigned(),
+                element.GetLoadAddress(),
+                f"&{array}[{index}]",
+            )
+            self.assertEqual(
+                address.Dereference().GetValueAsSigned(),
+                expected,
+                f"*&{array}[{index}]",
+            )
+            cast = address.Cast(uchar_ptr)
+            self.assertEqual(
+                cast.GetTypeName(),
+                f"__attribute__((address_space({space}))) unsigned char *",
+                f"(uchar *)&{array}[{index}]",
+            )
+            pointee = cast.Dereference()
+            self.assertSuccess(pointee.GetError(), f"*(uchar *)&{array}[{index}]")
+            self.assertEqual(
+                pointee.GetValueAsUnsigned(), expected, f"*(uchar *)&{array}[{index}]"
+            )
 
     @skipIfRemote
     def test_wave0_shared_struct(self):

@@ -328,7 +328,7 @@ protected:
 
   PacketResult Handle_QMemTags(StringExtractorGDBRemote &packet);
 
-  PacketResult Handle_qConvertAddressSpace(StringExtractorGDBRemote &packet);
+  
 
   PacketResult Handle_T(StringExtractorGDBRemote &packet);
 

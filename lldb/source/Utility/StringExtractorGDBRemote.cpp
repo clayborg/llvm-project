@@ -184,8 +184,6 @@ StringExtractorGDBRemote::GetServerPacketType() const {
     case 'C':
       if (packet_size == 2)
         return eServerPacketType_qC;
-      if (PACKET_STARTS_WITH("qConvertAddressSpace:"))
-        return eServerPacketType_qConvertAddressSpace;
       break;
 
     case 'E':
