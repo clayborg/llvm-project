@@ -103,19 +103,18 @@ private:
 /// a target sync stop. Until each peer has stopped, or reached its own
 /// target.process.interrupt-timeout, Process::Resume() fails for every
 /// process of the group. LLDB warns about a peer that times out and leaves it
-/// running.
+/// running. If a breakpoint's auto-continue restarts a peer that the group
+/// waits for, the group interrupts it again.
 ///
 /// Process::Resume() requests a resume for each eligible stopped process.
 /// It returns without waiting for running events. Process::ResumeSynchronous()
 /// still resumes and waits for just one process.
 ///
 /// While a group resume runs, any other resume of a process in the group
-/// fails, even one that a callback makes on the resume's own thread.
-/// Resumes that bypass Process::Resume(), such as a breakpoint's
-/// auto-continue, still happen; a refused resume interrupts such a peer
-/// again. A group resume resumes only the processes that are stopped as it
-/// starts. A stop delivered on another thread during the resume waits for
-/// the resume to end, then stops the group.
+/// fails, even one that a callback makes on the resume's own thread. A
+/// group resume resumes only the processes that are stopped as it starts. A
+/// stop delivered on another thread during the resume waits for the resume to
+/// end, then stops the group.
 ///
 /// The group leaves expression evaluation to the process running it.
 /// Calls from a private state thread affect only that process. Stops that
@@ -128,13 +127,19 @@ class TargetGroupWithRunControl
 public:
   static char ID;
 
-  /// Called once a stop of \p process is for the user and will not restart.
+  /// Called when a stop of \p process is for the user and will not restart,
+  /// while \p process publishes the stop (see Process::IsPublishingStop()).
   /// \p interrupted tells whether an interrupt caused the stop. Interrupt the
   /// running peers of \p process without waiting for them. Ignore the
   /// initial stop on launch, attach or connect, the stop of a peer that a
   /// group stop interrupted, and stops that another operation handles
   /// through its own listener.
   static void ProcessDidStop(Process &process, bool interrupted);
+
+  /// Called when a stop of \p process restarted it, for example after a
+  /// breakpoint condition that is false or a stop hook that continues. If a
+  /// group stop waits for \p process, interrupt it again.
+  static void ProcessDidRestart(Process &process);
 
   /// Called by Process::Resume() before it takes the public run lock.
   ///
@@ -174,14 +179,14 @@ private:
   /// Interrupt the running peers of \p initiator and put them in
   /// m_pending_stops.
   void InterruptPeers(Process &initiator);
-  /// If \p process is in m_pending_stops, remove it, label its stop as a
+  /// If a group stop waits for \p process, forget it, label the stop as a
   /// target sync if \p interrupted, and return true.
   bool TakePendingStop(Process &process, bool interrupted);
-  /// Forget the pending peers that stopped, exited or timed out. Add the ones
-  /// that timed out to \p timed_out and the ones still stopping to \p
-  /// stopping. The caller holds m_run_mutex.
-  void UpdatePendingStops(std::vector<lldb::ProcessSP> &stopping,
-                          std::vector<lldb::ProcessSP> &timed_out);
+  /// Forget the pending peers that stopped or exited. Move the ones that
+  /// timed out to \p timed_out, and add the others to \p still_stopping. The
+  /// caller holds m_run_mutex.
+  void UpdatePendingStops(std::vector<lldb::ProcessSP> &timed_out,
+                          std::vector<lldb::ProcessSP> &still_stopping);
   /// Resume the group for \p initiator. See Resume().
   std::optional<Status> ResumeGroup(Process &initiator);
   /// End the group resume and wake the threads that wait for it.
@@ -190,8 +195,9 @@ private:
   /// Notified when a group resume ends. A stop delivered on another thread
   /// waits on it before it stops the group.
   std::condition_variable m_run_cv;
-  /// Protects the members below. Release it before calling into a Process
-  /// because a callback can re-enter the group on the same thread.
+  /// Protects the members below. Under it, only read process state that
+  /// cannot call back into the group. Release it before resuming,
+  /// interrupting or labeling a process.
   std::mutex m_run_mutex;
   /// Whether a group resume is in progress, and the thread that runs it.
   bool m_resume_in_progress = false;
@@ -199,7 +205,7 @@ private:
   /// Process::Resume() calls back into the group. Allow that call once for
   /// this process, then clear it before any callbacks can run.
   lldb::ProcessWP m_resuming_process_wp;
-  /// A peer that a group stop interrupted and that has not stopped yet.
+  /// A peer that a group stop interrupted and whose stop has not arrived yet.
   struct PendingStop {
     lldb::ProcessWP process_wp;
     /// The target whose stop interrupted the peer.

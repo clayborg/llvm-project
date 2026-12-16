@@ -3610,11 +3610,11 @@ Status Process::Halt(bool clear_thread_plans, bool use_run_lock) {
                                              StateAsCString(GetState()));
   }
 
-  // The halt listener intercepted this stop, so normal event delivery
-  // skipped group coordination. Now that we restored the original listener,
+  // The halt listener intercepted this stop, so its delivery didn't stop
+  // the group's other processes. Now that we restored the original listener,
   // notify the group for a user halt. Internal halts leave peers alone.
   if (use_run_lock && state == eStateStopped)
-    TargetGroupWithRunControl::ProcessDidStop(*this, /*interrupted=*/true);
+    PublishUserStop(ProcessEventData::GetInterruptedFromEvent(event_sp.get()));
 
   BroadcastEvent(event_sp);
 
@@ -4600,6 +4600,12 @@ bool Process::ProcessEventData::ForwardEventToPendingListeners(
   return m_update_state > 1;
 }
 
+void Process::PublishUserStop(bool interrupted) {
+  m_user_stop_state = UserStopState::Publishing;
+  TargetGroupWithRunControl::ProcessDidStop(*this, interrupted);
+  m_user_stop_state = UserStopState::Stopped;
+}
+
 void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
   // We only have work to do for state changed events:
   if (event_ptr->GetType() != Process::eBroadcastBitStateChanged)
@@ -4623,12 +4629,22 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
     return;
   m_update_state++;
 
+  // The stops of an expression, such as one that a breakpoint condition
+  // runs, belong to the stop or command that runs the expression.
+  const bool in_expression = process_sp->GetModIDRef().IsRunningExpression();
   // SetPublicState() can report a stop before we run breakpoint commands
   // and stop hooks. Wait until they finish to decide whether the process
-  // stayed stopped.
-  process_sp->m_stopped_for_user = false;
-  auto update_stopped_for_user = llvm::make_scope_exit([&] {
-    process_sp->m_stopped_for_user = m_state == eStateStopped && !m_restarted;
+  // stayed stopped, then tell the group before the stop is published.
+  if (!in_expression)
+    process_sp->m_user_stop_state = UserStopState::None;
+  auto finish_stop = llvm::make_scope_exit([&] {
+    if (in_expression || m_state != eStateStopped)
+      return;
+    if (m_restarted) {
+      TargetGroupWithRunControl::ProcessDidRestart(*process_sp);
+      return;
+    }
+    process_sp->PublishUserStop(m_interrupted);
   });
 
   process_sp->SetPublicState(
@@ -4645,14 +4661,8 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
   // than a plain interrupt (e.g. we had already stopped for a breakpoint when
   // the halt request came through) don't do the StopInfo actions, as they may
   // end up restarting the process.
-  if (m_interrupted) {
-    // An asynchronous interrupt skips the stop hooks below, so tell the
-    // group here. Process::Halt() handles its own interrupt separately.
-    if (m_state == eStateStopped)
-      TargetGroupWithRunControl::ProcessDidStop(*process_sp,
-                                                /*interrupted=*/true);
+  if (m_interrupted)
     return;
-  }
 
   // If we're not stopped or have restarted, then skip the StopInfo actions:
   if (m_state != eStateStopped || m_restarted) {
@@ -4682,12 +4692,8 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
       // public (or SyncResume) broadcasters.  StopHooks are just for
       // real public stops.  They might also restart the target,
       // so watch for that.
-      if (process_sp->GetTarget().RunStopHooks()) {
+      if (process_sp->GetTarget().RunStopHooks())
         SetRestarted(true);
-      } else {
-        TargetGroupWithRunControl::ProcessDidStop(*process_sp,
-                                                  /*interrupted=*/false);
-      }
     }
   }
 }

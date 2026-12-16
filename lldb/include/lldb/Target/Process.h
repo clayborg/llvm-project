@@ -324,8 +324,9 @@ public:
                   "  m_running_user_expression: {5}\n"
                   "  m_running_utility_function: {6}\n",
                   m_stop_id, m_last_natural_stop_id, m_resume_id, m_memory_id,
-                  m_last_user_expression_resume, m_running_user_expression,
-                  m_running_utility_function);
+                  m_last_user_expression_resume,
+                  m_running_user_expression.load(),
+                  m_running_utility_function.load());
   }
 
 private:
@@ -334,8 +335,10 @@ private:
   uint32_t m_resume_id = 0;
   uint32_t m_memory_id = 0;
   uint32_t m_last_user_expression_resume = 0;
-  uint32_t m_running_user_expression = false;
-  uint32_t m_running_utility_function = 0;
+  // A target group reads these from other threads. See
+  // TargetGroupWithRunControl.
+  std::atomic<uint32_t> m_running_user_expression = 0;
+  std::atomic<uint32_t> m_running_utility_function = 0;
   lldb::EventSP m_last_natural_stop_event;
 };
 
@@ -1304,14 +1307,24 @@ public:
   /// \see lldb::StateType
   lldb::StateType GetState();
 
-  /// Return true if the last state event was a stop and LLDB finished
-  /// handling it without restarting the process. A breakpoint command or
-  /// stop hook can restart the process.
+  /// Return true if the last state event outside an expression was a stop,
+  /// and LLDB published it: it ran the stop's breakpoint commands and stop
+  /// hooks, which can restart the process, and told the target group about
+  /// the stop.
   ///
   /// Process::Resume() takes the public run lock before LLDB handles the
   /// running event. This method can still return true in that window.
   /// Check the run lock too before deciding whether to resume the process.
-  bool IsStoppedForUser() const { return m_stopped_for_user; }
+  bool IsStoppedForUser() const {
+    return m_user_stop_state == UserStopState::Stopped;
+  }
+
+  /// Return true while LLDB tells the target group about a stop that did not
+  /// restart the process, just before it publishes the stop. See
+  /// PublishUserStop().
+  bool IsPublishingStop() const {
+    return m_user_stop_state == UserStopState::Publishing;
+  }
 
   lldb::ExpressionResults
   RunThreadPlan(ExecutionContext &exe_ctx, lldb::ThreadPlanSP &thread_plan_sp,
@@ -3384,9 +3397,28 @@ protected:
   std::vector<PreResumeCallbackAndBaton> m_pre_resume_actions;
   ProcessRunLock m_public_run_lock;
   ProcessRunLock m_private_run_lock;
-  /// ProcessEventData::DoOnRemoval() updates this flag on the thread that
-  /// handles the event. A group operation can read it on another thread.
-  std::atomic<bool> m_stopped_for_user = false;
+  /// How far LLDB got with the last stop. LLDB updates this on the thread
+  /// that handles the stop event, and a target group reads it on other
+  /// threads:
+  /// - None: the process runs, or LLDB runs the stop's breakpoint commands
+  ///   and stop hooks, which can still restart it.
+  /// - Publishing: the stop holds, and LLDB tells the target group about it.
+  /// - Stopped: LLDB published the stop.
+  enum class UserStopState { None, Publishing, Stopped };
+  std::atomic<UserStopState> m_user_stop_state = UserStopState::None;
+  /// Tell the target group about a stop that did not restart the process,
+  /// then publish the stop.
+  ///
+  /// While the group handles the stop, it interrupts the process's peers or,
+  /// for a peer, labels the stop, and a group resume refuses to start. A
+  /// resume that started then could leave a process stopped while the rest
+  /// of the group runs. For example, if a continue on another thread
+  /// resumed the CPU after its breakpoint, but before the group interrupted
+  /// the GPU, the GPU would then stop alone. Likewise, a resume while the GPU
+  /// labels its interrupted stop would skip the GPU, which is not stopped for
+  /// the user yet. ProcessEventData::DoOnRemoval() and Halt() both tell the
+  /// group about a stop through this.
+  void PublishUserStop(bool interrupted);
   bool m_currently_handling_do_on_removals;
   bool m_resume_requested; // If m_currently_handling_event or
                            // m_currently_handling_do_on_removals are true,
