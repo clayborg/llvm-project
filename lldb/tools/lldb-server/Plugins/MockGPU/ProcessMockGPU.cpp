@@ -167,7 +167,10 @@ Status ProcessMockGPU::Kill() { return Status(); }
 
 std::vector<AddressSpaceInfo> ProcessMockGPU::GetAddressSpaces() {
   std::vector<AddressSpaceInfo> result;
-  result.push_back({"Global", ADDR_SPACE_1, false});
+  // Pointers point into "Global", as generic pointers do on a real GPU.
+  result.push_back({"Global", ADDR_SPACE_1, false,
+                    /*flat_aperture=*/std::nullopt,
+                    /*is_pointee_default=*/true});
   result.push_back({"Thread", ADDR_SPACE_2, true});
   return result;
 }

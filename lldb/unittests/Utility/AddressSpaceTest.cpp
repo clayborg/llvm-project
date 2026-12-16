@@ -80,3 +80,29 @@ TEST(AddressSpaceTest, ApertureRoundTrip) {
   ASSERT_THAT_EXPECTED(parsed_plain, llvm::Succeeded());
   EXPECT_EQ(parsed_plain->flat_aperture, std::nullopt);
 }
+
+// The pointee flag is sent only when set, and a reply without it reads as
+// unset, so servers that don't know the flag still interoperate.
+TEST(AddressSpaceTest, PointeeDefaultJSON) {
+  AddressSpaceInfo generic{"generic", 1, /*is_thread_specific=*/true};
+  generic.is_pointee_default = true;
+  AddressSpaceInfo local{"local", 3, /*is_thread_specific=*/true};
+
+  llvm::json::Value generic_json = toJSON(generic);
+  llvm::json::Value local_json = toJSON(local);
+  EXPECT_EQ(true, generic_json.getAsObject()->getBoolean("is_pointee_default"));
+  EXPECT_EQ(nullptr, local_json.getAsObject()->get("is_pointee_default"));
+
+  llvm::Expected<AddressSpaceInfo> parsed =
+      llvm::json::parse<AddressSpaceInfo>(ToString(generic_json));
+  ASSERT_THAT_EXPECTED(parsed, llvm::Succeeded());
+  EXPECT_EQ("generic", parsed->name);
+  EXPECT_EQ(1u, parsed->space_id);
+  EXPECT_TRUE(parsed->is_thread_specific);
+  EXPECT_TRUE(parsed->is_pointee_default);
+
+  parsed = llvm::json::parse<AddressSpaceInfo>(
+      R"({"name":"local","space_id":3,"is_thread_specific":true})");
+  ASSERT_THAT_EXPECTED(parsed, llvm::Succeeded());
+  EXPECT_FALSE(parsed->is_pointee_default);
+}

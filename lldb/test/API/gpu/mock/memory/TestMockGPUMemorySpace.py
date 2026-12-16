@@ -80,6 +80,71 @@ class TestMockGPUMemorySpace(GpuTestCaseBase):
         self.assertFalse(error.Success(), "Invalid address space should fail")
         self.assertIn('invalid address space "Invalid"', error.GetCString())
 
+    def test_pointee_address_space_is_reported(self):
+        """Test that the server marks the address space pointers point into."""
+        self.select_gpu()
+        self.expect(
+            "process plugin packet send jAddressSpacesInfo",
+            substrs=[
+                '{"is_pointee_default":true,"is_thread_specific":false,'
+                '"name":"Global","space_id":1}',
+                '{"is_thread_specific":true,"name":"Thread","space_id":2}',
+            ],
+        )
+
+    def test_pointee_address_space_from_type(self):
+        """Test that a pointer's pointee is read in the address space its type
+        names, else in the address space the process marks for pointers."""
+
+        # The GPU target's types can't name an address space, so make the
+        # pointer types in the CPU target.
+        def pointer_type(qualifier):
+            value = self.cpu_target.EvaluateExpression(f"({qualifier} int *)0")
+            self.assertSuccess(value.GetError(), f"({qualifier} int *)0")
+            return value.GetType()
+
+        # Values read "Thread" memory in their thread once the GPU process is
+        # stopped.
+        if self.gpu_process.GetState() != lldb.eStateStopped:
+            lldbutil.expect_state_changes(
+                self, self.dbg.GetListener(), self.gpu_process, [lldb.eStateStopped]
+            )
+
+        # A value in the GPU thread's frame, to make pointers in its context.
+        register = self.mock_gpu_thread.GetFrameAtIndex(0).FindRegister("R0")
+        self.assertTrue(register.IsValid(), "GPU register R0")
+
+        def read_pointee(qualifier, address):
+            data = lldb.SBData.CreateDataFromUInt64Array(
+                lldb.eByteOrderLittle, 8, [address]
+            )
+            pointer = register.CreateValueFromData(
+                "pointer", data, pointer_type(qualifier)
+            )
+            return pointer.Dereference()
+
+        thread_space = "__attribute__((address_space(2)))"
+        error = lldb.SBError()
+        for qualifier, expected in [
+            ("", b"1111"),
+            ("__attribute__((address_space(1)))", b"1111"),
+            (thread_space, b"2222"),
+        ]:
+            pointee = read_pointee(qualifier, 0x1000)
+            self.assertSuccess(pointee.GetError(), f"*({qualifier} int *)0x1000")
+            self.assertEqual(
+                pointee.GetData().ReadRawData(error, 0, 4),
+                expected,
+                f"*({qualifier} int *)0x1000",
+            )
+
+        # 0 is a null pointer in the address space pointers point into, but a
+        # valid address in "Thread" memory.
+        self.assertIn("parent is NULL", read_pointee("", 0).GetError().GetCString())
+        pointee = read_pointee(thread_space, 0)
+        self.assertSuccess(pointee.GetError(), f"*({thread_space} int *)0")
+        self.assertEqual(pointee.GetData().ReadRawData(error, 0, 4), b"2222")
+
     def test_cpu_process_rejects_gpu_memory_space_operations(self):
         """Test that CPU processes reject GPU memory space API calls."""
         error = lldb.SBError()

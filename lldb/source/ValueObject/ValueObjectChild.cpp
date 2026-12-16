@@ -117,8 +117,11 @@ bool ValueObjectChild::UpdateValue() {
           ((m_is_base_class) &&
            (parent_type_flags.AnySet(lldb::eTypeInstanceIsPointer)));
 
+      lldb::addr_space_t address_space = parent->GetChildAddressSpace();
       if (parent->GetCompilerType().ShouldTreatScalarValueAsAddress()) {
-        m_value.GetScalar() = parent->GetPointerValue().address;
+        ProcessAddress pointee = parent->GetPointeeProcessAddress().address;
+        m_value.GetScalar() = pointee.GetValue();
+        address_space = pointee.GetAddressSpace();
 
         switch (parent->GetAddressTypeOfChildren()) {
         case eAddressTypeFile: {
@@ -148,11 +151,11 @@ bool ValueObjectChild::UpdateValue() {
       case Value::ValueType::LoadAddress:
       case Value::ValueType::FileAddress:
       case Value::ValueType::HostAddress: {
-        lldb::addr_t addr = m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS);
-        std::optional<uint64_t> address_space = parent->GetValue().GetAddressSpaceId();
-        if (addr == LLDB_INVALID_ADDRESS) {
+        const ProcessAddress parent_address(
+            m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS), address_space);
+        if (!parent_address.IsValid()) {
           m_error = Status::FromErrorString("parent address is invalid.");
-        } else if (addr == 0 && !address_space) {
+        } else if (parent_address.IsNil()) {
           m_error = Status::FromErrorString("parent is NULL");
         } else {
           // If a bitfield doesn't fit into the child_byte_size'd window at
@@ -182,8 +185,8 @@ bool ValueObjectChild::UpdateValue() {
           // Set this object's scalar value to the address of its value by
           // adding its byte offset to the parent address
           m_value.GetScalar() += m_byte_offset;
-          if (address_space)
-            m_value.SetAddressSpaceId(*address_space);
+          if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID)
+            m_value.SetAddressSpaceId(address_space);
         }
       } break;
 

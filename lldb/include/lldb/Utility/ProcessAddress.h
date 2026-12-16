@@ -44,6 +44,19 @@ public:
 
   std::optional<lldb::tid_t> GetThreadID() const { return m_tid; }
 
+  /// Whether this holds an address: LLDB_INVALID_ADDRESS doesn't.
+  bool IsValid() const { return m_value != LLDB_INVALID_ADDRESS; }
+
+  /// Whether this is the null address: address 0 in the default address space.
+  /// A null pointer points to the null address whichever address space it
+  /// points into (see ValueObject::GetPointeeProcessAddress()), so ask this
+  /// rather than compare an address with 0: in other address spaces 0 is a
+  /// valid address, such as the first byte of AMDGPU private or local memory.
+  bool IsNil() const { return m_value == 0 && IsInDefaultAddressSpace(); }
+
+  /// Whether memory can be read at this address: it is valid and not null.
+  bool CanBeDereferenced() const { return IsValid() && !IsNil(); }
+
   /// The address \a offset bytes further into the same address space.
   ProcessAddress operator+(lldb::addr_t offset) const {
     return ProcessAddress(m_value + offset, m_addr_space, m_tid);

@@ -16,6 +16,7 @@
 #include "lldb/Target/Process.h"
 #include "lldb/Utility/ConstString.h"
 #include "lldb/Utility/DataExtractor.h"
+#include "lldb/Utility/ProcessAddress.h"
 #include "lldb/Utility/SharedCluster.h"
 #include "lldb/Utility/Status.h"
 #include "lldb/Utility/UserID.h"
@@ -578,16 +579,59 @@ public:
     AddressType type = eAddressTypeInvalid;
   };
 
+  /// TODO: Remove this once callers have moved to GetProcessAddressOf(),
+  /// which keeps the address space of a value stored in another one, such as
+  /// AMDGPU private memory.
   virtual AddrAndType GetAddressOf(bool scalar_is_load_address = true);
 
   /// Remove ptrauth bits from address if the type has a ptrauth qualifier.
   std::optional<lldb::addr_t> GetStrippedPointerValue(lldb::addr_t address);
 
+  /// TODO: Remove this once callers have moved to GetPointeeProcessAddress(),
+  /// which keeps the address space of a pointee in another one, such as AMDGPU
+  /// generic, local or private memory.
   AddrAndType GetPointerValue();
+
+  /// The pointer value as stored: an address in its pointee's address space,
+  /// which GetPointerValue() maps to a process load address.
+  AddrAndType GetUnmappedPointerValue();
 
   /// Map \p pointer to the process load address of its pointee using the
   /// pointee's address space.
   AddrAndType MapPointerToLoadAddress(AddrAndType pointer);
+
+  /// An address with the address space it is in, and the kind of address it
+  /// is.
+  struct ProcessAddrAndType {
+    ProcessAddress address;
+    AddressType type = eAddressTypeInvalid;
+  };
+
+  /// GetAddressOf() with the address space this value is stored in, such as
+  /// AMDGPU private memory, and, for an address space other than the default
+  /// one, the thread whose memory it is.
+  ProcessAddrAndType GetProcessAddressOf(bool scalar_is_load_address = true);
+
+  /// The address this pointer or reference points to, with the address space
+  /// its pointee is in (see GetChildAddressSpace()) and, for an address space
+  /// other than the default one, the thread whose memory it is. Unlike
+  /// GetPointerValue(), a pointer into an address space without a flat
+  /// aperture, such as AMDGPU generic, local or private memory, keeps its
+  /// address space. A null pointer points to the null address (see
+  /// ProcessAddress::IsNil()).
+  ProcessAddrAndType GetPointeeProcessAddress();
+
+  /// The address space this value is stored in. LLDB_DEFAULT_ADDRESS_SPACE_ID
+  /// for the default address space or a value that is not in target memory.
+  virtual lldb::addr_space_t GetAddressSpace();
+
+  /// The address space this value's children are read from. The pointee of a
+  /// pointer or reference lives in the address space its type names, else in
+  /// the process's default pointee address space (such as AMDGPU's generic
+  /// address space, whose flat addresses can point into global, local or
+  /// private memory), else in the default address space. Other children, such
+  /// as members and elements, live where this value is stored.
+  lldb::addr_space_t GetChildAddressSpace();
 
   lldb::ValueObjectSP GetSyntheticChild(ConstString key) const;
 
@@ -654,6 +698,11 @@ public:
                                               lldb::TypeSP &type_sp);
 
   /// Return the target load address associated with this value object.
+  ///
+  /// TODO: Replace this with a version that returns a ProcessAddress, as
+  /// GetProcessAddressOf() does for GetAddressOf(), so a value in another
+  /// address space, such as AMDGPU private memory, keeps it; then remove this
+  /// once callers have moved to it.
   lldb::addr_t GetLoadAddress();
 
   /// Take a ValueObject whose type is an inherited class, and cast it to
