@@ -971,9 +971,10 @@ static bool CheckIfWatchpointsSupported(Target *target, Status &error) {
 
 // See also Watchpoint::SetWatchpointType(uint32_t type) and the
 // OptionGroupWatchpoint::WatchType enum type.
-WatchpointSP Target::CreateWatchpoint(lldb::addr_t addr, size_t size,
-                                      const CompilerType *type, uint32_t kind,
-                                      Status &error) {
+WatchpointSP Target::CreateWatchpoint(const ProcessAddress &process_addr,
+                                      size_t size, const CompilerType *type,
+                                      uint32_t kind, Status &error) {
+  lldb::addr_t addr = process_addr.GetValue();
   Log *log = GetLog(LLDBLog::Watchpoints);
   LLDB_LOGF(log,
             "Target::%s (addr = 0x%8.8" PRIx64 " size = %" PRIu64
@@ -984,6 +985,23 @@ WatchpointSP Target::CreateWatchpoint(lldb::addr_t addr, size_t size,
   if (!ProcessIsValid()) {
     error = Status::FromErrorString("process is not alive");
     return wp_sp;
+  }
+
+  // A watchpoint watches an address alone, so an address in another address
+  // space works only if the process watches that address space the same way.
+  if (!process_addr.IsInDefaultAddressSpace()) {
+    llvm::Expected<AddressSpaceInfo> info =
+        m_process_sp->GetAddressSpaceInfo(process_addr.GetAddressSpace());
+    if (!info) {
+      error = Status::FromError(info.takeError());
+      return wp_sp;
+    }
+    if (!info->can_set_watchpoints) {
+      error = Status::FromErrorStringWithFormatv(
+          "watchpoints can't watch memory in address space \"{0}\"",
+          info->name);
+      return wp_sp;
+    }
   }
 
   if (addr == LLDB_INVALID_ADDRESS || size == 0) {

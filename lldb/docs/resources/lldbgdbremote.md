@@ -804,6 +804,10 @@ Each dictionary has the following keys:
 * `name`: the human readable name of the address space.
 * `space_id`: the integer identifier of the address space.
 * `is_thread_specific`: true if the address space is thread specific.
+* `can_set_watchpoints` (optional): true if watchpoints can watch memory in
+  this address space by its address alone, as in the default address space.
+  The client won't set a watchpoint on a value in an address space without it,
+  because `Z` packets carry no address space.
 
 The client only sends this packet when the server advertised `address-spaces+`
 in its `qSupported` response. If a server that advertised the feature has no

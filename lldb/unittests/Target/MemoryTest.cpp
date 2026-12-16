@@ -2420,3 +2420,38 @@ TEST_F(MemoryTest, TestPointerToLoadAddressApertures) {
   EXPECT_THAT_EXPECTED(process_sp->LoadAddressToPointer(0x20002a, 5),
                        llvm::Failed());
 }
+
+// Test that a watchpoint on an address in an address space other than the
+// default one is set only if the process says watchpoints can watch it.
+TEST_F(MemoryTest, TestWatchpointAddressSpace) {
+  ArchSpec arch("x86_64-apple-macosx-");
+  Platform::SetHostPlatform(PlatformRemoteMacOSX::CreateInstance(true, &arch));
+
+  DebuggerSP debugger_sp = Debugger::CreateInstance();
+  ASSERT_TRUE(debugger_sp);
+
+  TargetSP target_sp = CreateTarget(debugger_sp, arch);
+  ASSERT_TRUE(target_sp);
+
+  auto process_sp = CreateProcess(target_sp);
+  AddressSpaceInfo watchable{"watchable", 1, /*is_thread_specific=*/false};
+  watchable.can_set_watchpoints = true;
+  process_sp->SetAddressSpaces(
+      {watchable, {"private", 2, /*is_thread_specific=*/true}});
+
+  Status error;
+  EXPECT_FALSE(target_sp->CreateWatchpoint(
+      ProcessAddress(0x1000, 2), 4, nullptr, LLDB_WATCH_TYPE_WRITE, error));
+  EXPECT_STREQ(error.AsCString(),
+               "watchpoints can't watch memory in address space \"private\"");
+
+  // The default address space and the watchable one reach the process, which
+  // has no watchpoint support here.
+  for (ProcessAddress addr :
+       {ProcessAddress(0x1000), ProcessAddress(0x1000, 1)}) {
+    error.Clear();
+    EXPECT_FALSE(target_sp->CreateWatchpoint(addr, 4, nullptr,
+                                             LLDB_WATCH_TYPE_WRITE, error));
+    EXPECT_STREQ(error.AsCString(), "watchpoints are not supported");
+  }
+}

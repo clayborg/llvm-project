@@ -870,7 +870,7 @@ protected:
                                      command.GetArgumentAtIndex(0));
       return;
     }
-    auto [addr, addr_type] = valobj_sp->GetAddressOf(false);
+    auto [addr, addr_type] = valobj_sp->GetProcessAddressOf(false);
     if (addr_type == eAddressTypeLoad) {
       // We're in business.
       // Find out the size of this variable.
@@ -904,10 +904,11 @@ protected:
     WatchpointSP watch_sp =
         target.CreateWatchpoint(addr, size, &compiler_type, watch_type, error);
     if (!watch_sp) {
-      result.AppendErrorWithFormat(
-          "Watchpoint creation failed (addr=0x%" PRIx64 ", size=%" PRIu64
-          ", variable expression='%s').\n",
-          addr, static_cast<uint64_t>(size), command.GetArgumentAtIndex(0));
+      result.AppendErrorWithFormat("Watchpoint creation failed (addr=0x%" PRIx64
+                                   ", size=%" PRIu64
+                                   ", variable expression='%s').\n",
+                                   addr.GetValue(), static_cast<uint64_t>(size),
+                                   command.GetArgumentAtIndex(0));
       if (const char *error_message = error.AsCString(nullptr))
         result.AppendError(error_message);
       return;

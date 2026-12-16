@@ -106,3 +106,27 @@ TEST(AddressSpaceTest, PointeeDefaultJSON) {
   ASSERT_THAT_EXPECTED(parsed, llvm::Succeeded());
   EXPECT_FALSE(parsed->is_pointee_default);
 }
+
+// The watchpoint flag is sent only when set, and a reply without it reads as
+// unset, so servers that don't know the flag still interoperate.
+TEST(AddressSpaceTest, CanSetWatchpointsJSON) {
+  AddressSpaceInfo generic{"generic", 1, /*is_thread_specific=*/true};
+  generic.can_set_watchpoints = true;
+  AddressSpaceInfo local{"local", 3, /*is_thread_specific=*/true};
+
+  llvm::json::Value generic_json = toJSON(generic);
+  llvm::json::Value local_json = toJSON(local);
+  EXPECT_EQ(true,
+            generic_json.getAsObject()->getBoolean("can_set_watchpoints"));
+  EXPECT_EQ(nullptr, local_json.getAsObject()->get("can_set_watchpoints"));
+
+  llvm::Expected<AddressSpaceInfo> parsed =
+      llvm::json::parse<AddressSpaceInfo>(ToString(generic_json));
+  ASSERT_THAT_EXPECTED(parsed, llvm::Succeeded());
+  EXPECT_TRUE(parsed->can_set_watchpoints);
+
+  parsed = llvm::json::parse<AddressSpaceInfo>(
+      R"({"name":"local","space_id":3,"is_thread_specific":true})");
+  ASSERT_THAT_EXPECTED(parsed, llvm::Succeeded());
+  EXPECT_FALSE(parsed->can_set_watchpoints);
+}
