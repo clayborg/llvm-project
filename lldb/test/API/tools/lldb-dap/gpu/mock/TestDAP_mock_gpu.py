@@ -34,8 +34,8 @@ class TestDAP_mock_gpu(lldbdap_testcase.DAPTestCaseBase):
         terminated event."""
         gpu_session = self.run_to_gpu_session()
 
-        # The GPU process ends with lldb-server, which is when the program
-        # exits. Resume it so that it notices.
+        # lldb detaches from the GPU process when the program exits, whether
+        # it is running or stopped.
         gpu_session.request_continue()
         self.dap_server.request_continue()
         self.dap_server.wait_for_exited()

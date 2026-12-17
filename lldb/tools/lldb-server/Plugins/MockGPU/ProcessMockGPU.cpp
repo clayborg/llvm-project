@@ -436,19 +436,3 @@ ProcessMockGPU::Manager::GetSupportedExtensions() const {
   return Extension::lldb_settings | Extension::address_spaces |
          Extension::resume_until_active;
 }
-
-void ProcessMockGPU::HandleNativeProcessExit(const WaitStatus &exit_status) {
-  Log *log = GetLog(GDBRLog::Plugin);
-  LLDB_LOG(log, "ProcessMockGPU::{0}() native process exited with status=({1})",
-           __FUNCTION__, exit_status);
-
-  // Lets a test keep this process after the native process exits, for its
-  // client to end.
-  if (llvm::sys::Process::GetEnv("LLDB_MOCK_GPU_OUTLIVE_NATIVE_PROCESS"))
-    return;
-
-  // Set our exit status to match the native process and notify delegates.
-  std::lock_guard<std::recursive_mutex> guard(m_state_mutex);
-  m_pending_resume_stop.reset();
-  SetExitStatus(exit_status, true);
-}

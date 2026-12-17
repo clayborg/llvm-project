@@ -115,9 +115,6 @@ class Manager : public NativeProcessProtocol::Manager {
 
   // Custom accessors
   void SetLaunchInfo(ProcessLaunchInfo &launch_info);
-
-  /// Called when the native process exits to set the GPU process exit status
-  void HandleNativeProcessExit(const WaitStatus &exit_status);
 };
 
 

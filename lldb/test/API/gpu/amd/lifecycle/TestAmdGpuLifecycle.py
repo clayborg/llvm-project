@@ -32,6 +32,32 @@ class AmdGpuLifecycleTestCase(AmdGpuTestCaseBase):
         )
         self.assertEqual(cpu_process.GetExitStatus(), 0)
 
+    def test_program_exit_detaches_stopped_gpu_process_with_breakpoint(self):
+        """Test that lldb detaches from a stopped GPU process with a breakpoint
+        when the CPU process exits. The GPU server is still up for that, and
+        removing the breakpoint first succeeds without the native process."""
+        self.build()
+        target = self.dbg.CreateTarget(self.getBuildArtifact("a.out"))
+        launch_info = target.GetLaunchInfo()
+        launch_info.SetWorkingDirectory(self.get_process_working_directory())
+        error = lldb.SBError()
+        target.Launch(launch_info, error)
+        self.assertSuccess(error)
+        # The launch stops once the GPU target is connected. The breakpoint is
+        # in a kernel that this run doesn't launch, so the GPU process stays
+        # stopped with a breakpoint in it.
+        gpu_process = self.gpu_process
+        bkpt = self.gpu_target.BreakpointCreateBySourceRegex(
+            r"\*started = 1;", lldb.SBFileSpec(SOURCE)
+        )
+        self.assertGreater(bkpt.GetNumResolvedLocations(), 0)
+
+        self.select_cpu()
+        cpu_process = self.cpu_process
+        while cpu_process.GetState() != lldb.eStateExited:
+            self.assertSuccess(cpu_process.Continue())
+        self.wait_for_state(gpu_process, lldb.eStateDetached)
+
     def test_gpu_detach_resumes_waves(self):
         """Test that detaching from the GPU resumes the stopped waves and
         leaves the CPU process under the debugger."""

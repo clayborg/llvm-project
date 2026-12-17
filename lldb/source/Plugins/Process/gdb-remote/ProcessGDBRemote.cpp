@@ -1655,6 +1655,13 @@ ProcessGDBRemote::TraceGetBinaryData(const TraceGetBinaryDataRequest &request) {
 }
 
 void ProcessGDBRemote::DidExit() {
+  // GPU processes can't outlive this process, so kill them. A GPU process
+  // decides whether a kill detaches from it instead.
+  if (TargetSP target_sp = CalculateTarget())
+    for (TargetSP gpu_target_sp : target_sp->GetGPUPluginTargets())
+      if (ProcessSP gpu_process_sp = gpu_target_sp->GetProcessSP();
+          gpu_process_sp && gpu_process_sp->IsAlive())
+        gpu_process_sp->Destroy(/*force_kill=*/true);
   // When we exit, disconnect from the GDB server communications
   m_gdb_comm.Disconnect();
 }
@@ -3258,9 +3265,10 @@ Status ProcessGDBRemote::DoDestroy() {
   Log *log = GetLog(GDBRLog::Process);
   LLDB_LOGF(log, "ProcessGDBRemote::DoDestroy()");
 
-  // A GPU process that Process::DestroyImpl() detached has nothing left to
-  // kill, and stays detached instead of getting an exit status below.
-  if (GetTarget().IsGPUTarget() && GetPrivateState() == eStateDetached)
+  // A GPU process that Process::DestroyImpl() detached, or whose exit its
+  // server reported, has nothing left to kill, and keeps that state instead of
+  // getting an exit status below.
+  if (GetTarget().IsGPUTarget() && !IsAlive())
     return Status();
 
   // Interrupt if our inferior is running...

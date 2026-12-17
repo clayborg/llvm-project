@@ -193,9 +193,8 @@ ProcessMockGPU *LLDBServerPluginMockGPU::GetGPUProcess() const {
 
 void LLDBServerPluginMockGPU::NativeProcessDidExit(
     const WaitStatus &exit_status) {
-  // Tell the GPU process to exit
-  if (auto *process = GetGPUProcess())
-    process->HandleNativeProcessExit(exit_status);
+  // lldb detaches from the GPU process when the native process exits, so don't
+  // report an exit that it didn't ask for.
 }
 
 llvm::Expected<GPUPluginBreakpointHitResponse>

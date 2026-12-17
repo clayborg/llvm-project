@@ -197,10 +197,12 @@ Status ProcessAMDGPU::Halt() {
 
 Status ProcessAMDGPU::Detach() {
   // Detaching from the AMD debug library resumes every stopped wave, as
-  // ROCgdb's detach does. The native process stays under the debugger.
-  if (llvm::Error err = RunAmdDbgApiCommand(
-          [&] { return amd_dbgapi_process_detach(GetDbgApiProcessID()); }))
-    return Status::FromError(std::move(err));
+  // ROCgdb's detach does. The native process stays under the debugger. Once
+  // the native process has exited, the library has nothing left to detach.
+  if (!m_native_process_exited)
+    if (llvm::Error err = RunAmdDbgApiCommand(
+            [&] { return amd_dbgapi_process_detach(GetDbgApiProcessID()); }))
+      return Status::FromError(std::move(err));
   m_debugger->GpuProcessDidDetach();
   SetState(StateType::eStateDetached, true);
   return Status();
@@ -225,6 +227,9 @@ Status ProcessAMDGPU::Signal(int signo) {
 Status ProcessAMDGPU::Interrupt() {
   if (!IsRunning() || m_interrupt_pending)
     return Status();
+  // The waves went away with the native process.
+  if (m_native_process_exited)
+    return Halt();
 
   m_interrupt_pending = true;
   llvm::Expected<bool> all_waves_stopped = AdvanceStopAllWaves();
@@ -487,6 +492,11 @@ Status ProcessAMDGPU::SetBreakpoint(lldb::addr_t addr, uint32_t size,
 }
 
 Status ProcessAMDGPU::RemoveBreakpoint(lldb::addr_t addr, bool hardware) {
+  // The GPU memory went away with the native process.
+  if (m_native_process_exited) {
+    m_software_breakpoints.erase(addr);
+    return Status();
+  }
   return NativeProcessProtocol::RemoveBreakpoint(addr, hardware);
 }
 
@@ -535,11 +545,6 @@ Status ProcessAMDGPU::GetFileLoadAddress(const llvm::StringRef &file_name,
 void ProcessAMDGPU::SetLaunchInfo(ProcessLaunchInfo &launch_info) {
   static_cast<ProcessInfo &>(m_process_info) =
       static_cast<ProcessInfo &>(launch_info);
-}
-
-void ProcessAMDGPU::HandleNativeProcessExit(const WaitStatus &exit_status) {
-  // Set our exit status to match the native process and notify delegates
-  SetExitStatus(exit_status, true);
 }
 
 bool ProcessAMDGPU::GetProcessInfo(ProcessInstanceInfo &proc_info) {
