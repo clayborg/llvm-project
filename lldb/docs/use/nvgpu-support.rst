@@ -408,6 +408,42 @@ destroying the CUDA context that the cubin belongs to, LLDB unloads the
 sections of the cubin's module. An address in the cubin's code then no longer
 resolves to the module. The module itself stays in the GPU target.
 
+Inlined functions in cubins built with ``-lineinfo``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A cubin built with ``-lineinfo`` instead of ``-G`` has a line table and no
+other debug information. Its device code is optimized, and its line table
+describes inlined calls, with the function that each one calls and the line it
+is called from. LLDB shows these calls as it shows the inlined calls of a cubin
+built with ``-G``, in a live session and in a core file alike:
+
+- ``thread backtrace`` shows a frame for each level of inlining, innermost
+  first, then the frame of the kernel or device function that the calls were
+  inlined into. Frame 0 is at the line where the thread stopped, and each
+  caller at the line of its call.
+- ``frame select``, ``up`` and ``down`` select these frames as they do any
+  other.
+- ``image lookup -a`` shows every level of inlining at an address.
+
+The line table describes no variables, so no frame of such a cubin has any. A
+frame of a C++ function shows the parameter types from the function's mangled
+name, as in ``leaf(int*, int)``, but not the values of its arguments. A frame
+of a function whose name is not mangled, such as an ``extern "C"`` function,
+shows only the name.
+
+Unlike in a cubin built with ``-G``, ``breakpoint set -n`` does not find the
+inlined copies of a function: in such a cubin, LLDB finds functions by name
+only in the symbol table, where a function has a symbol only for code of its
+own. To stop in an inlined function, set a breakpoint on one of its lines.
+
+Some older ptxas releases record a wrong call site for some inlined calls. LLDB
+leaves out a call site that does not come before the call's own code in the
+line table, and then shows the inlined function as called from the kernel or
+device function that it was inlined into: that function's frame, which shows no
+line, comes next in the backtrace, and the frames of any calls in between are
+missing. With ``log enable dwarf info``, LLDB logs each function that has such
+calls when it first reads the function's inlined calls.
+
 Breakpoints in kernels
 ^^^^^^^^^^^^^^^^^^^^^^
 
