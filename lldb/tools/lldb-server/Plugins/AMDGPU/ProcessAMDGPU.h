@@ -101,7 +101,8 @@ public:
 
   bool handleWaveStop(amd_dbgapi_event_id_t eventId);
 
-  /// Process and acknowledge one event. Return true to start an all-stop.
+  /// Handle one event. The caller owns the acknowledgment. Return true to
+  /// start an all-stop.
   bool handleDebugEvent(amd_dbgapi_event_id_t eventId,
                         amd_dbgapi_event_kind_t eventKind);
 

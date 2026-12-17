@@ -196,6 +196,9 @@ Status ProcessAMDGPU::Halt() {
 }
 
 Status ProcessAMDGPU::Detach() {
+  if (Status error = m_debugger->FinishLoaderBreakpoint(); error.Fail())
+    return error;
+
   // Detaching from the AMD debug library resumes every stopped wave, as
   // ROCgdb's detach does. The native process stays under the debugger.
   if (llvm::Error err = RunAmdDbgApiCommand(
@@ -818,8 +821,6 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Unknown event kind: %d", eventKind);
     break;
   }
-
-  amd_dbgapi_event_processed(eventId);
 
   return start_all_stop;
 }

@@ -1765,6 +1765,11 @@ GDBRemoteCommunicationServerLLGS::ResumeProcess(
     return SendErrorResponse(0x37);
   }
 
+  for (auto &plugin : m_plugins)
+    if (Status error = plugin->NativeProcessWillResume(process.GetID());
+        error.Fail())
+      return SendErrorResponse(error);
+
   Status error = process.Resume(actions);
   if (error.Fail()) {
     LLDB_LOG(log, "process {0} failed to resume: {1}", process.GetID(), error);

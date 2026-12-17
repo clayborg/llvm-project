@@ -58,12 +58,17 @@ public:
   llvm::StringRef GetPluginName() override;
   GPUActions GetInitializeActions() override;
   std::optional<struct GPUActions> NativeProcessIsStopping() override;
+  Status NativeProcessWillResume(lldb::pid_t pid) override;
   void NativeProcessDidExit(const WaitStatus &exit_status) override;
   llvm::Expected<GPUPluginBreakpointHitResponse>
   BreakpointWasHit(GPUPluginBreakpointHitArgs &args) override;
   std::optional<LLDBSettings> GetLLDBSettings() override;
   std::optional<GPUDynamicLoaderResponse>
   GetGPUDynamicLoaderLibraryInfos(const GPUDynamicLoaderArgs &args) override;
+
+  /// Complete the outstanding loader breakpoint before resuming the host
+  /// or relinquishing debug control of the GPU.
+  Status FinishLoaderBreakpoint();
 
   /// Called by the GPU process once it has detached from the AMD debug
   /// library, which closes the notifier that the plug-in watches.
@@ -116,11 +121,19 @@ private:
                                     amd_dbgapi_status_t status);
 
   bool HandleGPUInternalBreakpointHit(const GPUInternalBreakpoinInfo &bp);
-  void ProcessGPUEvents(amd_dbgapi_event_kind_t until_event_kind);
+  bool ProcessGPUEvents(amd_dbgapi_event_kind_t until_event_kind);
   void HandleNotifierDataReady();
   bool ReadyToAttachDebugLibrary();
   bool ReadyToSetGpuLoaderBreakpointByAddress();
   ProcessAMDGPU *GetGPUProcess() const;
+
+  // Only one host thread can be at the ROCr loader breakpoint at a time.
+  // Keep its code object event until the client has installed breakpoints.
+  struct PendingLoader {
+    lldb::pid_t pid;
+    std::optional<amd_dbgapi_event_id_t> update;
+  };
+  std::optional<PendingLoader> m_pending_loader;
 
   Status m_main_loop_status;
   MainLoopBase::ReadHandleUP m_gpu_event_read_up;
