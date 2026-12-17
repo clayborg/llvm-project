@@ -413,6 +413,16 @@ class TestNVGPUCoreThreadCoords(NVGPUCoreTestCaseBase):
             process.GetSelectedThread().GetThreadID(), second.GetThreadID()
         )
 
+        # A malformed pattern is refused, and the selection stays.
+        self.expect(
+            "thread select --blockidx junk",
+            error=True,
+            substrs=["Invalid block index format: Invalid coordinate value 'junk'"],
+        )
+        self.assertEqual(
+            process.GetSelectedThread().GetThreadID(), second.GetThreadID()
+        )
+
     def test_thread_selection_inherits_from_the_command_thread(self):
         _, process = self.generate_and_load_artificial_core(
             self._build_core(), "context-selection.nvcudmp"

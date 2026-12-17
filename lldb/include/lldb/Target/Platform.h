@@ -45,22 +45,6 @@ typedef std::vector<ProcessInstanceInfo> ProcessInstanceInfoList;
 class ModuleCache;
 enum MmapFlags { eMmapFlagsPrivate = 1, eMmapFlagsAnon = 2 };
 
-/// Represents a 3D index for GPU coordinates (block or thread).
-///
-/// Each dimension is optional, allowing for wildcard matching when not
-/// specified.
-struct GPUDim3 {
-  std::optional<int> x;
-  std::optional<int> y;
-  std::optional<int> z;
-
-  /// Check if all dimensions are unspecified.
-  ///
-  /// \return
-  ///     True if all dimensions are empty, false otherwise.
-  bool IsEmpty() const { return !x && !y && !z; }
-};
-
 class PlatformProperties : public Properties {
 public:
   PlatformProperties();
@@ -1062,59 +1046,35 @@ public:
     return 0;
   }
 
-  /// Find a GPU thread by block and thread indices.
+  /// Find a GPU thread by block and thread index patterns.
   ///
-  /// This method searches for a GPU thread matching the specified block and
-  /// thread coordinates. Platform implementations may apply context-based
-  /// defaults to the input patterns, such as inheriting an omitted coordinate
-  /// group from the thread of \a exe_ctx, or from the selected thread when
-  /// \a exe_ctx has no thread. The default implementation returns nullptr.
+  /// The platform parses the patterns given to `thread select --blockidx`
+  /// and `--threadidx`. It may apply context-based defaults to them, such as
+  /// inheriting an omitted pattern's coordinates from the thread of
+  /// \a exe_ctx, or from the selected thread when \a exe_ctx has no thread.
   ///
   /// \param[in] exe_ctx
   ///     The execution context of the command: the process to search for
   ///     threads, and the thread that context-based defaults come from.
   ///
   /// \param[in] block_idx
-  ///     The block index pattern to match. Unspecified dimensions within a
-  ///     supplied group match any value; an entirely unspecified group may
-  ///     receive a context-based default as described above.
+  ///     The block index pattern as the user gave it, or std::nullopt if it
+  ///     was omitted.
   ///
   /// \param[in] thread_idx
-  ///     The thread index pattern to match. Unspecified dimensions within a
-  ///     supplied group match any value; an entirely unspecified group may
-  ///     receive a context-based default as described above.
+  ///     The thread index pattern as the user gave it, or std::nullopt if it
+  ///     was omitted.
   ///
   /// \return
-  ///     The matching thread, or nullptr if not found or if this platform
-  ///     does not support GPU thread selection by coordinates.
-  virtual lldb::ThreadSP FindGPUThread(const ExecutionContext &exe_ctx,
-                                       const GPUDim3 &block_idx,
-                                       const GPUDim3 &thread_idx) {
-    return nullptr;
+  ///     The matching thread; a null thread if none matches or if this
+  ///     platform does not select GPU threads by coordinates; or an error if
+  ///     a pattern is malformed.
+  virtual llvm::Expected<lldb::ThreadSP>
+  FindGPUThread(const ExecutionContext &exe_ctx,
+                std::optional<llvm::StringRef> block_idx,
+                std::optional<llvm::StringRef> thread_idx) {
+    return lldb::ThreadSP();
   }
-
-  /// Parse a GPU coordinate string into a GPUDim3 structure.
-  ///
-  /// Supported formats:
-  /// - Single integer: "5" -> x=5
-  /// - Parenthesized single: "(5)" -> x=5
-  /// - Named single: "(x=5)" -> x=5
-  /// - Tuple: "(5, 2)" -> x=5, y=2
-  /// - Named tuple: "(x=5 y=2)" or "(x=5, y=2, z=3)"
-  /// - Mixed: "(5, y=2)" -> x=5, y=2
-  ///
-  /// This is a static method providing generic parsing suitable for most
-  /// GPU platforms.
-  ///
-  /// \param[in] input
-  ///     The input string to parse.
-  ///
-  /// \param[out] dim
-  ///     The GPUDim3 structure to populate with parsed coordinates.
-  ///
-  /// \return
-  ///     Status indicating success or error with description.
-  static Status ParseGPUCoordinate(llvm::StringRef input, GPUDim3 &dim);
 
   /// Let the platform of a GPU plugin target adjust a breakpoint location in
   /// the native target that the GPU plugin target belongs to.

@@ -89,9 +89,10 @@ public:
                             std::optional<lldb::StopReason> stop_reason_filter =
                                 std::nullopt) override;
 
-  lldb::ThreadSP FindGPUThread(const ExecutionContext &exe_ctx,
-                               const GPUDim3 &block_idx,
-                               const GPUDim3 &thread_idx) override;
+  llvm::Expected<lldb::ThreadSP>
+  FindGPUThread(const ExecutionContext &exe_ctx,
+                std::optional<llvm::StringRef> block_idx,
+                std::optional<llvm::StringRef> thread_idx) override;
 
   /// Disable \a bp_loc if it is in the host code that nvcc generates to
   /// launch a kernel and the GPU target can resolve its breakpoint in the

@@ -1580,6 +1580,120 @@ size_t PlatformNVGPU::GetGPUThreadStatus(
                           stop_reason_filter);
 }
 
+namespace {
+/// A pattern for a CUDA block or thread index. An axis without a value
+/// matches any value.
+struct GPUDim3 {
+  std::optional<int> x;
+  std::optional<int> y;
+  std::optional<int> z;
+
+  /// \return
+  ///     True if no axis has a value.
+  bool IsEmpty() const { return !x && !y && !z; }
+};
+} // namespace
+
+/// Parse a block or thread index pattern. Supported formats:
+/// - Single integer: "5" -> x=5
+/// - Parenthesized single: "(5)" -> x=5
+/// - Named single: "(x=5)" -> x=5
+/// - Tuple: "(5, 2)" -> x=5, y=2
+/// - Named tuple: "(x=5 y=2)" or "(x=5, y=2, z=3)"
+/// - Mixed: "(5, y=2)" -> x=5, y=2
+static llvm::Expected<GPUDim3> ParseGPUCoordinate(llvm::StringRef input) {
+  GPUDim3 dim;
+  input = input.trim();
+
+  // Check if input is wrapped in parentheses and remove them.
+  bool has_parens = false;
+  if (input.starts_with("(") && input.ends_with(")")) {
+    input = input.substr(1, input.size() - 2).trim();
+    has_parens = true;
+  }
+
+  // Try to parse as a simple integer first.
+  if (!has_parens) {
+    int value;
+    if (!input.getAsInteger(0, value)) {
+      dim.x = value;
+      return dim;
+    }
+  }
+
+  // Parse comma-separated or space-separated values with optional names.
+  llvm::SmallVector<llvm::StringRef, 3> parts;
+  input.split(parts, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+
+  // If no commas, try splitting by spaces.
+  if (parts.size() == 1) {
+    parts.clear();
+    input.split(parts, ' ', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+  }
+
+  for (llvm::StringRef part : parts) {
+    part = part.trim();
+    if (part.empty())
+      continue;
+
+    // Check if this is a named coordinate (e.g., "x=5").
+    size_t eq_pos = part.find('=');
+    if (eq_pos != llvm::StringRef::npos) {
+      llvm::StringRef name = part.substr(0, eq_pos).trim();
+      llvm::StringRef value_str = part.substr(eq_pos + 1).trim();
+      int value;
+      if (value_str.getAsInteger(0, value))
+        return llvm::createStringError("Invalid coordinate value '" +
+                                       value_str + "'");
+
+      if (name == "x")
+        dim.x = value;
+      else if (name == "y")
+        dim.y = value;
+      else if (name == "z")
+        dim.z = value;
+      else
+        return llvm::createStringError("Unknown coordinate name '" + name +
+                                       "'");
+    } else {
+      // Unnamed value, assign to x, y, z in order.
+      int value;
+      if (part.getAsInteger(0, value))
+        return llvm::createStringError("Invalid coordinate value '" + part +
+                                       "'");
+
+      if (!dim.x)
+        dim.x = value;
+      else if (!dim.y)
+        dim.y = value;
+      else if (!dim.z)
+        dim.z = value;
+      else
+        return llvm::createStringError(
+            "Too many coordinate values (max 3: x, y, z)");
+    }
+  }
+
+  if (dim.IsEmpty())
+    return llvm::createStringError("No valid coordinates found");
+
+  return dim;
+}
+
+/// Parse the pattern of a `thread select` option, whose coordinates \a name
+/// describes. An omitted pattern is empty and matches any value.
+static llvm::Expected<GPUDim3>
+ParseCoordinateOption(std::optional<llvm::StringRef> pattern,
+                      llvm::StringRef name) {
+  if (!pattern)
+    return GPUDim3();
+  llvm::Expected<GPUDim3> dim = ParseGPUCoordinate(*pattern);
+  if (!dim)
+    return llvm::createStringError(
+        "Invalid " + name + " format: " + llvm::toString(dim.takeError()));
+  return dim;
+}
+
 static bool CoordinateMatches(uint32_t actual,
                               const std::optional<int> &requested) {
   if (!requested)
@@ -1602,9 +1716,11 @@ CoordinateGroupMatches(const std::optional<nvgpu::Dim3u> &actual,
          CoordinateMatches(actual->z, requested.z);
 }
 
-lldb::ThreadSP PlatformNVGPU::FindGPUThread(const ExecutionContext &exe_ctx,
-                                            const GPUDim3 &block_idx,
-                                            const GPUDim3 &thread_idx) {
+/// Find the first thread, in list order, whose block and thread indices match
+/// the patterns.
+static ThreadSP FindThreadByCoordinates(const ExecutionContext &exe_ctx,
+                                        const GPUDim3 &block_idx,
+                                        const GPUDim3 &thread_idx) {
   Process *process = exe_ctx.GetProcessPtr();
   if (!process)
     return nullptr;
@@ -1660,4 +1776,19 @@ lldb::ThreadSP PlatformNVGPU::FindGPUThread(const ExecutionContext &exe_ctx,
   }
 
   return nullptr;
+}
+
+llvm::Expected<lldb::ThreadSP>
+PlatformNVGPU::FindGPUThread(const ExecutionContext &exe_ctx,
+                             std::optional<llvm::StringRef> block_idx,
+                             std::optional<llvm::StringRef> thread_idx) {
+  llvm::Expected<GPUDim3> block_pattern =
+      ParseCoordinateOption(block_idx, "block index");
+  if (!block_pattern)
+    return block_pattern.takeError();
+  llvm::Expected<GPUDim3> thread_pattern =
+      ParseCoordinateOption(thread_idx, "thread index");
+  if (!thread_pattern)
+    return thread_pattern.takeError();
+  return FindThreadByCoordinates(exe_ctx, *block_pattern, *thread_pattern);
 }

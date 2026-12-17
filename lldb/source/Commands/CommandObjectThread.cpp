@@ -1102,8 +1102,8 @@ public:
 
     void OptionParsingStarting(ExecutionContext *execution_context) override {
       m_thread_id = LLDB_INVALID_THREAD_ID;
-      m_block_idx = GPUDim3();
-      m_thread_idx = GPUDim3();
+      m_block_idx.reset();
+      m_thread_idx.reset();
     }
 
     Status SetOptionValue(uint32_t option_idx, llvm::StringRef option_arg,
@@ -1118,22 +1118,12 @@ public:
         }
         break;
       }
-      case 'b': {
-        // Use the default Platform implementation for parsing.
-        Status status = Platform::ParseGPUCoordinate(option_arg, m_block_idx);
-        if (status.Fail())
-          return Status::FromErrorStringWithFormat(
-              "Invalid block index format: %s", status.AsCString());
+      case 'b':
+        m_block_idx = option_arg.str();
         break;
-      }
-      case 'i': {
-        // Use the default Platform implementation for parsing.
-        Status status = Platform::ParseGPUCoordinate(option_arg, m_thread_idx);
-        if (status.Fail())
-          return Status::FromErrorStringWithFormat(
-              "Invalid thread index format: %s", status.AsCString());
+      case 'i':
+        m_thread_idx = option_arg.str();
         break;
-      }
 
       default:
         llvm_unreachable("Unimplemented option");
@@ -1147,8 +1137,10 @@ public:
     }
 
     lldb::tid_t m_thread_id;
-    GPUDim3 m_block_idx;
-    GPUDim3 m_thread_idx;
+    /// The GPU coordinate patterns as given; the target's platform parses
+    /// them.
+    std::optional<std::string> m_block_idx;
+    std::optional<std::string> m_thread_idx;
   };
 
   CommandObjectThreadSelect(CommandInterpreter &interpreter)
@@ -1203,8 +1195,7 @@ protected:
     }
 
     // Check if GPU coordinate options are specified.
-    bool has_gpu_options =
-        !m_options.m_block_idx.IsEmpty() || !m_options.m_thread_idx.IsEmpty();
+    bool has_gpu_options = m_options.m_block_idx || m_options.m_thread_idx;
 
     // Validate option combinations.
     if (has_gpu_options) {
@@ -1234,17 +1225,21 @@ protected:
         return;
       }
 
-      // Pass the requested patterns unchanged. The GPU platform applies any
-      // inheritance of coordinates from the command's thread.
-      ThreadSP new_thread_sp = platform_sp->FindGPUThread(
+      // Pass the requested patterns unchanged. The GPU platform parses them
+      // and applies any inheritance of coordinates from the command's thread.
+      llvm::Expected<ThreadSP> new_thread_sp = platform_sp->FindGPUThread(
           m_exe_ctx, m_options.m_block_idx, m_options.m_thread_idx);
       if (!new_thread_sp) {
+        result.SetError(new_thread_sp.takeError());
+        return;
+      }
+      if (!*new_thread_sp) {
         result.AppendError(
             "no GPU thread found matching the specified coordinates");
         return;
       }
 
-      process->GetThreadList().SetSelectedThreadByID(new_thread_sp->GetID(),
+      process->GetThreadList().SetSelectedThreadByID((*new_thread_sp)->GetID(),
                                                      true);
       result.SetStatus(eReturnStatusSuccessFinishNoResult);
       return;
