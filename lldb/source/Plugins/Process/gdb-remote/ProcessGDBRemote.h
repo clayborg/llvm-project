@@ -106,6 +106,8 @@ public:
 
   ArchSpec GetSystemArchitecture() override;
 
+  CFAComparison CompareCFAs(const StackID &lhs, const StackID &rhs) override;
+
   // Check if a given Process
   bool CanDebug(lldb::TargetSP target_sp,
                 bool plugin_specified_by_name) override;

@@ -237,6 +237,23 @@ ArchSpec ProcessGDBRemote::GetSystemArchitecture() {
   return m_gdb_comm.GetHostArchitecture();
 }
 
+CFAComparison ProcessGDBRemote::CompareCFAs(const StackID &lhs,
+                                            const StackID &rhs) {
+  if (GetTarget().GetArchitecture().GetMachine() != llvm::Triple::amdgcn)
+    return CFAComparison::NoOpinion;
+
+  const addr_t lhs_cfa = lhs.GetCallFrameAddressWithoutMetadata();
+  const addr_t rhs_cfa = rhs.GetCallFrameAddressWithoutMetadata();
+  // Leave equal CFAs to the inline-frame comparison, and invalid CFAs to the
+  // default comparison. Zero is a valid AMDGPU scratch address.
+  if (lhs_cfa == rhs_cfa || lhs_cfa == LLDB_INVALID_ADDRESS ||
+      rhs_cfa == LLDB_INVALID_ADDRESS)
+    return CFAComparison::NoOpinion;
+
+  // AMDGPU scratch stacks grow upward, so the larger CFA is younger.
+  return lhs_cfa > rhs_cfa ? CFAComparison::Younger : CFAComparison::Older;
+}
+
 bool ProcessGDBRemote::CanDebug(lldb::TargetSP target_sp,
                                 bool plugin_specified_by_name) {
   if (plugin_specified_by_name)
