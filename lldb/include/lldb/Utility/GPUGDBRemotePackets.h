@@ -100,6 +100,8 @@ struct GPUPluginBreakpointHitArgs {
   std::string plugin_name;
   GPUBreakpointInfo breakpoint;
   std::vector<SymbolValue> symbol_values;
+  /// Request a user-visible GPU stop if this hit changes the loaded modules.
+  bool stop_on_shared_library_events = false;
 
   std::optional<uint64_t> GetSymbolValue(llvm::StringRef symbol_name) const;
 };

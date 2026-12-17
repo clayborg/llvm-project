@@ -81,6 +81,13 @@ public:
 
     void SetStateStopped(uint64_t stop_id);
     void DidResume();
+    void DidEnd(lldb::StateType state) {
+      {
+        std::lock_guard<std::mutex> guard(m_mutex);
+        m_state = state;
+      }
+      m_cv.notify_all();
+    }
     void WaitForStop(uint64_t stop_id);
     void WaitForResume(uint64_t stop_id);
   };

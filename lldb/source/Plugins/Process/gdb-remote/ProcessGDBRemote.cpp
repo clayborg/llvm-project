@@ -914,6 +914,7 @@ bool ProcessGDBRemote::GPUBreakpointHit(void *baton,
   // to notifying lldb-server.
   GPUPluginBreakpointHitArgs args = *callback_data;
   Target &target = GetTarget();
+  args.stop_on_shared_library_events = GetStopOnSharedLibraryEvents();
   LookupSymbols(target.GetImages(), args.breakpoint.symbol_names,
                 args.symbol_values);
   std::optional<GPUPluginBreakpointHitResponse> response =
@@ -1037,15 +1038,9 @@ Status ProcessGDBRemote::HandleGPUActions(const GPUActions &gpu_action) {
     DeliverPendingGPUSymbols(GetTarget().GetImages());
   }
 
-  // Any commands below require a GPU process and it needs to have published
-  // its public state as stopped, otherwise the following unwanted behaviors
-  // might occur:
-  //  - if the state is running, then these actions will fail
-  //  - if the public state is not yet stopped, then there might be race
-  //    conditions in which the action triggered by the code below ends up
-  //    using stale information, as the GPU target hasn't finished processing
-  //    its internal metadata. It's worth mentioning that there are multiple
-  //    threads operating on the GPU target.
+  // A plug-in that needs a stopped GPU can request a wait below. When the
+  // loader uses the stopped CPU's connection, the GPU can keep running.
+  // Breakpoint insertion interrupts it if necessary.
   if (!(gpu_action.wait_for_gpu_process_to_stop ||
         gpu_action.load_libraries ||
         gpu_action.resume_gpu_process ||
@@ -1655,6 +1650,7 @@ ProcessGDBRemote::TraceGetBinaryData(const TraceGetBinaryDataRequest &request) {
 }
 
 void ProcessGDBRemote::DidExit() {
+  m_sync_state.DidEnd(eStateExited);
   // When we exit, disconnect from the GDB server communications
   m_gdb_comm.Disconnect();
 }
@@ -3198,6 +3194,7 @@ Status ProcessGDBRemote::DoDetach(bool keep_stopped) {
   StopAsyncThread();
 
   SetPrivateState(eStateDetached);
+  m_sync_state.DidEnd(eStateDetached);
   ResumePrivateStateThread();
 
   // KillDebugserverProcess ();
@@ -7019,9 +7016,12 @@ void ProcessGDBRemote::SyncState::WaitForResume(uint64_t stop_id) {
   Log *log = GetLog(GDBRLog::Plugin);
   std::unique_lock<std::mutex> ulock(m_mutex);
   LOG_HELPER("entering");
-  // Wait for the stop_id to be in the map to and for the state to be 
-  // eStateRunning.
-  m_cv.wait(ulock, [this, stop_id, log]{
+  // Wait until the GPU resumes from this stop or leaves the session.
+  m_cv.wait(ulock, [this, stop_id, log] {
+    // The user can detach at a library stop. The native loader must not
+    // wait for a GPU continue that can no longer arrive.
+    if (m_state == eStateDetached || m_state == eStateExited)
+      return true;
     if (m_stop_id.has_value()) {
       // Check if we are already past the stop_id, if so we can return.
       if (m_stop_id.value_or(0) > stop_id) {
@@ -7044,6 +7044,6 @@ void ProcessGDBRemote::SyncState::WaitForResume(uint64_t stop_id) {
     }
     return false; // Keep waiting
   });
-  LOG_HELPER("process resumed, success");
+  LOG_HELPER("resume wait finished");
 }
 #undef LOG_HELPER

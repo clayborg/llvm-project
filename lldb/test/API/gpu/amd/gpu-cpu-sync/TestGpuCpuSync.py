@@ -81,3 +81,36 @@ class GpuCpuSyncTestCase(AmdGpuTestCaseBase):
         )
         self.assertEqual(self.cpu_process.GetExitStatus(), 0)
         self.assertEqual(self.gpu_process.GetExitStatus(), 0)
+
+    def test_detach_at_gpu_library_unload(self):
+        """Detaching at a loader stop must release the waiting host."""
+        self.build()
+        threads = self.run_to_gpu_breakpoint("gpu_cpu_sync.hip", "// GPU BREAKPOINT")
+        self.assertTrue(threads)
+        self.gpu_target.DeleteAllBreakpoints()
+        listener = self.dbg.GetListener()
+
+        # The last wave exits before the host unloads the code object. The
+        # shadow thread should report the loader stop even with no live waves.
+        setting = "target.process.stop-on-sharedlibrary-events"
+        self.runCmd(f"settings set {setting} true")
+        try:
+            self.assertSuccess(self.gpu_process.Continue())
+            lldbutil.expect_state_changes(
+                self,
+                listener,
+                self.gpu_process,
+                [lldb.eStateRunning, lldb.eStateStopped],
+            )
+            self.assertEqual(
+                self.gpu_process.GetSelectedThread().GetStopReason(),
+                lldb.eStopReasonDynamicLoader,
+            )
+        finally:
+            self.runCmd(f"settings set {setting} false")
+
+        self.assertSuccess(self.gpu_process.Detach())
+        lldbutil.expect_state_changes(
+            self, listener, self.cpu_process, [lldb.eStateExited]
+        )
+        self.assertEqual(self.cpu_process.GetExitStatus(), 0)

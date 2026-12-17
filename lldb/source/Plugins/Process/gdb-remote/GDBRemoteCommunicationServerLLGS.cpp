@@ -1108,6 +1108,12 @@ GDBRemoteCommunicationServerLLGS::PrepareStopReplyPacketForThread(
   if (interrupt_stop && !m_interrupt_plugin_name.empty())
     response.Format("sync-plugin:{0};", m_interrupt_plugin_name);
 
+  // A breakpoint or exception can win the race with a loader interrupt.
+  // Preserve that reason and still ask the client to refresh the modules.
+  if (!interrupt_stop &&
+      process.GetInterruptStopReason() == eStopReasonDynamicLoader)
+    response.PutCString("library:1;");
+
   if (!description.empty()) {
     // Description may contains special chars, send as hex bytes.
     response.PutCString("description:");

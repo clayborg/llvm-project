@@ -698,11 +698,31 @@ LLDBServerPluginAMDGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
     if (!HandleGPUInternalBreakpointHit(m_gpu_internal_bp.value()))
       return llvm::createStringError(
           "Failed to handle ROCdbgapi loader breakpoint");
-    if (GetGPUProcess()->HasDyldChangesToReport()) {
+    auto *process = GetGPUProcess();
+    if (process->HasDyldChangesToReport()) {
+      // A requested loader stop goes through the same all-wave stop as a
+      // user interrupt. The GPU client loads the modules on the dyld stop
+      // and the host stays at the breakpoint until the user continues.
+      if (args.stop_on_shared_library_events && process->IsRunning() &&
+          !process->IsStoppingAllWaves()) {
+        const uint32_t stop_id = process->GetNextStopID();
+        Status error =
+            process->InterruptWithStopReason(eStopReasonDynamicLoader);
+        if (error.Success()) {
+          response.actions.stop_id = stop_id;
+          response.actions.wait_for_gpu_process_to_resume = true;
+          return response;
+        }
+        LLDB_LOG(log, "Failed to stop for GPU library event: {0}", error);
+      }
+
       // The host stays at the loader breakpoint while the client loads the
       // modules. It can interrupt a running GPU to insert breakpoints before
       // the host launches a kernel from a new module.
       response.actions.load_libraries = true;
+      // If the GPU was already stopping or could not be interrupted, keep
+      // its original reason and honor the requested stop on the host.
+      response.auto_resume_native = !args.stop_on_shared_library_events;
       if (!m_is_connected && !m_is_listening) {
         // Stop the host on the first connection to let the user set GPU
         // breakpoints before the first kernel runs.

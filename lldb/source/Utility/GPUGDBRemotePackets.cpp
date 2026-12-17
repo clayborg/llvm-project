@@ -142,7 +142,9 @@ bool fromJSON(const json::Value &value, GPUPluginBreakpointHitArgs &data,
   ObjectMapper o(value, path);
   return o && o.map("plugin_name", data.plugin_name) &&
          o.map("breakpoint", data.breakpoint) &&
-         o.map("symbol_values", data.symbol_values);
+         o.map("symbol_values", data.symbol_values) &&
+         o.mapOptional("stop_on_shared_library_events",
+                       data.stop_on_shared_library_events);
 }
 
 json::Value toJSON(const GPUPluginBreakpointHitArgs &data) {
@@ -150,6 +152,7 @@ json::Value toJSON(const GPUPluginBreakpointHitArgs &data) {
       {"plugin_name", data.plugin_name},
       {"breakpoint", data.breakpoint},
       {"symbol_values", data.symbol_values},
+      {"stop_on_shared_library_events", data.stop_on_shared_library_events},
   });
 }
 
