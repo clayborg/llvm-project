@@ -94,13 +94,19 @@ private:
   std::vector<Entry> m_entries;
 };
 
-/// Resume the group only when all live members have stopped for the user.
-/// The first public stop interrupts the other members. Any final stop
-/// satisfies the request, even if a peer hit its own breakpoint.
+/// Coordinate asynchronous stops and resumes across the group's processes.
 ///
-/// Return to the listener after sending interrupts. It may have to deliver
-/// the peers' stops on the same thread. Synchronous resumes and internal
-/// debugger operations stay local to the process.
+/// A resume succeeds when every member accepts its request. A GPU can hit
+/// a breakpoint before the CPU even starts, so we don't require all members
+/// to be running at once or wait for public running events.
+///
+/// The first public stop interrupts the other members. Before the next
+/// resume, every live member must finish publishing its stop, whatever the
+/// reason. Only stops need a group deadline because a peer's stop event
+/// can still be queued after the peer has stopped.
+///
+/// Return to the listener after sending interrupts so it can deliver those
+/// events. Synchronous resumes and internal operations stay process-local.
 class TargetGroupWithRunControl
     : public llvm::RTTIExtends<TargetGroupWithRunControl, TargetGroup> {
   using Base = llvm::RTTIExtends<TargetGroupWithRunControl, TargetGroup>;
@@ -164,8 +170,17 @@ private:
 
   // Never call a process plug-in or change a stop reason under this lock.
   mutable std::mutex m_run_mutex;
+
+  /// Controls whether we enable group synchronization so the group's processes
+  /// stop and resume together.
   bool m_enabled = false;
+
+  /// Tracks the group's execution phase. While resuming, defer interrupts
+  /// until the resume loop finishes so they reach newly started peers.
   State m_state = State::Stopped;
+
+  /// Records the initiating target and deadline for a pending group stop.
+  /// Keep the request after a timeout so a late reply still counts.
   std::optional<GroupStop> m_stop;
 };
 

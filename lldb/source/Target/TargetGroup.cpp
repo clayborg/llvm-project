@@ -205,7 +205,7 @@ static std::string GetTargetName(Target &target) {
 }
 
 // An expression can run on behalf of a process stopped for the user.
-static bool ReadyToResume(const ProcessSP &process) {
+static bool IsFullyStopped(const ProcessSP &process) {
   return process->IsStoppedForUser() &&
          !process->GetModIDRef().IsRunningExpression();
 }
@@ -237,7 +237,7 @@ Status TargetGroupWithRunControl::SetRunControlEnabled(bool enabled) {
   const bool timed_out = !enabled && m_stop && m_stop->deadline &&
                          std::chrono::steady_clock::now() >= *m_stop->deadline;
   if (m_state == State::Resuming || (m_stop && !m_stop->deadline) ||
-      (!timed_out && !llvm::all_of(members, ReadyToResume)))
+      (!timed_out && !llvm::all_of(members, IsFullyStopped)))
     return Status::FromErrorString(
         "cannot change synchronization until all group members have stopped");
 
@@ -278,11 +278,12 @@ void TargetGroupWithRunControl::StopGroup(std::unique_lock<std::mutex> &lock,
   m_state = State::Stopping;
   lock.unlock();
 
+  // Give each peer its full interrupt timeout before allowing the user
+  // to disable synchronization while the group is still stopping.
   std::chrono::seconds timeout{0};
   for (const auto &peer : members) {
     if (peer->IsStoppedForUser() || peer->IsPublishingStop())
       continue;
-    // Allow the slowest peer its configured interrupt timeout.
     timeout = std::max(timeout, peer->GetInterruptTimeout());
     if (!peer->GetModIDRef().IsRunningExpression())
       peer->InterruptSingleProcess();
@@ -298,11 +299,18 @@ void TargetGroupWithRunControl::StopGroup(std::unique_lock<std::mutex> &lock,
 void TargetGroupWithRunControl::FinishStopIfReady(
     llvm::ArrayRef<ProcessSP> members, Process *publishing) {
   assert(m_state == State::Stopping && m_stop);
+  // A peer can reply before StopGroup finishes sending interrupts.
+  // Let StopGroup check again once it has set the deadline.
   if (!m_stop->deadline)
     return;
+
+  // Don't report a group stop until every member is stopped. We can count
+  // the process publishing this stop, but other members may still need
+  // m_stop to determine their stop reasons.
   for (const auto &member : members)
-    if (member.get() != publishing && !ReadyToResume(member))
+    if (member.get() != publishing && !IsFullyStopped(member))
       return;
+
   m_stop.reset();
   m_state = State::Stopped;
 }
@@ -375,13 +383,18 @@ TargetGroupWithRunControl::TryBeginResume(llvm::ArrayRef<ProcessSP> members) {
   if (!m_enabled || m_state == State::Resuming || (m_stop && !m_stop->deadline))
     return Status::FromErrorString(g_resume_refused);
 
-  auto waiting = llvm::find_if_not(members, ReadyToResume);
-  if (waiting != members.end()) {
-    if (!m_stop || (*waiting)->IsPublishingStop() ||
+  const auto *first_not_fully_stopped =
+      llvm::find_if_not(members, IsFullyStopped);
+  if (first_not_fully_stopped != members.end()) {
+    // Always refuse to resume a partially stopped group. Report a timeout
+    // only if we're still waiting for a stop. A process publishing its
+    // stop has already responded.
+    if (!m_stop || (*first_not_fully_stopped)->IsPublishingStop() ||
         std::chrono::steady_clock::now() < *m_stop->deadline)
       return Status::FromErrorString(g_resume_refused);
+
     lock.unlock();
-    auto &target = (*waiting)->GetTarget();
+    auto &target = (*first_not_fully_stopped)->GetTarget();
     auto groups = target.GetDebugger().GetTargetGroupList().GetGroups();
     auto it = llvm::find(groups, shared_from_this());
     if (it == groups.end())
@@ -392,8 +405,8 @@ TargetGroupWithRunControl::TryBeginResume(llvm::ArrayRef<ProcessSP> members) {
         GetTargetName(target), it - groups.begin());
   }
 
-  // Concurrent stops or an exiting peer can leave the group in Stopping
-  // even though every remaining process is ready.
+  // Concurrent stops or an exiting peer can leave the group in Stopping.
+  // All live members have stopped, so we can clear the previous request.
   m_stop.reset();
   m_state = State::Resuming;
   return {};
