@@ -585,6 +585,12 @@ public:
   /// AMDGPU private memory.
   virtual AddrAndType GetAddressOf(bool scalar_is_load_address = true);
 
+  /// Remove ptrauth bits from address if the type has a ptrauth qualifier.
+  std::optional<lldb::addr_t> GetStrippedPointerValue(lldb::addr_t address);
+
+  /// TODO: Remove this once callers have moved to GetPointeeProcessAddress(),
+  /// which keeps the address space of a pointee in another one, such as AMDGPU
+  /// generic, local or private memory.
   virtual AddrAndType GetPointerValue();
 
   /// The pointer value as stored: an address in its pointee's address space,

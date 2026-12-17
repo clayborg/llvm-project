@@ -119,14 +119,9 @@ bool ValueObjectChild::UpdateValue() {
 
       lldb::addr_space_t address_space = parent->GetChildAddressSpace();
       if (parent->GetCompilerType().ShouldTreatScalarValueAsAddress()) {
-        AddrAndType addr_and_type = parent->GetPointerValue();
-        m_value.GetScalar() = addr_and_type.address;
-        if (addr_and_type.addr_space != LLDB_DEFAULT_ADDRESS_SPACE) {
-          const bool thread_and_frame_only_if_stopped = true;
-          ExecutionContext exe_ctx(
-              GetExecutionContextRef().Lock(thread_and_frame_only_if_stopped));
-          m_value.SetAddressSpace(addr_and_type.addr_space, &exe_ctx);
-        }
+        ProcessAddress pointee = parent->GetPointeeProcessAddress().address;
+        m_value.GetScalar() = pointee.GetValue();
+        address_space = pointee.GetAddressSpace();
 
         switch (parent->GetAddressTypeOfChildren()) {
         case eAddressTypeFile: {
@@ -160,9 +155,7 @@ bool ValueObjectChild::UpdateValue() {
             m_value.GetScalar().ULongLong(LLDB_INVALID_ADDRESS), address_space);
         if (!parent_address.IsValid()) {
           m_error = Status::FromErrorString("parent address is invalid.");
-        } else if (addr == 0 &&
-                   (!address_space ||
-                    *address_space == LLDB_DEFAULT_ADDRESS_SPACE)) {
+        } else if (parent_address.IsNil()) {
           m_error = Status::FromErrorString("parent is NULL");
         } else {
           // If a bitfield doesn't fit into the child_byte_size'd window at

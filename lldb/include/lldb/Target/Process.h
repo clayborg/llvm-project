@@ -1635,8 +1635,8 @@ public:
   ///     size, then this function will get called again with \a
   ///     process_addr, \a buf, and \a size updated appropriately. Zero is
   ///     returned in the case of an error.
-  virtual size_t ReadMemory(const ProcessAddress &process_addr, void *buf,
-                            size_t size, Status &error);
+  size_t ReadMemory(const ProcessAddress &process_addr, void *buf, size_t size,
+                    Status &error);
 
   /// Read from multiple memory ranges and write the results into buffer.
   ///
@@ -1789,6 +1789,11 @@ public:
                                       int64_t fail_value, Status &error);
 
   lldb::addr_t ReadPointerFromMemory(lldb::addr_t vm_addr, Status &error);
+
+  /// Use Process::ReadMemoryRanges to efficiently read multiple pointers from
+  /// memory at once.
+  llvm::SmallVector<std::optional<lldb::addr_t>>
+  ReadPointersFromMemory(llvm::ArrayRef<lldb::addr_t> ptr_locs);
 
   bool WritePointerToMemory(lldb::addr_t vm_addr, lldb::addr_t ptr_value,
                             Status &error);
@@ -2112,12 +2117,6 @@ public:
   llvm::Expected<ProcessAddress> LoadAddressToPointer(
       lldb::addr_t address,
       lldb::addr_space_t address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID);
-
-  llvm::Expected<AddressSpaceInfo>
-  GetAddressSpaceInfo(llvm::StringRef address_space_name);
-
-  llvm::Expected<AddressSpaceInfo>
-  GetAddressSpaceInfo(lldb::addr_space_t address_space_id);
 
   /// Get the number of watchpoints supported by this target.
   ///
@@ -2970,6 +2969,11 @@ void PruneThreadPlans();
     return m_address_spaces;
   }
 
+  /// The address space pointers point into: the one the process marks with
+  /// AddressSpaceInfo::is_pointee_default, such as AMDGPU's generic address
+  /// space, else the default address space.
+  lldb::addr_space_t GetDefaultPointeeAddressSpace();
+
 protected:
   friend class Trace;
 
@@ -3096,6 +3100,12 @@ protected:
   virtual size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
                               size_t size, Status &error) = 0;
 
+  /// Reads each range individually via ReadMemoryFromInferior, bypassing the
+  /// memory cache. Subclasses may override it to batch the reads more
+  /// efficiently.
+  virtual llvm::SmallVector<llvm::MutableArrayRef<uint8_t>>
+  DoReadMemoryRanges(llvm::ArrayRef<Range<lldb::addr_t, size_t>> ranges,
+                     llvm::MutableArrayRef<uint8_t> buffer);
   /// Actually do the writing of memory to an address space of a process
   /// other than the default one.
   ///

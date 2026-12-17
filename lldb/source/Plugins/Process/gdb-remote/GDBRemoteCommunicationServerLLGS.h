@@ -338,9 +338,7 @@ protected:
 
   PacketResult Handle_QMemTags(StringExtractorGDBRemote &packet);
 
-  PacketResult Handle_qMemRead(StringExtractorGDBRemote &packet);
   
-  PacketResult Handle_jAddressSpacesInfo(StringExtractorGDBRemote &packet);
 
   PacketResult Handle_T(StringExtractorGDBRemote &packet);
 

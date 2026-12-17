@@ -469,16 +469,10 @@ bool ProcessNVGPUCore::DoUpdateThreadList(ThreadList &old_thread_list,
   return tid > 0;
 }
 
-size_t ProcessNVGPUCore::ReadMemory(const ProcessAddress &process_addr,
-                                    void *buf, size_t size, Status &error) {
-  error.Clear();
-  if (!process_addr.IsInDefaultAddressSpace())
-    return DoReadMemory(process_addr, buf, size, error);
-
-  addr_t addr = process_addr.GetValue();
-  if (ABISP abi_sp = GetABI())
-    addr = abi_sp->FixAnyAddress(addr);
-  return ReadGlobalMemory(addr, buf, size, error);
+bool ProcessNVGPUCore::ShouldUseMemoryCache(
+    const ProcessAddress &process_addr) {
+  // The core file is already a local copy of this memory.
+  return false;
 }
 
 SectionSP ProcessNVGPUCore::FindGlobalMemorySection(addr_t addr) const {

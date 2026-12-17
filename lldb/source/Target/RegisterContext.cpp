@@ -352,11 +352,15 @@ Status RegisterContext::ReadRegisterValueFromMemory(
     // Check if the ABI specifies a default address space for saved registers
     size_t bytes_read = 0;
     if (ABI *abi = process_sp->GetABI().get()) {
+      // An address that names no address space is in the one the ABI names
+      // for the stack, where saved registers live.
       lldb::addr_space_t stack_addr_space = abi->GetDefaultStackAddressSpace();
-      if (!abi->IsDefaultAddressSpace(stack_addr_space)) {
+      if (src_addr.IsInDefaultAddressSpace() &&
+          !abi->IsDefaultAddressSpace(stack_addr_space)) {
         // Use the ABI-specified address space
         bytes_read = process_sp->ReadMemory(
-            ProcessAddress(src_addr, stack_addr_space, m_thread.GetID()),
+            ProcessAddress(src_addr.GetValue(), stack_addr_space,
+                           m_thread.GetID()),
             src.data(), src_len, error);
       } else {
         // Standard memory read for architectures without special address spaces
@@ -420,13 +424,14 @@ Status RegisterContext::WriteRegisterValueToMemory(
     } else {
       // Write to the address space that the ABI names for the stack, where
       // ReadRegisterValueFromMemory reads a saved register from.
-      ProcessAddress dst_process_addr(dst_addr);
+      ProcessAddress dst_process_addr = dst_addr;
       if (ABI *abi = process_sp->GetABI().get()) {
         lldb::addr_space_t stack_addr_space =
             abi->GetDefaultStackAddressSpace();
-        if (!abi->IsDefaultAddressSpace(stack_addr_space))
-          dst_process_addr =
-              ProcessAddress(dst_addr, stack_addr_space, m_thread.GetID());
+        if (dst_addr.IsInDefaultAddressSpace() &&
+            !abi->IsDefaultAddressSpace(stack_addr_space))
+          dst_process_addr = ProcessAddress(dst_addr.GetValue(),
+                                            stack_addr_space, m_thread.GetID());
       }
       const uint32_t bytes_written = process_sp->WriteMemory(
           dst_process_addr, dst.data(), bytes_copied, error);

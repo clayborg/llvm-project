@@ -1974,6 +1974,7 @@ Status Process::DisableSoftwareBreakpoint(BreakpointSite *bp_site) {
   return error;
 }
 
+
 size_t Process::WriteMemory(const ProcessAddress &process_addr, const void *buf,
                             size_t size, Status &error) {
   error.Clear();
@@ -2019,9 +2020,40 @@ size_t Process::DoWriteMemory(const ProcessAddress &process_addr,
   return 0;
 }
 
-// Uncomment to verify memory caching works after making changes to caching
-// code
-//#define VERIFY_MEMORY_READS
+#ifndef NDEBUG
+void Process::VerifyMemoryRead(addr_t addr, const void *cache_buf,
+                               size_t cache_bytes_read, size_t size,
+                               const Status &cache_error) {
+  // A failed cache read stopped early, so only the bytes it did return and
+  // the contents can be compared.
+  const bool truncated = cache_error.Fail();
+
+  std::vector<uint8_t> verify_buf(size, 0);
+  Status verify_error;
+  const size_t verify_bytes_read = ReadMemoryFromInferior(
+      addr, verify_buf.data(), verify_buf.size(), verify_error);
+  const size_t comparable = std::min(cache_bytes_read, verify_bytes_read);
+
+  const char *mismatch = nullptr;
+  if (!truncated && cache_bytes_read != verify_bytes_read)
+    mismatch = "byte count";
+  else if (memcmp(cache_buf, verify_buf.data(), comparable) != 0)
+    mismatch = "contents";
+  else if (!truncated && cache_error.Success() != verify_error.Success())
+    mismatch = "status";
+  if (!mismatch)
+    return;
+
+  // Log before the assert, which cannot carry the two results.
+  LLDB_LOG(GetLog(LLDBLog::Process),
+           "memory cache verification failed on {0}: read of {1} bytes at "
+           "{2:x} returned {3} bytes ({4}) from the cache and {5} bytes ({6}) "
+           "from the process",
+           mismatch, size, addr, cache_bytes_read, cache_error,
+           verify_bytes_read, verify_error);
+  assert(false && "memory cache returned something the process did not");
+}
+#endif
 
 size_t Process::ReadMemory(const ProcessAddress &process_addr, void *buf,
                            size_t size, Status &error) {
@@ -2034,58 +2066,6 @@ size_t Process::ReadMemory(const ProcessAddress &process_addr, void *buf,
     if (!info) {
       error = Status::FromError(info.takeError());
       return 0;
-    }
-
-    // TODO: Share this loop with ReadMemoryFromInferior. Only the default
-    // address space needs its FixAnyAddress and breakpoint opcode removal.
-    if (buf == nullptr || size == 0)
-      return 0;
-
-    size_t bytes_read = 0;
-    uint8_t *bytes = static_cast<uint8_t *>(buf);
-    while (bytes_read < size) {
-      const size_t curr_size = size - bytes_read;
-      ProcessAddress curr_process_addr(process_addr.GetValue() + bytes_read,
-                                       process_addr.GetAddressSpace(),
-                                       process_addr.GetThreadID());
-      const size_t curr_bytes_read =
-          DoReadMemory(curr_process_addr, bytes + bytes_read, curr_size, error);
-      bytes_read += curr_bytes_read;
-      if (curr_bytes_read == curr_size || curr_bytes_read == 0)
-        break;
-    }
-    return bytes_read;
-  }
-
-  lldb::addr_t addr = process_addr.GetValue();
-  if (ABISP abi_sp = GetABI())
-    addr = abi_sp->FixAnyAddress(addr);
-
-  if (!GetDisableMemoryCache()) {
-#if defined(VERIFY_MEMORY_READS)
-    // Memory caching is enabled, with debug verification
-
-    if (buf && size) {
-      // Uncomment the line below to make sure memory caching is working.
-      // I ran this through the test suite and got no assertions, so I am
-      // pretty confident this is working well. If any changes are made to
-      // memory caching, uncomment the line below and test your changes!
-
-      // Verify all memory reads by using the cache first, then redundantly
-      // reading the same memory from the inferior and comparing to make sure
-      // everything is exactly the same.
-      std::string verify_buf(size, '\0');
-      assert(verify_buf.size() == size);
-      const size_t cache_bytes_read =
-          m_memory_cache.Read(this, addr, buf, size, error);
-      Status verify_error;
-      const size_t verify_bytes_read =
-          ReadMemoryFromInferior(addr, const_cast<char *>(verify_buf.data()),
-                                 verify_buf.size(), verify_error);
-      assert(cache_bytes_read == verify_bytes_read);
-      assert(memcmp(buf, verify_buf.data(), verify_buf.size()) == 0);
-      assert(verify_error.Success() == error.Success());
-      return cache_bytes_read;
     }
     return ReadMemoryFromInferior(process_addr, buf, size, error);
   }
@@ -2565,6 +2545,12 @@ addr_t Process::ReadPointerFromMemory(lldb::addr_t vm_addr, Status &error) {
                                   error))
     return scalar.ULongLong(LLDB_INVALID_ADDRESS);
   return LLDB_INVALID_ADDRESS;
+}
+
+llvm::SmallVector<std::optional<addr_t>>
+Process::ReadPointersFromMemory(llvm::ArrayRef<addr_t> ptr_locs) {
+  const size_t ptr_size = GetAddressByteSize();
+  return ReadUnsignedIntegersFromMemory(ptr_locs, ptr_size);
 }
 
 bool Process::WritePointerToMemory(lldb::addr_t vm_addr, lldb::addr_t ptr_value,
@@ -7255,6 +7241,13 @@ Process::GetAddressSpaceInfo(lldb::addr_space_t address_space_id) {
   return llvm::createStringError("invalid address space id %" PRIu64
                                  ", expected one of: %s",
                                  address_space_id, ids.c_str());
+}
+
+lldb::addr_space_t Process::GetDefaultPointeeAddressSpace() {
+  for (const AddressSpaceInfo &address_space_info : m_address_spaces)
+    if (address_space_info.is_pointee_default)
+      return address_space_info.space_id;
+  return LLDB_DEFAULT_ADDRESS_SPACE_ID;
 }
 
 lldb::ThreadGroupSP Process::GetSIMDThreadGroup(lldb::tid_t simd_id) {

@@ -485,6 +485,7 @@ ParsedDWARFTypeAttributes::ParsedDWARFTypeAttributes(const DWARFDIE &die) {
 
     case DW_AT_address_class:
       address_class = form_value.Unsigned();
+      addr_space = address_class;
       break;
 
     case DW_AT_declaration:
@@ -564,9 +565,6 @@ ParsedDWARFTypeAttributes::ParsedDWARFTypeAttributes(const DWARFDIE &die) {
     case DW_AT_APPLE_enum_kind:
       enum_kind = static_cast<clang::EnumExtensibilityAttr::Kind>(
           form_value.Unsigned());
-      break;
-    case DW_AT_address_class:
-      addr_space = form_value.Unsigned();
       break;
     }
   }
@@ -834,10 +832,19 @@ DWARFASTParserClang::ParseTypeModifier(const SymbolContext &sc,
         attrs.name.GetStringRef(), attrs.encoding, bit_size);
     break;
   }
-  case DW_TAG_pointer_type:
+  case DW_TAG_pointer_type: {
     encoding_data_type = Type::eEncodingIsPointerUID;
-    payload = TypePayloadClang(attrs.address_class);
+    // An NVPTX pointer keeps its address class on the lldb Type instead (see
+    // optional_addr_space below), where the NVGPU value code reads it. In the
+    // payload, ValueObject would treat it as the pointee's address space, which
+    // has no flat aperture, and reject the pointer's value.
+    // TODO: Read the NVPTX address class from the payload too, once the NVGPU
+    // value code uses ValueObject::GetPointeeProcessAddress().
+    ModuleSP module_sp = die.GetModule();
+    if (!module_sp || !module_sp->GetArchitecture().GetTriple().isNVPTX())
+      payload = TypePayloadClang(attrs.address_class);
     break;
+  }
   case DW_TAG_reference_type:
     encoding_data_type = Type::eEncodingIsLValueReferenceUID;
     break;

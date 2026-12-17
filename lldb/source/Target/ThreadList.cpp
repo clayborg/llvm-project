@@ -121,24 +121,6 @@ void ThreadList::InsertThread(const ThreadSP &thread_sp, uint32_t idx) {
   m_tid_to_index.clear();
 }
 
-void ThreadList::AddThread(const ThreadSP &thread_sp) {
-  std::lock_guard<std::recursive_mutex> guard(GetMutex());
-  ThreadCollection::AddThread(thread_sp);
-  m_tid_to_index.clear();
-}
-
-void ThreadList::AddThreadSortedByIndexID(const ThreadSP &thread_sp) {
-  std::lock_guard<std::recursive_mutex> guard(GetMutex());
-  ThreadCollection::AddThreadSortedByIndexID(thread_sp);
-  m_tid_to_index.clear();
-}
-
-void ThreadList::InsertThread(const ThreadSP &thread_sp, uint32_t idx) {
-  std::lock_guard<std::recursive_mutex> guard(GetMutex());
-  ThreadCollection::InsertThread(thread_sp, idx);
-  m_tid_to_index.clear();
-}
-
 /// Whether \a tid can be a key of m_tid_to_index. This DenseMap reserves two
 /// key values, so threads with those IDs are found with a linear scan.
 static bool CanIndexThreadID(lldb::tid_t tid) {

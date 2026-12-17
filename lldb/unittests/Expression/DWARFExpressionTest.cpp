@@ -176,10 +176,6 @@ struct MockProcess : Process {
     return DoReadMemoryImpl(process_addr.GetValue(), address_space, buf, size,
                             error);
   }
-  size_t ReadMemory(const ProcessAddress &process_addr, void *buf, size_t size,
-                    Status &status) override {
-    return DoReadMemory(process_addr, buf, size, status);
-  }
   bool ShouldUseMemoryCache(const ProcessAddress &) override { return false; }
   bool CanDebug(lldb::TargetSP, bool) override { return true; }
   Status DoDestroy() override { return Status(); }

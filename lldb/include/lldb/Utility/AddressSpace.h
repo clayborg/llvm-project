@@ -38,11 +38,16 @@ bool fromJSON(const llvm::json::Value &value, FlatAperture &data,
 llvm::json::Value toJSON(const FlatAperture &data);
 
 /// A single address space reported by a process.
-/// A single address space reported by a process.
 struct AddressSpaceInfo {
   std::string name;
   lldb::addr_space_t space_id = 0;
   bool is_thread_specific = false;
+  std::optional<FlatAperture> flat_aperture = std::nullopt;
+  /// True if pointers point into this address space: a pointer value whose
+  /// type names no address space, such as a generic pointer on AMDGPU, is an
+  /// address in it. Addresses in the default address space name the same
+  /// memory in it. At most one address space of a process sets this.
+  bool is_pointee_default = false;
 };
 
 bool fromJSON(const llvm::json::Value &value, AddressSpaceInfo &data,

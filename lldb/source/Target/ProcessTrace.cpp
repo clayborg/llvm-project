@@ -82,15 +82,9 @@ void ProcessTrace::RefreshStateAfterStop() {}
 
 Status ProcessTrace::DoDestroy() { return Status(); }
 
-size_t ProcessTrace::ReadMemory(const ProcessAddress &process_addr, void *buf,
-                                size_t size, Status &error) {
-  lldb::addr_t addr = process_addr.GetValue();
-  if (const ABISP &abi = GetABI())
-    addr = abi->FixAnyAddress(addr);
-
-  // Don't allow the caching that lldb_private::Process::ReadMemory does since
-  // we have it all cached in the trace files.
-  return DoReadMemory(addr, buf, size, error);
+bool ProcessTrace::ShouldUseMemoryCache(const ProcessAddress &process_addr) {
+  // The trace files are already a local copy of this memory.
+  return false;
 }
 
 void ProcessTrace::Clear() { m_thread_list.Clear(); }

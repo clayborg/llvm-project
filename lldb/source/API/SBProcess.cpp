@@ -961,31 +961,6 @@ lldb::addr_space_t SBProcess::GetAddressSpaceID(const char *name,
   sb_error.Clear();
   return info->space_id;
 }
-lldb::addr_space_t SBProcess::GetAddressSpaceID(const char *name,
-                                                SBError &sb_error) {
-  LLDB_INSTRUMENT_VA(this, name, sb_error);
-
-  ProcessSP process_sp(GetSP());
-  if (!process_sp) {
-    sb_error = Status::FromErrorString("SBProcess is invalid");
-    return LLDB_INVALID_ADDRESS_SPACE_ID;
-  }
-
-  if (!name || !name[0]) {
-    sb_error = Status::FromErrorString("an address space name is required");
-    return LLDB_INVALID_ADDRESS_SPACE_ID;
-  }
-
-  std::lock_guard<std::recursive_mutex> guard(
-      process_sp->GetTarget().GetAPIMutex());
-  llvm::Expected<AddressSpaceInfo> info = process_sp->GetAddressSpaceInfo(name);
-  if (!info) {
-    sb_error = Status::FromError(info.takeError());
-    return LLDB_INVALID_ADDRESS_SPACE_ID;
-  }
-  sb_error.Clear();
-  return info->space_id;
-}
 
 size_t SBProcess::ReadCStringFromMemory(addr_t addr, void *buf, size_t size,
                                         lldb::SBError &sb_error) {

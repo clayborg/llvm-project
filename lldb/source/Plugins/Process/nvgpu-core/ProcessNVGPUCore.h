@@ -102,8 +102,8 @@ public:
   bool DoUpdateThreadList(lldb_private::ThreadList &old_thread_list,
                           lldb_private::ThreadList &new_thread_list) override;
 
-  size_t ReadMemory(const lldb_private::ProcessAddress &process_addr, void *buf,
-                    size_t size, lldb_private::Status &error) override;
+  bool ShouldUseMemoryCache(
+      const lldb_private::ProcessAddress &process_addr) override;
 
   size_t DoReadMemory(const lldb_private::ProcessAddress &process_addr,
                       void *buf, size_t size,

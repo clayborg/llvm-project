@@ -77,7 +77,6 @@ Value &Value::operator=(const Value &rhs) {
     m_context = rhs.m_context;
     m_value_type = rhs.m_value_type;
     m_context_type = rhs.m_context_type;
-    m_address_space_id = rhs.m_address_space_id;
     const uintptr_t rhs_value =
         (uintptr_t)rhs.m_value.ULongLong(LLDB_INVALID_ADDRESS);
     if ((rhs_value != 0) &&
@@ -146,15 +145,17 @@ Value::ValueType Value::GetValueTypeFromAddressType(AddressType address_type) {
 
 void Value::SetAddressSpace(lldb::addr_space_t addr_space,
                             ExecutionContext *exe_ctx) {
-  if (exe_ctx == nullptr || exe_ctx->GetProcessSP() == nullptr) {
-    m_address_space_id = LLDB_DEFAULT_ADDRESS_SPACE;
+  // A value in the default address space has no address space ID.
+  if (addr_space == LLDB_DEFAULT_ADDRESS_SPACE || exe_ctx == nullptr ||
+      exe_ctx->GetProcessSP() == nullptr) {
+    m_address_space_id.reset();
     return;
   }
 
   Process *process = exe_ctx->GetProcessPtr();
   ABI *abi = process->GetABI().get();
   if (abi != nullptr && abi->IsDefaultAddressSpace(addr_space)) {
-    m_address_space_id = LLDB_DEFAULT_ADDRESS_SPACE;
+    m_address_space_id.reset();
     return;
   }
 
@@ -600,18 +601,14 @@ Status Value::GetValueAsData(ExecutionContext *exe_ctx, DataExtractor &data,
         Process *process = exe_ctx->GetProcessPtr();
 
         if (process) {
-          size_t bytes_read = 0;
-          if (m_address_space_id.has_value() &&
-              *m_address_space_id != LLDB_DEFAULT_ADDRESS_SPACE) {
-            std::optional<lldb::tid_t> tid;
-            if (Thread *thread = exe_ctx->GetThreadPtr())
-              tid = thread->GetID();
-            bytes_read = process->ReadMemory(
-                ProcessAddress(address, *m_address_space_id, tid), dst,
-                byte_size, error);
-          } else {
-            bytes_read = process->ReadMemory(address, dst, byte_size, error);
-          }
+          std::optional<lldb::tid_t> tid;
+          if (Thread *thread = exe_ctx->GetThreadPtr())
+            tid = thread->GetID();
+          ProcessAddress process_addr(
+              address,
+              m_address_space_id.value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID), tid);
+          const size_t bytes_read =
+              process->ReadMemory(process_addr, dst, byte_size, error);
           if (bytes_read != byte_size)
             error = Status::FromErrorStringWithFormat(
                 "read memory from 0x%" PRIx64 " failed (%u of %u bytes read)",

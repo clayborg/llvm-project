@@ -3665,6 +3665,9 @@ llvm::Error ProcessGDBRemote::ParseMultiMemReadPacket(
         "MultiMemRead response had {0} sizes, expected {1}", num_sizes,
         expected_num_ranges);
 
+  return llvm::Error::success();
+}
+
 bool ProcessGDBRemote::SupportsMemoryTagging() {
   return m_gdb_comm.GetMemoryTaggingSupported();
 }

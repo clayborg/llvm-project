@@ -746,7 +746,6 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
       ExecutionContext exe_ctx(GetExecutionContextRef());
       if (Target *target = exe_ctx.GetTargetPtr()) {
         heap_buf_ptr->SetByteSize(bytes);
-
         size_t bytes_read = 0;
         if (addr_space != LLDB_DEFAULT_ADDRESS_SPACE) {
           std::optional<lldb::tid_t> tid;
@@ -761,6 +760,19 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
           bytes_read =
               target->ReadMemory(target_addr, heap_buf_ptr->GetBytes(), bytes,
                                  error, /*force_live_memory=*/true);
+          if (!error.Success()) {
+            // The live read failed. Fall back to the object file's read-only
+            // sections, but keep the live-memory error to report if the
+            // fallback fails too.
+            Status file_error;
+            size_t file_bytes_read =
+                target->ReadMemory(target_addr, heap_buf_ptr->GetBytes(), bytes,
+                                   file_error, /*force_live_memory=*/false);
+            if (file_error.Success() || file_bytes_read > 0) {
+              bytes_read = file_bytes_read;
+              error = std::move(file_error);
+            }
+          }
         }
         if (error.Success() || bytes_read > 0) {
           data.SetData(data_sp);
@@ -1749,13 +1761,15 @@ ValueObject::AddrAndType ValueObject::GetUnmappedPointerValue() {
   case Value::ValueType::LoadAddress:
   case Value::ValueType::FileAddress: {
     lldb::offset_t data_offset = 0;
+    addr_t address = m_data.GetAddress(&data_offset);
+    if (auto stripped = GetStrippedPointerValue(address))
+      address = *stripped;
     std::optional<lldb::addr_space_t> opt_addr_space =
         m_value.GetAddressSpace();
     lldb::addr_space_t addr_space = opt_addr_space.has_value()
                                         ? *opt_addr_space
                                         : LLDB_DEFAULT_ADDRESS_SPACE;
-    return {m_data.GetAddress(&data_offset), GetAddressTypeOfChildren(),
-            addr_space};
+    return {address, GetAddressTypeOfChildren(), addr_space};
   }
   }
 
@@ -1783,20 +1797,26 @@ static ProcessAddress MakeProcessAddress(ValueObject &valobj,
 
 ValueObject::ProcessAddrAndType
 ValueObject::GetProcessAddressOf(bool scalar_is_load_address) {
-  auto [address, type] = GetAddressOf(scalar_is_load_address);
-  if (address == LLDB_INVALID_ADDRESS)
-    return {ProcessAddress(), type};
-  return {MakeProcessAddress(*this, address, GetAddressSpace()), type};
+  AddrAndType addr = GetAddressOf(scalar_is_load_address);
+  if (addr.address == LLDB_INVALID_ADDRESS)
+    return {ProcessAddress(), addr.type};
+  return {MakeProcessAddress(*this, addr.address, GetAddressSpace()),
+          addr.type};
 }
 
 ValueObject::ProcessAddrAndType ValueObject::GetPointeeProcessAddress() {
   lldb::addr_space_t address_space = GetChildAddressSpace();
   // A pointee in the default address space is where GetPointerValue() says.
   if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID) {
-    auto [address, type] = GetPointerValue();
-    return {ProcessAddress(address), type};
+    // GetPointerValue() can still name the pointee's address space, as a
+    // variable whose pointer type has an address class does.
+    AddrAndType pointer = GetPointerValue();
+    return {MakeProcessAddress(*this, pointer.address, pointer.addr_space),
+            pointer.type};
   }
-  auto [pointer, type] = GetUnmappedPointerValue();
+  AddrAndType unmapped = GetUnmappedPointerValue();
+  lldb::addr_t pointer = unmapped.address;
+  AddressType type = unmapped.type;
   if (pointer == LLDB_INVALID_ADDRESS)
     return {ProcessAddress(), type};
   ExecutionContext exe_ctx(GetExecutionContextRef());
