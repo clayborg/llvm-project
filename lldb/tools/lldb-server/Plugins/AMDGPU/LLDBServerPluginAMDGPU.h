@@ -58,6 +58,9 @@ public:
   llvm::StringRef GetPluginName() override;
   GPUActions GetInitializeActions() override;
   std::optional<struct GPUActions> NativeProcessIsStopping() override;
+  Status NativeProcessWillResume(lldb::pid_t pid) override;
+  Status FinishLoaderBreakpoint();
+  void GPUStopFailed(Status error);
   void NativeProcessDidExit(const WaitStatus &exit_status) override;
   llvm::Expected<GPUPluginBreakpointHitResponse>
   BreakpointWasHit(GPUPluginBreakpointHitArgs &args) override;
@@ -67,7 +70,10 @@ public:
 
   /// Called by the GPU process once it has detached from the AMD debug
   /// library, which closes the notifier that the plug-in watches.
-  void GpuProcessDidDetach() { m_gpu_event_read_up.reset(); }
+  void GpuProcessDidDetach() {
+    m_gpu_event_read_up.reset();
+    m_loader_stop.reset();
+  }
 
   NativeProcessProtocol *GetNativeProcess() {
     return m_native_process.GetCurrentProcess();
@@ -131,7 +137,15 @@ private:
   bool ReadyToSetGpuLoaderBreakpointByAddress();
   ProcessAMDGPU *GetGPUProcess() const;
 
-  Status m_main_loop_status;
+  // ROCr serializes loader updates. After acknowledging the update we
+  // still need BREAKPOINT_RESUME before the host may run.
+  struct LoaderStop {
+    lldb::pid_t pid;
+    amd_dbgapi_event_id_t update;
+  };
+  std::optional<LoaderStop> m_loader_stop;
+
+  Status m_gpu_stop_error;
   MainLoopBase::ReadHandleUP m_gpu_event_read_up;
   std::vector<MainLoopBase::ReadHandleUP> m_read_handles;
   std::unique_ptr<TCPSocket> m_listen_socket; // Keep socket alive for main_loop
