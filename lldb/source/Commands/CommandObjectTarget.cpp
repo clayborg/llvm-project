@@ -643,6 +643,10 @@ protected:
       strm.Format("group #{0}", group_index);
       if (!group_sp->GetDescription().empty())
         strm.Format(": {0}", group_sp->GetDescription());
+      if (auto *group =
+              llvm::dyn_cast<TargetGroupWithRunControl>(group_sp.get()))
+        strm.Format(" (synchronization {0})",
+                    group->IsRunControlEnabled() ? "on" : "off");
       strm.EOL();
 
       for (const TargetSP &target_sp : group_sp->GetTargets()) {
@@ -668,14 +672,66 @@ private:
   OptionGroupUInt64 m_target_option;
 };
 
+class CommandObjectTargetGroupsSynchronize : public CommandObjectParsed {
+public:
+  CommandObjectTargetGroupsSynchronize(CommandInterpreter &interpreter)
+      : CommandObjectParsed(
+            interpreter, "target groups synchronize",
+            "Resume all members on asynchronous Continue or Step and stop "
+            "them together. Change synchronization while all members are "
+            "stopped, or turn it off after an interrupt timeout.",
+            "target groups synchronize <group-index> <boolean>") {
+    AddSimpleArgumentList(eArgTypeIndex);
+    AddSimpleArgumentList(eArgTypeBoolean);
+  }
+
+protected:
+  void DoExecute(Args &args, CommandReturnObject &result) override {
+    if (args.size() != 2) {
+      result.AppendError("expected a group index and a boolean");
+      return;
+    }
+    auto groups = GetDebugger().GetTargetGroupList().GetGroups();
+    size_t index;
+    if (!llvm::to_integer(args.GetArgumentAtIndex(0), index) ||
+        index >= groups.size()) {
+      result.AppendErrorWithFormatv("invalid group index '{0}'",
+                                    args.GetArgumentAtIndex(0));
+      return;
+    }
+    auto *group =
+        llvm::dyn_cast<TargetGroupWithRunControl>(groups[index].get());
+    if (!group) {
+      result.AppendErrorWithFormatv("group #{0} does not support run control",
+                                    index);
+      return;
+    }
+    bool valid;
+    bool enabled =
+        OptionArgParser::ToBoolean(args.GetArgumentAtIndex(1), false, &valid);
+    if (!valid) {
+      result.AppendError("expected a boolean for synchronization");
+      return;
+    }
+    if (Status error = group->SetRunControlEnabled(enabled); error.Fail()) {
+      result.SetError(std::move(error));
+      return;
+    }
+    result.SetStatus(eReturnStatusSuccessFinishNoResult);
+  }
+};
+
 class CommandObjectTargetGroups : public CommandObjectMultiword {
 public:
   CommandObjectTargetGroups(CommandInterpreter &interpreter)
       : CommandObjectMultiword(interpreter, "target groups",
-                               "Commands for viewing target groups.",
+                               "Commands for managing target groups.",
                                "target groups <subcommand>") {
     LoadSubCommand("list", CommandObjectSP(
                                new CommandObjectTargetGroupsList(interpreter)));
+    LoadSubCommand(
+        "synchronize",
+        CommandObjectSP(new CommandObjectTargetGroupsSynchronize(interpreter)));
   }
 
   ~CommandObjectTargetGroups() override = default;

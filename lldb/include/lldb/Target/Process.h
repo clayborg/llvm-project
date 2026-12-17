@@ -860,8 +860,8 @@ public:
   /// Resumes all of a process's threads as configured using the Thread run
   /// control functions.
   ///
-  /// With group run control enabled, a user resume also requests a resume
-  /// for eligible stopped peers. This call does not wait for running events.
+  /// With group synchronization enabled, all live members must be stopped.
+  /// Resume them in group order without waiting for their running events.
   ///
   /// Threads for a process should be updated with one of the run control
   /// actions (resume, step, or suspend) that they should take when the
@@ -1308,14 +1308,11 @@ public:
   /// \see lldb::StateType
   lldb::StateType GetState();
 
-  /// The process reports a stop and no resume has taken the run lock.
-  /// Breakpoint commands and stop hooks may still restart it.
-  bool IsStoppedAndUnlocked();
-
-  /// A peer can join a group resume only after its stop is final.
+  /// Return true after stop actions finish and before the next resume
+  /// takes the run lock.
   bool IsStoppedForUser();
 
-  /// A group resume must wait until the group has handled this stop.
+  /// Return true while the group handles this process's final stop.
   bool IsPublishingStop() const {
     return m_user_stop_state == UserStopState::Publishing;
   }
@@ -3400,8 +3397,7 @@ protected:
   };
   std::atomic<UserStopState> m_user_stop_state = UserStopState::None;
 
-  /// Keep group resumes out until the group has seen the stop. Otherwise a
-  /// resume could skip a peer between acknowledging its stop and labeling it.
+  /// Keep the process stopped while the group finalizes its stop reason.
   void PublishUserStop(bool interrupted);
   bool m_currently_handling_do_on_removals;
   bool m_resume_requested; // If m_currently_handling_event or
@@ -3547,6 +3543,9 @@ private:
   /// Resume this process under its public run lock. The caller has already
   /// decided which members of the group to resume.
   Status ResumeSingleProcess();
+
+  /// Send a process-local interrupt for a group stop or internal operation.
+  void InterruptSingleProcess(Thread *thread = nullptr);
 
   Status DestroyImpl(bool force_kill);
 

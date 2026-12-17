@@ -795,9 +795,9 @@ void ThreadList::DidStop() {
   }
 }
 
-// The event records an interrupt request, but a real stop can race it.
-// TODO: Extend the interrupt-with-reason support from #150 to client-initiated
-// interrupts so lldb-server can report target sync directly.
+// An interrupted event can still carry a real breakpoint or fault.
+// TODO: Have lldb-server identify client-initiated group interrupts so we
+// can remove this heuristic.
 static bool LooksInterrupted(Thread &thread, StopInfo &info, uint64_t sigstop,
                              uint64_t sigint) {
   switch (info.GetStopReason()) {

@@ -276,10 +276,6 @@ public:
 
   bool GetAutoInstallMainExecutable() const;
 
-  /// Whether the run control of the target's group is enabled. See
-  /// TargetGroupWithRunControl.
-  bool GetGroupSynchronizePeers() const;
-
   void UpdateLaunchInfoFromProperties();
 
   void SetDebugUtilityExpression(bool debug);

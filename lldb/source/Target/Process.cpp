@@ -1311,12 +1311,6 @@ StateType Process::GetState() {
     return m_public_state.GetValue();
 }
 
-bool Process::IsStoppedAndUnlocked() {
-  // Resume takes the run lock before the running event updates GetState().
-  ProcessRunLock::ProcessRunLocker locker;
-  return GetState() == eStateStopped && locker.TryLock(&GetRunLock());
-}
-
 bool Process::IsStoppedForUser() {
   ProcessRunLock::ProcessRunLocker locker;
   return locker.TryLock(&GetRunLock()) &&
@@ -3596,7 +3590,7 @@ Status Process::Halt(bool clear_thread_plans, bool use_run_lock) {
 
   EventSP event_sp;
 
-  SendAsyncInterrupt();
+  InterruptSingleProcess();
 
   if (m_public_state.GetValue() == eStateAttaching) {
     // Don't hijack and eat the eStateExited as the code that was doing the
@@ -3623,9 +3617,8 @@ Status Process::Halt(bool clear_thread_plans, bool use_run_lock) {
                                              StateAsCString(GetState()));
   }
 
-  // The halt listener intercepted this stop, so its delivery didn't stop
-  // the group's other processes. Now that we restored the original listener,
-  // notify the group for a user halt. Internal halts leave peers alone.
+  // The group ignores stops delivered to the halt listener. Report a
+  // user halt after restoring the original listener.
   if (use_run_lock && state == eStateStopped)
     PublishUserStop(ProcessEventData::GetInterruptedFromEvent(event_sp.get()));
 
@@ -3705,7 +3698,7 @@ Status Process::StopForDestroyOrDetach(lldb::EventSP &exit_event_sp) {
         Listener::MakeListener("lldb.Process.StopForDestroyOrDetach.hijack"));
     HijackProcessEvents(listener_sp);
 
-    SendAsyncInterrupt();
+    InterruptSingleProcess();
 
     // Consume the interrupt event.
     StateType state = WaitForProcessToStop(GetInterruptTimeout(),
@@ -4201,6 +4194,13 @@ void Process::ControlPrivateStateThread(uint32_t signal) {
 }
 
 void Process::SendAsyncInterrupt(Thread *thread) {
+  if (!thread && !m_mod_id.IsRunningExpression() &&
+      TargetGroupWithRunControl::HandleInterrupt(*this))
+    return;
+  InterruptSingleProcess(thread);
+}
+
+void Process::InterruptSingleProcess(Thread *thread) {
   if (thread != nullptr)
     m_interrupt_tid = thread->GetProtocolID();
   else
@@ -4642,14 +4642,14 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
     return;
   m_update_state++;
 
-  // The stops of an expression, such as one that a breakpoint condition
-  // runs, belong to the stop or command that runs the expression.
+  // An expression can stop and restart inside a breakpoint condition.
+  // Only the enclosing stop should affect the group.
   const bool in_expression = process_sp->GetModIDRef().IsRunningExpression();
-  // SetPublicState() can report a stop before we run breakpoint commands
-  // and stop hooks. Wait until they finish to decide whether the process
-  // stayed stopped, then tell the group before the stop is published.
   if (!in_expression)
     process_sp->m_user_stop_state = UserStopState::None;
+
+  // SetPublicState runs before breakpoint commands and stop hooks. Wait
+  // until they have decided whether to resume before notifying the group.
   auto finish_stop = llvm::make_scope_exit([&] {
     if (in_expression || m_state != eStateStopped)
       return;

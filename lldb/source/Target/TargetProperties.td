@@ -204,9 +204,6 @@ let Definition = "target" in {
   def RequireHardwareBreakpoints: Property<"require-hardware-breakpoint", "Boolean">,
     DefaultFalse,
     Desc<"Require all breakpoints to be hardware breakpoints.">;
-  def GroupSynchronizePeers: Property<"group-synchronize-peers", "Boolean">,
-    DefaultFalse,
-    Desc<"Stop and resume a CPU target and its accelerator targets together: when one of them stops, the others are interrupted, and none of them can be resumed until the others have stopped or reached their interrupt-timeout. Resuming one resumes all of them, the accelerators first. Read from the CPU target each time one of the targets stops or resumes.">;
   def AutoInstallMainExecutable: Property<"auto-install-main-executable", "Boolean">,
     DefaultTrue,
     Desc<"Always install the main executable when connected to a remote platform.">;
