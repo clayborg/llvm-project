@@ -161,6 +161,23 @@ class TestNVDisasmDiscovery(NVGPUTestCaseBase):
         self.assertIn("Failed to extract SM architecture from CUDA module", self.output)
 
     @skipIfWindows
+    def test_note_version_3(self):
+        """Version 3 of the note changed how it encodes the toolkit version and
+        kept the SM where version 2 has it."""
+        sm86 = self.tool("sm86", "OLD_TOOL", ["SM86"])
+        sm90 = self.tool("sm90", "NEW_TOOL", ["SM90"])
+        path, address = self.elf_v8_with("note-v3.cubin", 0, keep_note=True)
+        data = path.read_bytes()
+        # The note's version, SM and toolkit version.
+        version_2 = struct.pack("<HHH", 2, 86, 131)
+        self.assertEqual(data.count(version_2), 1)
+        version_3 = struct.pack("<HHH", 3, 86, 131)
+        path.write_bytes(data.replace(version_2, version_3))
+        self.assertEqual(
+            self.disassemble([sm86, sm90], [(path, address)]), ["OLD_TOOL"]
+        )
+
+    @skipIfWindows
     def test_explicit_path_is_preserved(self):
         old = self.tool("old", "OLD_TOOL", ["SM90"])
         new = self.tool("new", "NEW_TOOL", ["SM86"])

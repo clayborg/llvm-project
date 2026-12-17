@@ -149,10 +149,12 @@ static llvm::Expected<std::string> SMFromCuinfoNote(Module &module) {
            "cudaToolKitVersion={2}",
            noteVersion, cudaVirtSm, cudaToolKitVersion);
 
-  // Ensure this is note version 2
-  if (noteVersion != 2)
-    return llvm::createStringError("Unsupported note version %d, expected 2",
-                                   noteVersion);
+  // Version 3 kept the fields of version 2 and changed only the encoding of
+  // cudaToolKitVersion, which is only logged here. Read later versions the
+  // same way.
+  if (noteVersion < 2)
+    return llvm::createStringError(
+        "Unsupported note version %d, expected 2 or later", noteVersion);
 
   // Convert cudaVirtSm to SM architecture string
   if (cudaVirtSm > 0) {
