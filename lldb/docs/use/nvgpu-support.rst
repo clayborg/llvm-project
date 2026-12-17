@@ -547,6 +547,38 @@ for the next step.
 function without a stack frame called from a kernel without one, stops at the
 function's entry, before its prologue.
 
+Several kernels at once
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Kernels can run at the same time, as launches on separate streams do. A GPU
+stop then lists the threads of every launch on the GPU, as it lists those of
+one launch, and threads of two launches can have the same block and thread
+indices. The ``cuda.context_id`` and ``cuda.grid_id`` of a thread, which
+``thread info -j`` shows, tell its launch apart from the others.
+
+``continue`` on the GPU target resumes every device, and with them every
+launch, but not the CPU process. LLDB cannot resume one launch and leave the
+others stopped.
+
+An instruction step runs only the warp of the stepped thread, except where
+`Stepping GPU threads by instruction`_ says otherwise, so the threads of other
+launches stay where they are. A thread of another launch that stopped at a
+breakpoint and did not run keeps that stop, and does not hit the breakpoint
+again.
+
+A source-line step (``next``, ``step`` or ``finish``) that completes ends on
+the stepped thread, in its launch. Whenever the step runs the GPU to one of
+its temporary breakpoints, lldb-server resumes every device, so the other
+launches run too. If a thread of another launch hits a breakpoint or raises an
+exception meanwhile, LLDB reports that stop, as it does for another warp of
+the stepped thread's launch: after a recoverable stop, such as a breakpoint,
+``continue`` finishes the step.
+
+A GPU thread's ID belongs to its place on the GPU, its device, SM, warp and
+lane, as a warp's SIMD ID belongs to the warp's place (see `GPU thread
+coordinates`_). Once the GPU has run, an ID can name a thread of another block
+or launch.
+
 Running the tests
 ^^^^^^^^^^^^^^^^^
 

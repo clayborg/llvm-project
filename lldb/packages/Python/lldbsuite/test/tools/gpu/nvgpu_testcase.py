@@ -1218,7 +1218,9 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         breakpoint: lldb.SBBreakpoint,
         count: int,
         check: Optional[Callable[[lldb.SBThread], None]] = None,
-    ) -> Set[ThreadCoords]:
+        *,
+        by_launch: bool = False,
+    ) -> Union[Set[ThreadCoords], Set[Tuple[ThreadGrid, ThreadCoords]]]:
         """Run `check` on each thread that the current GPU stop has at
         `breakpoint`, then resume the GPU until `count` threads in all have
         stopped there, running `check` on each as it stops. Return the
@@ -1228,12 +1230,20 @@ class NVGPUTestCaseBase(GpuTestCaseBase):
         warp can arrive in a stop of its own. A thread that stops there twice
         fails the test, since the program then went past where the test
         expected every thread to stop.
+
+        A thread is told apart from the others by its thread_coords. When
+        several launches can stop at `breakpoint`, whose threads have the
+        same block and thread indices, pass `by_launch`: a thread is then
+        told apart by its thread_grid too, and the result holds
+        (thread_grid, thread_coords) pairs.
         """
         seen = set()
         stopped = self.assert_gpu_stop_at_breakpoint(breakpoint)
         while True:
             for thread in stopped:
                 coords = self.thread_coords(thread)
+                if by_launch:
+                    coords = (self.thread_grid(thread), coords)
                 self.assertNotIn(
                     coords, seen, f"{thread.GetName()} stopped at {breakpoint} twice"
                 )
