@@ -8,7 +8,6 @@ pointer parameters.
 import struct
 
 import lldb
-from lldbsuite.test.decorators import expectedFailureAll
 from lldbsuite.test.tools.gpu.nvgpu_testcase import ThreadCoords
 
 from matrixmul import (
@@ -143,10 +142,6 @@ class TestNVGPUSampleMatrixMulVariables(MatrixMulTestCase):
             )
         self.finish()
 
-    @expectedFailureAll(
-        "frame variable reads what a kernel's pointer parameter points to in "
-        "the parameter's own space, not in generic memory"
-    )
     def test_matrix_elements_through_pointer_parameters(self):
         """frame variable reads the elements of A and B that a thread is about
         to load, through the kernel's pointer parameters A and B, as memory
