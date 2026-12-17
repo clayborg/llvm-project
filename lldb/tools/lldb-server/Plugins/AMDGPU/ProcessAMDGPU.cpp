@@ -700,14 +700,10 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
                                      amd_dbgapi_event_kind_t eventKind) {
   LLDB_LOGF(GetLog(GDBRLog::Plugin), "handleDebugEvent(%" PRIu64 ", %s)",
             eventId.handle, AmdDbgApiEventKindToString(eventKind));
-  bool result = false;
+  bool start_all_stop = false;
 
   // Handle event kinds
   switch (eventKind) {
-  case AMD_DBGAPI_EVENT_KIND_NONE:
-    LLDB_LOGF(GetLog(GDBRLog::Plugin), "No event received");
-    break;
-
   case AMD_DBGAPI_EVENT_KIND_BREAKPOINT_RESUME:
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Breakpoint resume event received");
     break;
@@ -716,7 +712,7 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Wave stop event received");
 
     // Handle wave stop
-    result = handleWaveStop(eventId);
+    start_all_stop = handleWaveStop(eventId);
     m_gpu_state = State::GPUStopped;
     break;
   }
@@ -785,7 +781,7 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     if (status != AMD_DBGAPI_STATUS_SUCCESS) {
       LLDB_LOGF(GetLog(GDBRLog::Plugin), "Failed to get code object list: %d",
                 status);
-      return result;
+      break;
     }
 
     DbgApiClientMemoryPtr<amd_dbgapi_code_object_id_t>
@@ -823,10 +819,9 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     break;
   }
 
-  if (eventKind != AMD_DBGAPI_EVENT_KIND_NONE)
-    amd_dbgapi_event_processed(eventId);
+  amd_dbgapi_event_processed(eventId);
 
-  return result;
+  return start_all_stop;
 }
 
 void ProcessAMDGPU::UpdateThreadListFromWaves() {

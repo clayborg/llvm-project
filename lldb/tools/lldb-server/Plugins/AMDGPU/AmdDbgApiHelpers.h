@@ -17,14 +17,12 @@
 #include "lldb/Utility/AmdDbgApiUtils.h"
 #include "lldb/Utility/Log.h"
 #include "llvm/Support/Error.h"
-#include <algorithm>
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <cassert>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
-#include <vector>
 
 namespace lldb_private {
 namespace lldb_server {
@@ -36,7 +34,7 @@ using lldb_private::RunAmdDbgApiCommand;
   case e:                                                                      \
     return #e
 
-static const char *AmdDbgApiEventKindToString(amd_dbgapi_event_kind_t kind) {
+inline const char *AmdDbgApiEventKindToString(amd_dbgapi_event_kind_t kind) {
   switch (kind) {
     ENUM_TO_CSTR(AMD_DBGAPI_EVENT_KIND_NONE);
     ENUM_TO_CSTR(AMD_DBGAPI_EVENT_KIND_WAVE_STOP);
@@ -93,48 +91,6 @@ AmdDbgApiDispatchInfoKindToString(amd_dbgapi_dispatch_info_t info_kind) {
   }
   assert(false && "unhandled amd_dbgapi_dispatch_info_t value");
 }
-
-struct AmdDbgApiEventSet {
-  AmdDbgApiEventSet() = default;
-
-  void SetLastEvent(amd_dbgapi_event_id_t event_id,
-                    amd_dbgapi_event_kind_t event_kind) {
-    m_last_event_id = event_id;
-    m_events.push_back(event_kind);
-  }
-
-  amd_dbgapi_event_id_t GetLastEventID() const { return m_last_event_id; }
-
-  bool HasEvent(amd_dbgapi_event_kind_t event_kind) const {
-    return std::find(m_events.begin(), m_events.end(), event_kind) !=
-           m_events.end();
-  }
-
-  bool HasWaveStopEvent() const {
-    return HasEvent(AMD_DBGAPI_EVENT_KIND_WAVE_STOP);
-  }
-
-  bool HasBreakpointResumeEvent() const {
-    return HasEvent(AMD_DBGAPI_EVENT_KIND_BREAKPOINT_RESUME);
-  }
-
-  std::string ToString() const {
-    std::string s("[");
-    for (size_t i = 0; i < m_events.size(); ++i) {
-      if (i != 0)
-        s += ", ";
-      s += AmdDbgApiEventKindToString(m_events[i]);
-    }
-    return s + "]";
-  }
-
-private:
-  // Keep track of events we have seen.
-  // We use a vector to aid in debugging so that we can track both the
-  // order of events and allow duplicates.
-  std::vector<amd_dbgapi_event_kind_t> m_events;
-  amd_dbgapi_event_id_t m_last_event_id = AMD_DBGAPI_EVENT_NONE;
-};
 
 // Custom deleter for std::unique_ptr that uses FreeDbgApiClientMemory
 struct DbgApiClientMemoryDeleter {
