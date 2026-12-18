@@ -2959,6 +2959,22 @@ Each `accelerator_action` is a JSON object with the following required fields:
 | `session_name` | string  | Human-readable label for the accelerator target, stored on the Target object to distinguish it from the CPU target (e.g. `"AMD GPU Session"`). May be empty. |
 | `identifier`   | integer | Identifier for this action, unique within the scope of its `plugin_name`. To refer to a specific action, use the combination of `plugin_name` and `identifier`. |
 
+The following optional fields synchronize the native and accelerator processes:
+
+| Key                                      | Type    | Description |
+|------------------------------------------|---------|-------------|
+| `stop_id`                                | integer | Accelerator process stop ID the fields below refer to, as reported by the accelerator server in the `stop_id` stop reply key. |
+| `wait_for_accelerator_process_to_stop`   | bool    | If true, the client waits until the accelerator process reports a stop with a stop ID of at least `stop_id`. |
+| `resume_accelerator_process`             | bool    | If true, the client resumes the accelerator process. |
+| `wait_for_accelerator_process_to_resume` | bool    | If true, the client waits until the accelerator process resumed from the stop identified by `stop_id`. |
+
+Actions can also be attached to a native stop: lldb-server asks each plugin
+when the native process stops and adds the result to the stop reply packet
+under the `accelerator-actions` key, as hex-encoded JSON. When accelerator
+plugins are in use, stop reply packets from both the native and the accelerator
+lldb-server also carry a `stop_id` key with the lldb-server stop ID of the
+process.
+
 There can be multiple accelerator plugins installed, each with a globally
 unique `plugin_name`. The response is a JSON array with one entry per
 installed plugin.

@@ -324,7 +324,7 @@ ProcessGDBRemote::ProcessGDBRemote(lldb::TargetSP target_sp,
       m_thread_create_bp_sp(), m_waiting_for_attach(false), m_command_sp(),
       m_breakpoint_pc_offset(0), m_initial_tid(LLDB_INVALID_THREAD_ID),
       m_allow_flash_writes(false), m_erased_flash_ranges(),
-      m_vfork_in_progress_count(0) {
+      m_vfork_in_progress_count(0), m_sync_state(*this) {
   m_async_broadcaster.SetEventName(eBroadcastBitAsyncThreadShouldExit,
                                    "async thread should exit");
   m_async_broadcaster.SetEventName(eBroadcastBitAsyncContinue,
@@ -1635,6 +1635,8 @@ Status ProcessGDBRemote::DoResume(RunDirection direction) {
           std::make_shared<EventDataBytes>(continue_packet.GetString());
       m_async_broadcaster.BroadcastEvent(eBroadcastBitAsyncContinue, data_sp);
 
+      m_sync_state.DidResume();
+
       if (!listener_sp->GetEvent(event_sp, ResumeTimeout())) {
         error = Status::FromErrorString("Resume timed out.");
         LLDB_LOGF(log, "ProcessGDBRemote::DoResume: Resume timed out.");
@@ -2672,6 +2674,30 @@ StateType ProcessGDBRemote::SetThreadStopInfo(StringExtractor &stop_packet) {
           if (pc_str.getAsInteger(BASE_16, pc))
             pc = LLDB_INVALID_ADDRESS;
           added_binaries.push_back(pc);
+        }
+      } else if (key == "stop_id") {
+        // The lldb-server stop ID, used to synchronize the native and
+        // accelerator processes (see AcceleratorActions::stop_id).
+        uint32_t server_stop_id = 0;
+        if (!value.getAsInteger(0, server_stop_id))
+          m_sync_state.SetStateStopped(server_stop_id);
+      } else if (key == "accelerator-actions") {
+        // Actions an accelerator plugin attached to this native stop.
+        StringExtractor json_extractor(value);
+        std::string json;
+        json_extractor.GetHexByteString(json);
+        llvm::Expected<AcceleratorActions> actions =
+            llvm::json::parse<AcceleratorActions>(json, "AcceleratorActions");
+        if (!actions) {
+          LLDB_LOG_ERROR(GetLog(GDBRLog::Process), actions.takeError(),
+                         "failed to parse accelerator-actions: {0}");
+        } else if (llvm::Error error = HandleAcceleratorActions(*actions)) {
+          std::string message = llvm::toString(std::move(error));
+          LLDB_LOG(GetLog(GDBRLog::Process),
+                   "failed to handle accelerator actions: {0}", message);
+          GetTarget().GetDebugger().GetAsyncErrorStream()->Printf(
+              "error: accelerator plugin '%s': %s\n",
+              actions->plugin_name.c_str(), message.c_str());
         }
       } else if (key == "detailed-binaries-info") {
         StringExtractor json_extractor(value);
@@ -4405,7 +4431,117 @@ ProcessGDBRemote::HandleAcceleratorActions(const AcceleratorActions &actions) {
       return error;
   }
 
+  if (actions.wait_for_accelerator_process_to_stop ||
+      actions.resume_accelerator_process ||
+      actions.wait_for_accelerator_process_to_resume) {
+    if (llvm::Error error = HandleAcceleratorSync(actions))
+      return error;
+  }
+
   return llvm::Error::success();
+}
+
+ProcessGDBRemote *
+ProcessGDBRemote::GetAcceleratorProcess(llvm::StringRef plugin_name) {
+  auto it = m_accelerator_targets.find(plugin_name.str());
+  if (it == m_accelerator_targets.end())
+    return nullptr;
+  TargetSP target_sp = it->second.lock();
+  if (!target_sp)
+    return nullptr;
+  ProcessSP process_sp = target_sp->GetProcessSP();
+  if (!process_sp || process_sp->GetPluginName() != GetPluginNameStatic())
+    return nullptr;
+  return static_cast<ProcessGDBRemote *>(process_sp.get());
+}
+
+llvm::Error
+ProcessGDBRemote::HandleAcceleratorSync(const AcceleratorActions &actions) {
+  Log *log = GetLog(GDBRLog::Process);
+
+  if ((actions.wait_for_accelerator_process_to_stop ||
+       actions.wait_for_accelerator_process_to_resume) &&
+      !actions.stop_id)
+    return llvm::createStringError(
+        "actions ask to wait for the accelerator process, but no stop_id was "
+        "set");
+
+  ProcessGDBRemote *accelerator_process =
+      GetAcceleratorProcess(actions.plugin_name);
+  if (!accelerator_process)
+    return llvm::createStringErrorV(
+        "no accelerator process for plugin '{0}'", actions.plugin_name);
+
+  if (actions.wait_for_accelerator_process_to_stop) {
+    LLDB_LOG(log, "waiting for accelerator process {0} to reach stop_id {1}",
+             accelerator_process->GetID(), *actions.stop_id);
+    accelerator_process->GetSyncState().WaitForStop(*actions.stop_id);
+  }
+
+  if (actions.resume_accelerator_process) {
+    LLDB_LOG(log, "resuming accelerator process {0}",
+             accelerator_process->GetID());
+    // Use PrivateResume(): these actions are handled while this process is
+    // processing a stop, where the public Resume() would wait on the public
+    // run lock.
+    Status error = accelerator_process->PrivateResume();
+    if (error.Fail())
+      return error.takeError();
+  }
+
+  if (actions.wait_for_accelerator_process_to_resume) {
+    LLDB_LOG(log, "waiting for accelerator process {0} to resume from "
+                  "stop_id {1}",
+             accelerator_process->GetID(), *actions.stop_id);
+    accelerator_process->GetSyncState().WaitForResume(*actions.stop_id);
+  }
+
+  return llvm::Error::success();
+}
+
+void ProcessGDBRemote::SyncState::SetState(std::optional<uint32_t> stop_id,
+                                           lldb::StateType state) {
+  {
+    std::lock_guard<std::mutex> guard(m_mutex);
+    m_stop_id = stop_id;
+    m_state = state;
+  }
+  m_cv.notify_all();
+}
+
+void ProcessGDBRemote::SyncState::SetStateStopped(uint32_t stop_id) {
+  LLDB_LOG(GetLog(GDBRLog::Process), "pid = {0}, stop_id = {1}",
+           m_process.GetID(), stop_id);
+  SetState(stop_id, lldb::eStateStopped);
+}
+
+void ProcessGDBRemote::SyncState::DidResume() {
+  std::optional<uint32_t> stop_id;
+  {
+    std::lock_guard<std::mutex> guard(m_mutex);
+    stop_id = m_stop_id;
+  }
+  LLDB_LOG(GetLog(GDBRLog::Process), "pid = {0}, resumed from stop_id = {1}",
+           m_process.GetID(), stop_id);
+  SetState(stop_id, lldb::eStateRunning);
+}
+
+void ProcessGDBRemote::SyncState::WaitForStop(uint32_t stop_id) {
+  std::unique_lock<std::mutex> lock(m_mutex);
+  // A stop ID at or past the one we want means that stop was reported.
+  m_cv.wait(lock, [&] { return m_stop_id && *m_stop_id >= stop_id; });
+}
+
+void ProcessGDBRemote::SyncState::WaitForResume(uint32_t stop_id) {
+  std::unique_lock<std::mutex> lock(m_mutex);
+  m_cv.wait(lock, [&] {
+    if (!m_stop_id)
+      return false;
+    // A later stop means we resumed from stop_id.
+    if (*m_stop_id > stop_id)
+      return true;
+    return *m_stop_id == stop_id && m_state == lldb::eStateRunning;
+  });
 }
 
 llvm::Error ProcessGDBRemote::HandleAcceleratorConnection(
@@ -4481,6 +4617,7 @@ llvm::Error ProcessGDBRemote::HandleAcceleratorConnection(
   restore_target_group.release();
   delete_accelerator_target.release();
   accelerator_target_sp->SetTargetSessionName(actions.session_name);
+  m_accelerator_targets[actions.plugin_name] = accelerator_target_sp;
 
   // Broadcast the new-target event so API clients can detect it.
   auto event_sp = std::make_shared<Event>(

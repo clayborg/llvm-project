@@ -148,6 +148,32 @@ TEST(AcceleratorGDBRemotePacketsTest, AcceleratorActionsEmpty) {
   EXPECT_TRUE(deserialized->breakpoints.empty());
 }
 
+TEST(AcceleratorGDBRemotePacketsTest, AcceleratorActionsStopSync) {
+  AcceleratorActions actions("test", 2);
+  actions.stop_id = 7;
+  actions.wait_for_accelerator_process_to_stop = true;
+  actions.resume_accelerator_process = true;
+  actions.wait_for_accelerator_process_to_resume = true;
+
+  Expected<AcceleratorActions> deserialized = roundtripJSON(actions);
+  ASSERT_THAT_EXPECTED(deserialized, Succeeded());
+  ASSERT_TRUE(deserialized->stop_id.has_value());
+  EXPECT_EQ(7u, *deserialized->stop_id);
+  EXPECT_TRUE(deserialized->wait_for_accelerator_process_to_stop);
+  EXPECT_TRUE(deserialized->resume_accelerator_process);
+  EXPECT_TRUE(deserialized->wait_for_accelerator_process_to_resume);
+}
+
+TEST(AcceleratorGDBRemotePacketsTest, AcceleratorActionsStopSyncDefaults) {
+  Expected<AcceleratorActions> deserialized = roundtripJSON(
+      AcceleratorActions("test", 3));
+  ASSERT_THAT_EXPECTED(deserialized, Succeeded());
+  EXPECT_FALSE(deserialized->stop_id.has_value());
+  EXPECT_FALSE(deserialized->wait_for_accelerator_process_to_stop);
+  EXPECT_FALSE(deserialized->resume_accelerator_process);
+  EXPECT_FALSE(deserialized->wait_for_accelerator_process_to_resume);
+}
+
 TEST(AcceleratorGDBRemotePacketsTest, LLDBSettings) {
   LLDBSettings settings;
   settings.dyld_plugin_name = "accelerator-gdb-remote";

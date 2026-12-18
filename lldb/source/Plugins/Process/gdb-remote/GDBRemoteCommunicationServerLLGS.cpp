@@ -1111,6 +1111,27 @@ GDBRemoteCommunicationServerLLGS::SendStopReplyPacketForThread(
   if (response.Empty())
     return SendErrorResponse(42);
 
+  // When accelerators are involved, report the lldb-server stop ID so the
+  // client can synchronize the native and accelerator processes (see
+  // AcceleratorActions::stop_id). This server is either the native server
+  // with plugins installed, or an accelerator server for a plugin.
+  if (!m_accelerator_plugins.empty() || m_connection_accelerator_plugin)
+    response.Printf("stop_id:%" PRIu32 ";", process.GetStopID());
+
+  // Let each accelerator plugin attach actions to this native stop.
+  for (const std::unique_ptr<lldb_server::LLDBServerAcceleratorPlugin>
+           &plugin_up : m_accelerator_plugins) {
+    if (std::optional<AcceleratorActions> actions =
+            plugin_up->NativeProcessIsStopping()) {
+      std::string json;
+      llvm::raw_string_ostream os(json);
+      os << toJSON(*actions);
+      response.PutCString("accelerator-actions:");
+      response.PutStringAsRawHex8(json);
+      response.PutChar(';');
+    }
+  }
+
   if (m_non_stop && !force_synchronous) {
     PacketResult ret = SendNotificationPacketNoLock(
         "Stop", m_stop_notification_queue, response.GetString());
