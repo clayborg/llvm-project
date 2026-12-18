@@ -2037,10 +2037,20 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
           case Value::ValueType::LoadAddress: {
             if (target) {
               if (curr_piece.ResizeData(piece_byte_size) == piece_byte_size) {
-                if (target->ReadMemory(addr, curr_piece.GetBuffer().GetBytes(),
-                                       piece_byte_size, error,
-                                       /*force_live_memory=*/false) !=
-                    piece_byte_size) {
+                const ProcessAddress process_addr =
+                    MakeProcessAddress(curr_piece_source_value, addr, exe_ctx);
+                size_t bytes_read = 0;
+                // Target::ReadMemory reads only the default address space, so
+                // read the others from the process.
+                if (process_addr.IsInDefaultAddressSpace())
+                  bytes_read = target->ReadMemory(
+                      addr, curr_piece.GetBuffer().GetBytes(), piece_byte_size,
+                      error, /*force_live_memory=*/false);
+                else if (process)
+                  bytes_read = process->ReadMemory(
+                      process_addr, curr_piece.GetBuffer().GetBytes(),
+                      piece_byte_size, error);
+                if (bytes_read != piece_byte_size) {
                   const char *addr_type = (curr_piece_source_value_type ==
                                            Value::ValueType::LoadAddress)
                                               ? "load"

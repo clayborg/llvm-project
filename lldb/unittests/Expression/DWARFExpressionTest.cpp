@@ -1592,6 +1592,36 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_deref_address_space) {
       ExpectLoadAddress(0x0b0a));
 }
 
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_piece_address_space) {
+  TestContext test_ctx;
+  // Address 8 holds different bytes in the default address space, which the
+  // target reads, in address space 1, and in address space 5 as thread 1 sees
+  // it. Each thread sees its own memory in address space 5.
+  MockMemory::Map target_memory = {
+      {{0x8, 2}, {0x1, 0x2}},
+  };
+  MockMemory::Map process_memory = {
+      {{0x8, 2, 1}, {0x5, 0x6}},
+      {{0x8, 2, 5, 1}, {0xa, 0xb}},
+  };
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, process_memory,
+                                target_memory));
+  ExecutionContext exe_ctx(test_ctx.thread_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  // DW_OP_piece and DW_OP_bit_piece read memory in the address space of their
+  // location. They read address space 5 as thread 1, the thread of the
+  // execution context, sees it, and the default address space through the
+  // target, as before.
+  EXPECT_THAT_EXPECTED(
+      Evaluate({DW_OP_lit8, DW_OP_piece, 2, DW_OP_lit8, DW_OP_lit1,
+                DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address, DW_OP_piece, 2,
+                DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+                DW_OP_LLVM_form_aspace_address, DW_OP_bit_piece, 16, 0},
+               {}, &dwarf5, &exe_ctx),
+      ExpectHostAddress({0x1, 0x2, 0x5, 0x6, 0xa, 0xb}));
+}
+
 TEST_F(DWARFExpressionMockProcessTest, DW_OP_stack_value_load_addr) {
   // A file address that becomes a value must be relocated to where its section
   // is loaded. AMDGPU describes globals this way:
