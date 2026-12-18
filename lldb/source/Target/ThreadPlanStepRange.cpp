@@ -230,8 +230,18 @@ lldb::FrameComparison ThreadPlanStepRange::CompareCurrentFrameToStartFrame() {
     StackID cur_parent_id;
     if (cur_parent_frame)
       cur_parent_id = cur_parent_frame->GetStackID();
-    if (m_parent_stack_id.IsValid() && cur_parent_id.IsValid() &&
-        m_parent_stack_id == cur_parent_id)
+
+    // A callee's CFA is the caller's stack pointer at the call, so the two
+    // frames share a CFA when the caller keeps nothing on the stack there,
+    // such as an NVGPU kernel that allocates no stack. StackID cannot order
+    // different functions with the same CFA, but if the start frame is now
+    // the caller, we stepped into a younger frame.
+    if (cur_parent_id.IsValid() && cur_parent_id == m_stack_id &&
+        cur_frame_id.GetCallFrameAddressWithoutMetadata() ==
+            m_stack_id.GetCallFrameAddressWithoutMetadata())
+      frame_order = eFrameCompareYounger;
+    else if (m_parent_stack_id.IsValid() && cur_parent_id.IsValid() &&
+             m_parent_stack_id == cur_parent_id)
       frame_order = eFrameCompareSameParent;
     else
       frame_order = eFrameCompareOlder;
