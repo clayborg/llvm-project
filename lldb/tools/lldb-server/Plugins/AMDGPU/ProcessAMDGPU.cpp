@@ -593,7 +593,10 @@ ProcessAMDGPU::GetGPUDynamicLoaderLibraryInfos(
     }
   }
 
+  // We have reported all changes to lldb so clear the list
+  // to accumulate only the new changes.
   m_gpu_module_manager.ClearChangedObjectList();
+
   return response;
 }
 
@@ -616,8 +619,8 @@ ProcessManagerAMDGPU::Attach(
 
 llvm::Error ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
   amd_dbgapi_wave_id_t wave_id;
-  auto status = amd_dbgapi_event_get_info(eventId, AMD_DBGAPI_EVENT_INFO_WAVE,
-                                          sizeof(wave_id), &wave_id);
+  amd_dbgapi_status_t status = amd_dbgapi_event_get_info(
+      eventId, AMD_DBGAPI_EVENT_INFO_WAVE, sizeof(wave_id), &wave_id);
   if (status != AMD_DBGAPI_STATUS_SUCCESS)
     return llvm::createStringError("amd_dbgapi_event_get_info failed: %s",
                                    AmdDbgApiStatusToString(status));
