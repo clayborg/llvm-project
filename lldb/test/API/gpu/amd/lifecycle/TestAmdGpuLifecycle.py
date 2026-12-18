@@ -67,11 +67,8 @@ class AmdGpuLifecycleTestCase(AmdGpuTestCaseBase):
         self.assertState(gpu_process.GetState(), lldb.eStateDetached)
         self.assertState(cpu_process.GetState(), lldb.eStateExited)
 
-    def test_attach_stops_waves_and_detach_resumes_them(self):
-        """Test that attaching to a program whose kernel is running creates
-        the GPU target with the waves stopped. Then release the kernel and
-        detach, which detaches from the GPU first, after which the program
-        finishes on its own."""
+    def attach_to_spinning_kernel(self):
+        """Run the program's spinning kernel and attach to the program."""
         self.build()
         exe = self.getBuildArtifact("a.out")
         ready_file = self.getBuildArtifact("ready.txt")
@@ -85,24 +82,68 @@ class AmdGpuLifecycleTestCase(AmdGpuTestCaseBase):
         target.AttachToProcessWithID(self.dbg.GetListener(), popen.pid, error)
         self.assertSuccess(error)
         self.assertEqual(self.dbg.GetNumTargets(), 2)
-        # Every lane of the kernel's 4 waves of 64 lanes is stopped in it.
+
+    def check_waves_stopped_in_spin_kernel(self):
+        """Check that every lane of the kernel's 4 waves of 64 lanes is stopped
+        in it, and that the selected lane reports SIGSTOP."""
         gpu_process = self.gpu_process
+        self.assertState(gpu_process.GetState(), lldb.eStateStopped)
         self.assertEqual(gpu_process.GetNumThreads(), 4 * 64)
         for thread in gpu_process:
             self.assertIn("spin_kernel", thread.GetFrameAtIndex(0).GetFunctionName())
+        thread = gpu_process.GetSelectedThread()
+        self.assertEqual(thread.GetStopReason(), lldb.eStopReasonSignal)
+        signo = thread.GetStopReasonDataAtIndex(0)
+        signals = gpu_process.GetUnixSignals()
+        self.assertEqual(signals.GetSignalAsCString(signo), "SIGSTOP")
 
-        # Release the kernel.
+    def release_kernel(self):
         gpu_target = self.gpu_target
         release = gpu_target.FindSymbols("g_release")[0].GetSymbol()
         address = release.GetStartAddress().GetLoadAddress(gpu_target)
+        error = lldb.SBError()
         self.gpu_process.WriteMemory(address, (1).to_bytes(4, "little"), error)
         self.assertSuccess(error)
 
+    def check_kernel_finished(self):
+        """Check that the program wrote its result file, which it does once
+        the kernel has finished."""
+        result_file = self.getBuildArtifact("result.txt")
+        result = lldbutil.wait_for_file_on_target(self, result_file)
+        self.assertEqual(result.strip(), "released")
+
+    def test_attach_stops_waves_and_detach_resumes_them(self):
+        """Test that attaching to a program whose kernel is running creates
+        the GPU target with the waves stopped, and that detaching resumes
+        them."""
+        self.attach_to_spinning_kernel()
+        self.check_waves_stopped_in_spin_kernel()
+        self.release_kernel()
         # Detaching from the process detaches from the GPU first, which resumes
         # the waves.
         self.assertSuccess(self.cpu_process.Detach())
-        result = lldbutil.wait_for_file_on_target(self, result_file)
-        self.assertEqual(result.strip(), "released")
+        self.check_kernel_finished()
+
+    def test_attach_then_continue(self):
+        """Test that the waves that the attach stopped run when the GPU process
+        continues: an interrupt stops them in the kernel again, and once
+        released, the kernel finishes while the debugger is attached."""
+        self.attach_to_spinning_kernel()
+        self.setAsync(True)
+        listener = self.dbg.GetListener()
+        gpu_process = self.gpu_process
+
+        self.assertSuccess(gpu_process.Continue())
+        lldbutil.expect_state_changes(self, listener, gpu_process, [lldb.eStateRunning])
+        self.assertSuccess(gpu_process.Stop())
+        lldbutil.expect_state_changes(self, listener, gpu_process, [lldb.eStateStopped])
+        self.check_waves_stopped_in_spin_kernel()
+
+        self.release_kernel()
+        self.assertSuccess(gpu_process.Continue())
+        lldbutil.expect_state_changes(self, listener, gpu_process, [lldb.eStateRunning])
+        self.assertSuccess(self.cpu_process.Continue())
+        self.check_kernel_finished()
 
     def test_gpu_target_delete_keeps_cpu_process(self):
         """Test that deleting the GPU target detaches from the GPU only."""

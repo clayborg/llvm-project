@@ -65,8 +65,8 @@ public:
   std::optional<GPUDynamicLoaderResponse>
   GetGPUDynamicLoaderLibraryInfos(const GPUDynamicLoaderArgs &args) override;
 
-  /// Called by the GPU process once it has detached from the AMD debug
-  /// library, which closes the notifier that the plug-in watches.
+  /// Called once the GPU process or the plug-in has detached from the AMD
+  /// debug library, which closes the notifier that the plug-in watches.
   void GpuProcessDidDetach() { m_gpu_event_read_up.reset(); }
 
   NativeProcessProtocol *GetNativeProcess() {
@@ -113,9 +113,23 @@ private:
   GPUActions SetGpuLoaderBreakpointByAddress();
   GPUActions SetConnectionInfo();
   /// Create the GPU connection for a program that ran before the debugger
-  /// attached, with its code objects loaded and its waves stopping. Returns
-  /// nothing if the waves can't be stopped.
+  /// attached, with its code objects loaded. Its waves are stopped once lldb
+  /// connects. Returns nothing if the code objects can't be read.
   std::optional<GPUActions> ConnectAfterAttach();
+  /// Called when lldb connects to the GPU server. Returns false to refuse the
+  /// connection.
+  bool PrepareForConnection();
+  /// Stop the waves of a program that ran before the debugger attached, and
+  /// wait until each has stopped. On failure, the caller must detach from the
+  /// AMD debug library to resume the waves that stopped.
+  Status StopWavesAfterAttach();
+  /// Detach from the AMD debug library and debug only the native process.
+  void StopDebuggingGPU();
+  /// Read the data on the AMD debug library's notifier.
+  void ReadNotifier();
+  /// Set whether the AMD debug library has to let waves make progress while
+  /// it executes commands.
+  void SetForwardProgress(bool needed);
   Status HandleAmdDbgApiAttachError(llvm::StringRef error_msg,
                                     amd_dbgapi_status_t status);
 
@@ -140,6 +154,9 @@ private:
   std::vector<MainLoopBase::ReadHandleUP> m_read_handles;
   std::unique_ptr<TCPSocket> m_listen_socket; // Keep socket alive for main_loop
   std::shared_ptr<GPUIOObject> m_gpu_event_io_obj_sp;
+  /// Set when the debugger attached to a running program: its waves are
+  /// stopped when lldb connects to the GPU.
+  bool m_stop_waves_on_connect = false;
 
   amd_dbgapi_process_id_t m_gpu_pid = AMD_DBGAPI_PROCESS_NONE;
   static constexpr int INVALID_NOTIFIER_ID = -1;

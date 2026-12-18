@@ -17,7 +17,7 @@ __global__ void lifecycle_kernel(int *out) {
 __device__ int g_release = 0;
 
 __global__ void spin_kernel(int *started) {
-  *started = 1;
+  started[blockIdx.x] = 1;
   __threadfence_system();
   volatile int *release = &g_release;
   while (*release == 0)
@@ -37,16 +37,20 @@ static void write_file(const char *path, const char *text) {
   rename(tmp, path);
 }
 
-// Write ready_path once the kernel spins, and result_path once it is released.
+// Write ready_path once every block of the kernel spins, and result_path once
+// the kernel is released.
 static int spin(const char *ready_path, const char *result_path) {
   lldb_enable_attach();
+  const int num_blocks = 4;
   int *started;
-  if (hipHostMalloc(&started, sizeof(int), hipHostMallocCoherent) != hipSuccess)
+  if (hipHostMalloc(&started, num_blocks * sizeof(int),
+                    hipHostMallocCoherent) != hipSuccess)
     return 1;
-  *started = 0;
-  spin_kernel<<<4, 64>>>(started);
-  while (!__atomic_load_n(started, __ATOMIC_ACQUIRE))
-    usleep(1000);
+  memset(started, 0, num_blocks * sizeof(int));
+  spin_kernel<<<num_blocks, 64>>>(started);
+  for (int i = 0; i < num_blocks; ++i)
+    while (!__atomic_load_n(&started[i], __ATOMIC_ACQUIRE))
+      usleep(1000);
   write_file(ready_path, "ready\n");
   if (hipDeviceSynchronize() != hipSuccess)
     return 2;

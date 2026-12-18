@@ -17,6 +17,8 @@
 #include "lldb/Utility/GPUGDBRemotePackets.h"
 #include "lldb/Utility/Log.h"
 #include "lldb/Utility/Status.h"
+#include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/Errno.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/Threading.h"
 
@@ -25,6 +27,7 @@
 #include <cinttypes>
 #include <cstdint>
 #include <optional>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <thread>
@@ -337,30 +340,38 @@ Status LLDBServerPluginAMDGPU::DetachAmdDbgApi() {
   return Status();
 }
 
-void LLDBServerPluginAMDGPU::HandleNotifierDataReady() {
-  Log *log = GetLog(GDBRLog::Plugin);
-  LLDB_LOG(log, "{}: m_notifier_fd data is ready", __FUNCTION__);
+void LLDBServerPluginAMDGPU::ReadNotifier() {
+  // The data only signals that there may be events, which
+  // process_event_queue() processes. It has no meaning of its own.
   char buf[256];
-  ssize_t bytesRead = 0;
-
-  // Read the data from the notifier fd. The data is just used to signal
-  // that there is an event to process and does not have any meaning.
-  // The actual event is processed in the call to process_event_queue below.
+  ssize_t bytes_read;
   do {
-    bytesRead = read(m_notifier_fd, buf, sizeof(buf));
-  } while (bytesRead == -1 && errno == EINTR);
+    bytes_read = read(m_notifier_fd, buf, sizeof(buf));
+  } while (bytes_read == -1 && errno == EINTR);
 
   // Log the error if the notifier read failed, but we can still try to process
   // the events.
-  if (bytesRead == -1)
-    LLDB_LOG(log, "Notifier descriptor read failed: {}", strerror(errno));
+  if (bytes_read == -1)
+    LLDB_LOG(GetLog(GDBRLog::Plugin), "Notifier descriptor read failed: {}",
+             strerror(errno));
+}
 
-  if (llvm::Error err = RunAmdDbgApiCommand([this]() {
-        return amd_dbgapi_process_set_progress(m_gpu_pid,
-                                               AMD_DBGAPI_PROGRESS_NO_FORWARD);
+void LLDBServerPluginAMDGPU::SetForwardProgress(bool needed) {
+  if (llvm::Error err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_process_set_progress(
+            m_gpu_pid, needed ? AMD_DBGAPI_PROGRESS_NORMAL
+                              : AMD_DBGAPI_PROGRESS_NO_FORWARD);
       }))
-    LLDB_LOG_ERROR(log, std::move(err),
-                   "Failed to disable forward progress: {0}");
+    LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(err),
+                   "Failed to {1} forward progress: {0}",
+                   needed ? "enable" : "disable");
+}
+
+void LLDBServerPluginAMDGPU::HandleNotifierDataReady() {
+  Log *log = GetLog(GDBRLog::Plugin);
+  LLDB_LOG(log, "{}: m_notifier_fd data is ready", __FUNCTION__);
+  ReadNotifier();
+  SetForwardProgress(false);
 
   AmdDbgApiEventSet events = process_event_queue(AMD_DBGAPI_EVENT_KIND_NONE);
   auto *process = GetGPUProcess();
@@ -391,12 +402,7 @@ void LLDBServerPluginAMDGPU::HandleNotifierDataReady() {
     }
   }
 
-  if (llvm::Error err = RunAmdDbgApiCommand([this]() {
-        return amd_dbgapi_process_set_progress(m_gpu_pid,
-                                               AMD_DBGAPI_PROGRESS_NORMAL);
-      }))
-    LLDB_LOG_ERROR(log, std::move(err),
-                   "Failed to enable forward progress: {0}");
+  SetForwardProgress(true);
 }
 
 std::optional<GPUPluginConnectionInfo>
@@ -431,6 +437,9 @@ LLDBServerPluginAMDGPU::CreateConnection() {
     llvm::Expected<std::vector<MainLoopBase::ReadHandleUP>> res =
         m_listen_socket->Accept(
             m_main_loop, [this](std::unique_ptr<Socket> socket) {
+              // Dropping the socket fails lldb's connection to the GPU.
+              if (!PrepareForConnection())
+                return;
               Log *log = GetLog(GDBRLog::Plugin);
               LLDB_LOGF(log, "LLDBServerPluginAMDGPU::CreateConnection() "
                              "initializing connection");
@@ -520,19 +529,83 @@ GPUActions LLDBServerPluginAMDGPU::SetConnectionInfo() {
 std::optional<GPUActions> LLDBServerPluginAMDGPU::ConnectAfterAttach() {
   ProcessAMDGPU *gpu_process = GetGPUProcess();
   // The library reports changes to the code object list, not the code objects
-  // loaded before the attach, so read the list now.
-  gpu_process->UpdateCodeObjectList();
-  // Don't connect to a GPU process whose waves may still be running. The
-  // attach then debugs only the native process.
-  if (Status error = gpu_process->StopWavesAfterAttach(); error.Fail()) {
+  // loaded before the attach, so read the list now. lldb can't debug GPU code
+  // that it can't find.
+  if (!gpu_process->UpdateCodeObjectList()) {
     LLDB_LOGF(GetLog(GDBRLog::Plugin),
-              "%s: failed to stop the waves, not connecting: %s", __FUNCTION__,
-              error.AsCString());
+              "%s: failed to read the code objects, debugging only the native "
+              "process",
+              __FUNCTION__);
+    StopDebuggingGPU();
     return std::nullopt;
   }
   GPUActions actions = SetConnectionInfo();
   actions.load_libraries = gpu_process->HasDyldChangesToReport();
+  // Leave the waves alone until lldb connects: a client that doesn't connect
+  // doesn't debug the GPU. Whichever connection comes first stops them.
+  m_stop_waves_on_connect = true;
   return actions;
+}
+
+bool LLDBServerPluginAMDGPU::PrepareForConnection() {
+  // A failed attach leaves the socket listening, so refuse later connections.
+  if (m_amd_dbg_api_state == AmdDbgApiState::Error)
+    return false;
+  // lldb is about to ask why the GPU stopped, so stop the waves of a program
+  // that ran before the debugger attached.
+  if (std::exchange(m_stop_waves_on_connect, false)) {
+    if (Status error = StopWavesAfterAttach(); error.Fail()) {
+      LLDB_LOGF(GetLog(GDBRLog::Plugin),
+                "%s: failed to stop the waves, debugging only the native "
+                "process: %s",
+                __FUNCTION__, error.AsCString());
+      StopDebuggingGPU();
+      return false;
+    }
+  }
+  return true;
+}
+
+Status LLDBServerPluginAMDGPU::StopWavesAfterAttach() {
+  LLDB_LOGF(GetLog(GDBRLog::Plugin), "%s: stopping the waves", __FUNCTION__);
+  ProcessAMDGPU *process = GetGPUProcess();
+  // Without forward progress, the library may leave waves paused between
+  // commands, so the stop requests complete faster. It still reports the
+  // stops.
+  SetForwardProgress(false);
+  auto restore_progress =
+      llvm::make_scope_exit([this] { SetForwardProgress(true); });
+
+  // The library reports each stop with an event. Wait for them, as attaching
+  // to a native process waits for each of its threads to stop.
+  llvm::Expected<bool> all_waves_stopped = process->AdvanceStopAllWaves();
+  while (all_waves_stopped && !*all_waves_stopped) {
+    // The notifier gets data when the library may add events, and again for
+    // events added after the data is read, so read it before the events.
+    pollfd notifier = {m_notifier_fd, POLLIN, 0};
+    if (llvm::sys::RetryAfterSignal(-1, ::poll, &notifier, 1, -1) == -1)
+      return Status::FromErrno();
+    if (!(notifier.revents & POLLIN))
+      return Status::FromErrorString("the AMD debug library's notifier failed");
+    ReadNotifier();
+    process_event_queue(AMD_DBGAPI_EVENT_KIND_NONE);
+    all_waves_stopped = process->AdvanceStopAllWaves();
+  }
+  if (!all_waves_stopped)
+    return Status::FromError(all_waves_stopped.takeError());
+  process->DidStopWavesAfterAttach();
+  return Status();
+}
+
+void LLDBServerPluginAMDGPU::StopDebuggingGPU() {
+  // Detaching from the library resumes the waves that are stopped and lets
+  // the runtime create waves again, so the program runs on as if the debugger
+  // had attached only to the native process.
+  if (Status error = DetachAmdDbgApi(); error.Fail())
+    LLDB_LOGF(GetLog(GDBRLog::Plugin), "%s: %s", __FUNCTION__,
+              error.AsCString());
+  GpuProcessDidDetach();
+  SetErrorState();
 }
 
 GPUActions LLDBServerPluginAMDGPU::SetGpuLoaderBreakpointByAddress() {
@@ -570,9 +643,9 @@ std::optional<GPUActions> LLDBServerPluginAMDGPU::NativeProcessIsStopping() {
     }
     // A program that ran before the debugger attached loaded its runtime and
     // code objects already, so the loader breakpoint that creates the GPU
-    // connection is not hit for them. Take the code objects and stop the waves
-    // now, so that lldb attaches to a stopped GPU process, as it does to the
-    // native process.
+    // connection is not hit for them. Take the code objects and create the
+    // connection now. The waves are stopped once lldb connects, so that lldb
+    // attaches to a stopped GPU process, as it does to the native process.
     if (m_amd_dbg_api_state == AmdDbgApiState::RuntimeLoaded)
       return ConnectAfterAttach();
   }

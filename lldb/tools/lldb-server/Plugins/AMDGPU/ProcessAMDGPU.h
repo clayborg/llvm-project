@@ -108,10 +108,9 @@ public:
   /// code objects are loaded. Returns false if the list can't be read.
   bool UpdateCodeObjectList();
 
-  /// Stop the waves of a program that ran before the debugger attached. The
-  /// process stops once the last wave has stopped, and lldb gets that stop as
-  /// the reply to its first '?' packet after it connects.
-  Status StopWavesAfterAttach();
+  /// Report the stop of a program that ran before the debugger attached, once
+  /// AdvanceStopAllWaves() has stopped all its waves.
+  void DidStopWavesAfterAttach();
 
   /// Advance the asynchronous all-stop operation. Each call reconciles the
   /// live wave list, requests any running waves to stop, and checks whether
@@ -172,7 +171,8 @@ private:
   // True while waiting for every live wave to stop.
   bool m_stopping_all_waves = false;
 
-  // True while an interrupt-driven all-stop operation is pending.
+  // True from an interrupt, or the stop after the debugger attached, until the
+  // next resume. The selected lane then reports SIGSTOP.
   bool m_interrupt_pending = false;
 
   // Tracks whether dbgapi is currently preventing new waves from being

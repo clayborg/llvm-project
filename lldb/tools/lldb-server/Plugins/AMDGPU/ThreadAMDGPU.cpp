@@ -48,10 +48,10 @@ bool ThreadAMDGPU::GetStopReason(ThreadStopInfo &stop_info,
 
   ProcessAMDGPU &process = GetProcess();
   // amd_dbgapi reports no stop reason for waves stopped by a debugger request.
-  // During an interrupt, we synthesize SIGSTOP for only the selected
-  // representative thread, while preserving real stop reasons and leaving
-  // collateral stopped threads without a reason. This matches native
-  // debugging behavior.
+  // After an interrupt, or the stop after the debugger attached, we synthesize
+  // SIGSTOP for only the selected representative thread, while preserving real
+  // stop reasons and leaving collateral stopped threads without a reason. This
+  // matches native debugging behavior.
   if (stop_info.reason == lldb::eStopReasonNone &&
       process.IsInterruptPending() && process.GetCurrentThreadID() == GetID()) {
     stop_info.reason = lldb::eStopReasonSignal;
