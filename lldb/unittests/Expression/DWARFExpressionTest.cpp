@@ -98,9 +98,13 @@ public:
     lldb::addr_t addr = 0;
     size_t size = 0;
     uint64_t space = DEFAULT_ADDRESS_SPACE;
+    /// The thread whose memory this is, in an address space where each thread
+    /// sees its own memory.
+    std::optional<lldb::tid_t> tid = std::nullopt;
 
     bool operator==(const Request &other) const {
-      return addr == other.addr && size == other.size && space == other.space;
+      return addr == other.addr && size == other.size && space == other.space &&
+             tid == other.tid;
     }
 
     /// Hash function for Request to enable its use in unordered_map.
@@ -109,7 +113,8 @@ public:
         size_t h1 = std::hash<lldb::addr_t>{}(req.addr);
         size_t h2 = std::hash<size_t>{}(req.size);
         size_t h3 = std::hash<uint64_t>{}(req.space);
-        return h1 ^ (h2 << 1) ^ (h3 << 2);
+        size_t h4 = std::hash<std::optional<lldb::tid_t>>{}(req.tid);
+        return h1 ^ (h2 << 1) ^ (h3 << 2) ^ (h4 << 3);
       }
     };
   };
@@ -125,15 +130,16 @@ public:
 
   llvm::Expected<std::vector<uint8_t>>
   ReadMemory(lldb::addr_t addr, size_t size,
-             std::optional<uint64_t> address_space = {}) {
+             std::optional<uint64_t> address_space = {},
+             std::optional<lldb::tid_t> tid = {}) {
     uint64_t space = address_space ? *address_space : DEFAULT_ADDRESS_SPACE;
-    Request request{addr, size, space};
+    Request request{addr, size, space, tid};
     if (!m_memory.count(request)) {
       return llvm::createStringError(
           llvm::inconvertibleErrorCode(),
           "MockMemory::ReadMemory {address=0x%" PRIx64
-          ", size=%zu, space=%" PRIu64 "} not found",
-          addr, size, space);
+          ", size=%zu, space=%" PRIu64 ", thread=%s} not found",
+          addr, size, space, tid ? std::to_string(*tid).c_str() : "none");
     }
     return m_memory[request];
   }
@@ -158,8 +164,10 @@ struct MockProcess : Process {
     m_address_spaces.push_back({"AS-5", 5, true});
   }
   size_t DoReadMemoryImpl(addr_t vm_addr, std::optional<uint64_t> address_space,
-                          void *buf, size_t size, Status &error) {
-    auto expected_memory = m_memory.ReadMemory(vm_addr, size, address_space);
+                          std::optional<lldb::tid_t> tid, void *buf,
+                          size_t size, Status &error) {
+    auto expected_memory =
+        m_memory.ReadMemory(vm_addr, size, address_space, tid);
     if (!expected_memory) {
       error = Status::FromError(expected_memory.takeError());
       return 0;
@@ -171,10 +179,21 @@ struct MockProcess : Process {
   size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
                       size_t size, Status &error) override {
     std::optional<uint64_t> address_space;
-    if (!process_addr.IsInDefaultAddressSpace())
+    std::optional<lldb::tid_t> tid;
+    if (!process_addr.IsInDefaultAddressSpace()) {
       address_space = process_addr.GetAddressSpace();
-    return DoReadMemoryImpl(process_addr.GetValue(), address_space, buf, size,
-                            error);
+      // In a thread-specific address space, each thread sees its own memory.
+      llvm::Expected<AddressSpaceInfo> info =
+          GetAddressSpaceInfo(*address_space);
+      if (!info) {
+        error = Status::FromError(info.takeError());
+        return 0;
+      }
+      if (info->is_thread_specific)
+        tid = process_addr.GetThreadID();
+    }
+    return DoReadMemoryImpl(process_addr.GetValue(), address_space, tid, buf,
+                            size, error);
   }
   bool ShouldUseMemoryCache(const ProcessAddress &) override { return false; }
   bool CanDebug(lldb::TargetSP, bool) override { return true; }
@@ -1515,6 +1534,7 @@ TEST_F(DWARFExpressionMockProcessTest, get_value_as_data) {
 TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_form_aspace_address) {
   TestContext test_ctx;
   MockMemory::Map memory = {
+      {{0x8, 4}, {0x1, 0x2, 0x3, 0x4}},
       {{0x8, 4, 5}, {0xa, 0xb, 0xc, 0xd}},
   };
   ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, memory));
@@ -1535,6 +1555,129 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_form_aspace_address) {
   // The value data should be the bytes at the load address.
   EXPECT_THAT(GetValueAsData(*value, &exe_ctx, 4),
               testing::ContainerEq(memory[{8, 4, 5}]));
+
+  // Address space 0 (DW_ASPACE_LLVM_none) puts the address back in the default
+  // address space.
+  llvm::Expected<Value> default_value = Eval(
+      {DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address,
+       DW_OP_lit0, DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address});
+  ASSERT_THAT_EXPECTED(default_value, ExpectLoadAddress(8));
+  EXPECT_FALSE(default_value->GetAddressSpaceId().has_value());
+  EXPECT_THAT(GetValueAsData(*default_value, &exe_ctx, 4),
+              testing::ContainerEq(memory[{8, 4}]));
+}
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_deref_address_space) {
+  TestContext test_ctx;
+  // Address 8 holds different bytes in the default address space, in address
+  // space 1, and in address space 5 as thread 1 sees it. Each thread sees its
+  // own memory in address space 5.
+  MockMemory::Map memory = {
+      {{0x8, 4}, {0x1, 0x2, 0x3, 0x4}},
+      {{0x8, 4, 1}, {0x5, 0x6, 0x7, 0x8}},
+      {{0x8, 4, 5, 1}, {0xa, 0xb, 0xc, 0xd}},
+      {{0x8, 2, 5, 1}, {0xa, 0xb}},
+  };
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, memory));
+  ExecutionContext exe_ctx(test_ctx.thread_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  auto Eval = [&](llvm::ArrayRef<uint8_t> expr_data) {
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx);
+  };
+
+  // DW_OP_deref and DW_OP_deref_size read memory in the address space of
+  // their location. They read address space 5 as thread 1, the thread of the
+  // execution context, sees it.
+  EXPECT_THAT_EXPECTED(Eval({DW_OP_lit8, DW_OP_deref}),
+                       ExpectLoadAddress(0x04030201));
+  EXPECT_THAT_EXPECTED(Eval({DW_OP_lit8, DW_OP_lit1, DW_OP_LLVM_user,
+                             DW_OP_LLVM_form_aspace_address, DW_OP_deref}),
+                       ExpectLoadAddress(0x08070605));
+  EXPECT_THAT_EXPECTED(Eval({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+                             DW_OP_LLVM_form_aspace_address, DW_OP_deref}),
+                       ExpectLoadAddress(0x0d0c0b0a));
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+            DW_OP_LLVM_form_aspace_address, DW_OP_deref_size, 2}),
+      ExpectLoadAddress(0x0b0a));
+}
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_deref_value_address_space) {
+  TestContext test_ctx;
+  // Address 8 in address space 5, as thread 1 sees it, holds the address 0x10.
+  // Address 0x10 holds different bytes in the default address space and in
+  // address space 5.
+  MockMemory::Map memory = {
+      {{0x8, 4, 5, 1}, {0x10, 0x0, 0x0, 0x0}},
+      {{0x10, 4}, {0x1, 0x2, 0x3, 0x4}},
+      {{0x10, 4, 5, 1}, {0xa, 0xb, 0xc, 0xd}},
+  };
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, memory));
+  ExecutionContext exe_ctx(test_ctx.thread_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  auto Eval = [&](llvm::ArrayRef<uint8_t> expr_data) {
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx);
+  };
+
+  // The address that DW_OP_deref reads from address space 5 is in the default
+  // address space.
+  llvm::Expected<Value> value =
+      Eval({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+            DW_OP_LLVM_form_aspace_address, DW_OP_deref});
+  ASSERT_THAT_EXPECTED(value, ExpectLoadAddress(0x10));
+  EXPECT_FALSE(value->GetAddressSpaceId().has_value());
+  EXPECT_THAT(GetValueAsData(*value, &exe_ctx, 4),
+              testing::ContainerEq(memory[{0x10, 4}]));
+
+  // So is the address that DW_OP_deref_size reads.
+  llvm::Expected<Value> sized_value =
+      Eval({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+            DW_OP_LLVM_form_aspace_address, DW_OP_deref_size, 4});
+  ASSERT_THAT_EXPECTED(sized_value, ExpectLoadAddress(0x10));
+  EXPECT_FALSE(sized_value->GetAddressSpaceId().has_value());
+
+  // DW_OP_LLVM_form_aspace_address can put it in address space 5.
+  llvm::Expected<Value> space_5_value =
+      Eval({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+            DW_OP_LLVM_form_aspace_address, DW_OP_deref, DW_OP_lit5,
+            DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address});
+  ASSERT_THAT_EXPECTED(space_5_value, ExpectLoadAddress(0x10));
+  ASSERT_TRUE(space_5_value->GetAddressSpaceId().has_value());
+  EXPECT_EQ(space_5_value->GetAddressSpaceId().value(), (uint64_t)5);
+  EXPECT_THAT(GetValueAsData(*space_5_value, &exe_ctx, 4),
+              testing::ContainerEq(memory[{0x10, 4, 5, 1}]));
+}
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_piece_address_space) {
+  TestContext test_ctx;
+  // Address 8 holds different bytes in the default address space, which the
+  // target reads, in address space 1, and in address space 5 as thread 1 sees
+  // it. Each thread sees its own memory in address space 5.
+  MockMemory::Map target_memory = {
+      {{0x8, 2}, {0x1, 0x2}},
+  };
+  MockMemory::Map process_memory = {
+      {{0x8, 2, 1}, {0x5, 0x6}},
+      {{0x8, 2, 5, 1}, {0xa, 0xb}},
+  };
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, process_memory,
+                                target_memory));
+  ExecutionContext exe_ctx(test_ctx.thread_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  // DW_OP_piece and DW_OP_bit_piece read memory in the address space of their
+  // location. They read address space 5 as thread 1, the thread of the
+  // execution context, sees it, and the default address space through the
+  // target, as before.
+  EXPECT_THAT_EXPECTED(
+      Evaluate({DW_OP_lit8, DW_OP_piece, 2, DW_OP_lit8, DW_OP_lit1,
+                DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address, DW_OP_piece, 2,
+                DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+                DW_OP_LLVM_form_aspace_address, DW_OP_bit_piece, 16, 0},
+               {}, &dwarf5, &exe_ctx),
+      ExpectHostAddress({0x1, 0x2, 0x5, 0x6, 0xa, 0xb}));
 }
 
 TEST_F(DWARFExpressionMockProcessTest, DW_OP_stack_value_load_addr) {

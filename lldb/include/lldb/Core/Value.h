@@ -165,6 +165,10 @@ public:
     m_address_space_id = address_space_id;
   }
 
+  /// Put the value in the default address space, which has no address space
+  /// ID.
+  void ClearAddressSpaceId() { m_address_space_id.reset(); }
+
   std::optional<uint64_t> GetAddressSpaceId() { return m_address_space_id; }
 
 protected:
