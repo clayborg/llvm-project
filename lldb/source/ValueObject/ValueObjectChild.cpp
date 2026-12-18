@@ -111,6 +111,7 @@ bool ValueObjectChild::UpdateValue() {
       // Copy the parent scalar value and the scalar value type
       m_value.GetScalar() = parent->GetValue().GetScalar();
       m_value.SetValueType(parent->GetValue().GetValueType());
+      m_value.ClearUndefinedBytes();
 
       Flags parent_type_flags(parent_type.GetTypeInfo());
       const bool is_instance_ptr_base =
@@ -198,6 +199,16 @@ bool ValueObjectChild::UpdateValue() {
           m_value.GetScalar() = scalar;
         }
         break;
+      }
+
+      // A member of a composite value in the parent's host buffer is unknown
+      // where the composite is. (A pointer's children are its pointee's.)
+      if (m_error.Success() &&
+          parent->GetValue().GetValueType() == Value::ValueType::HostAddress &&
+          !parent->GetCompilerType().ShouldTreatScalarValueAsAddress()) {
+        m_value.SetUndefinedBytesFrom(parent->GetValue(), m_byte_offset,
+                                      m_byte_size);
+        SetErrorIfOptimizedOut(m_byte_size);
       }
 
       if (m_error.Success()) {

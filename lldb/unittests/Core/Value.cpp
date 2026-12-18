@@ -37,3 +37,45 @@ TEST(ValueTest, GetValueAsData) {
   status = v.GetValueAsData(nullptr, extractor, nullptr);
   ASSERT_TRUE(status.Success());
 }
+
+TEST(ValueTest, UndefinedBytes) {
+  Value v;
+  const uint8_t known[] = {1, 2};
+  v.SetBytes(known, sizeof(known));
+  v.AppendUndefinedBytesToHostBuffer(2);
+  v.AppendBytes(known, sizeof(known));
+
+  // Bytes 2 and 3 are unknown and read as zero.
+  ASSERT_EQ(v.GetBuffer().GetByteSize(), 6u);
+  EXPECT_EQ(v.GetBuffer().GetBytes()[2], 0);
+  EXPECT_FALSE(v.HasUndefinedBytes(0, 2));
+  EXPECT_TRUE(v.HasUndefinedBytes(1, 2));
+  EXPECT_TRUE(v.AreAllBytesUndefined(2, 2));
+  EXPECT_FALSE(v.AreAllBytesUndefined(1, 2));
+  EXPECT_FALSE(v.HasUndefinedBytes(4, 2));
+
+  // Touching ranges merge.
+  v.SetBytesUndefined(4, 1);
+  EXPECT_TRUE(v.AreAllBytesUndefined(2, 3));
+
+  // Copies keep the unknown bytes.
+  Value copy(v);
+  EXPECT_TRUE(copy.AreAllBytesUndefined(2, 3));
+  Value assigned;
+  assigned = v;
+  EXPECT_TRUE(assigned.AreAllBytesUndefined(2, 3));
+
+  // A member's unknown bytes are relative to the member.
+  Value member;
+  member.SetUndefinedBytesFrom(v, 3, 3);
+  EXPECT_TRUE(member.AreAllBytesUndefined(0, 2));
+  EXPECT_FALSE(member.HasUndefinedBytes(2, 1));
+
+  // Shrinking the buffer drops unknown bytes past its end.
+  v.ResizeData(3);
+  EXPECT_TRUE(v.AreAllBytesUndefined(2, 1));
+  EXPECT_FALSE(v.HasUndefinedBytes(3, 2));
+
+  v.ClearUndefinedBytes();
+  EXPECT_FALSE(v.HasUndefinedBytes(0, 3));
+}

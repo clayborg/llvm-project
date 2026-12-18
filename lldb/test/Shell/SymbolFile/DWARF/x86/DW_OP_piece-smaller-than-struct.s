@@ -4,8 +4,7 @@
 # CHECK: (lldb) target variable reset
 # CHECK: (auto_reset) reset = {
 # CHECK:   ptr = 0xdeadbeefbaadf00d
-# Note: We need to find some way to represent "prev" as unknown/undefined.
-# CHECK:   prev = false
+# CHECK:   prev = <optimized out>
 # CHECK: }
 
         .section        .debug_abbrev,"",@progbits

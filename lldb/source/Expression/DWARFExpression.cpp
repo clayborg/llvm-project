@@ -846,6 +846,24 @@ void UpdateValueTypeFromLocationDescription(
 }
 } // namespace
 
+/// Returns a location whose contents are unknown, such as the location
+/// DW_OP_LLVM_undefined pushes. It is a value of type Invalid.
+static Value UndefinedLocation() {
+  Value location;
+  location.SetValueType(Value::ValueType::Invalid);
+  return location;
+}
+
+/// Returns true if the operation at \p offset in \p opcodes is DW_OP_piece or
+/// DW_OP_bit_piece.
+static bool IsPieceOperation(const DataExtractor &opcodes,
+                             lldb::offset_t offset) {
+  if (!opcodes.ValidOffset(offset))
+    return false;
+  const uint8_t op = opcodes.GetU8(&offset);
+  return op == DW_OP_piece || op == DW_OP_bit_piece;
+}
+
 /// Helper function to move common code used to resolve a file address and turn
 /// into a load address.
 ///
@@ -1139,6 +1157,9 @@ static llvm::Error Evaluate_DW_OP_LLVM_user(DWARFExpression::Stack &stack,
     // Standard: https://dwarfstd.org/issues/230524.1-orig.html
     break;
   }
+  case DW_OP_LLVM_undefined:
+    stack.push_back(UndefinedLocation());
+    break;
   default:
     return llvm::createStringError("Unknown DW_OP_LLVM_user opcode: %" PRIu64,
                                    op);
@@ -1844,8 +1865,14 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
       reg_num = op - DW_OP_reg0;
 
       if (llvm::Error err =
-              ReadRegisterValueAsScalar(reg_ctx, reg_kind, reg_num, tmp))
-        return err;
+              ReadRegisterValueAsScalar(reg_ctx, reg_kind, reg_num, tmp)) {
+        // A piece in a register that can't be read, e.g. one a callee didn't
+        // save, is unknown; the other pieces can still be shown.
+        if (!reg_ctx || !IsPieceOperation(opcodes, offset))
+          return err;
+        llvm::consumeError(std::move(err));
+        tmp = UndefinedLocation();
+      }
       stack.push_back(tmp);
     } break;
     // OPCODE: DW_OP_regx
@@ -1857,8 +1884,13 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
       reg_num = opcodes.GetULEB128(&offset);
       Status read_err;
       if (llvm::Error err =
-              ReadRegisterValueAsScalar(reg_ctx, reg_kind, reg_num, tmp))
-        return err;
+              ReadRegisterValueAsScalar(reg_ctx, reg_kind, reg_num, tmp)) {
+        // See DW_OP_regN.
+        if (!reg_ctx || !IsPieceOperation(opcodes, offset))
+          return err;
+        llvm::consumeError(std::move(err));
+        tmp = UndefinedLocation();
+      }
       stack.push_back(tmp);
     } break;
 
@@ -1993,19 +2025,15 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
       if (piece_byte_size > 0) {
         Value curr_piece;
 
-        if (stack.empty()) {
+        if (stack.empty() ||
+            stack.back().GetValueType() == Value::ValueType::Invalid) {
+          // A piece without a location, or with an undefined one, is not
+          // available: its bytes are unknown.
+          if (!stack.empty())
+            stack.pop_back();
           UpdateValueTypeFromLocationDescription(
               log, dwarf_cu, LocationDescriptionKind::Empty);
-          // In a multi-piece expression, this means that the current piece is
-          // not available. Fill with zeros for now by resizing the data and
-          // appending it
-          curr_piece.ResizeData(piece_byte_size);
-          // Note that "0" is not a correct value for the unknown bits.
-          // It would be better to also return a mask of valid bits together
-          // with the expression result, so the debugger can print missing
-          // members as "<optimized out>" or something.
-          ::memset(curr_piece.GetBuffer().GetBytes(), 0, piece_byte_size);
-          pieces.AppendDataToHostBuffer(curr_piece);
+          pieces.AppendUndefinedBytesToHostBuffer(piece_byte_size);
         } else {
           Status error;
           // Extract the current piece into "curr_piece"
@@ -2394,6 +2422,9 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
   if (stack.empty()) {
     return llvm::createStringError("stack empty after evaluation");
   }
+
+  if (stack.back().GetValueType() == Value::ValueType::Invalid)
+    return llvm::createStringError("optimized out");
 
   UpdateValueTypeFromLocationDescription(
       log, dwarf_cu, dwarf4_location_description_kind, &stack.back());
