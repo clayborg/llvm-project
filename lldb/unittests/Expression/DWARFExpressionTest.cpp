@@ -1537,6 +1537,36 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_form_aspace_address) {
               testing::ContainerEq(memory[{8, 4, 5}]));
 }
 
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_piece_in_address_space) {
+  // A piece in memory is read in the address space its location names.
+  TestContext test_ctx;
+  MockMemory::Map memory = {
+      {{0x8, 4, 5}, {0xa, 0xb, 0xc, 0xd}},
+      {{0x8, 4}, {0xee, 0xee, 0xee, 0xee}},
+      {{0x10, 2}, {0x1, 0x2}},
+  };
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, memory));
+  // Pieces are read through the target, so it needs the process.
+  struct TargetHack : Target {
+    void SetProcess(lldb::ProcessSP process) {
+      m_process_sp = std::move(process);
+    }
+  };
+  static_cast<TargetHack *>(test_ctx.target_sp.get())
+      ->SetProcess(test_ctx.process_sp);
+  ExecutionContext exe_ctx(test_ctx.process_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  // 4 bytes at 8 in address space 5, then 2 bytes at 0x10 in the default one.
+  EXPECT_THAT_EXPECTED(
+      Evaluate({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+                DW_OP_LLVM_form_aspace_address, DW_OP_piece, 4, DW_OP_lit16,
+                DW_OP_lit0, DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address,
+                DW_OP_piece, 2},
+               {}, &dwarf5, &exe_ctx),
+      ExpectHostAddress({0xa, 0xb, 0xc, 0xd, 0x1, 0x2}));
+}
+
 TEST_F(DWARFExpressionMockProcessTest, DW_OP_stack_value_load_addr) {
   // A file address that becomes a value must be relocated to where its section
   // is loaded. AMDGPU describes globals this way:
