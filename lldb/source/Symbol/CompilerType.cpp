@@ -715,6 +715,29 @@ llvm::Expected<CompilerType> CompilerType::GetPointerTypeInAddressSpace(
   return qualified_or_err->GetPointerType();
 }
 
+/// For a pointer cast from \a from to this type: a cast keeps the pointer's
+/// value, so the new pointer must point into the address space the old one
+/// does. Gives this type's pointee \a from's pointee address space, unless
+/// this type already names one or there is nothing to keep.
+llvm::Expected<CompilerType>
+CompilerType::KeepPointeeAddressSpaceOf(const CompilerType &from) const {
+  // Only a pointer-to-pointer cast keeps an address.
+  if (!from.IsPointerType() || !IsPointerType())
+    return *this;
+  // The address space the original pointer points into, from its pointee
+  // type.
+  lldb::addr_space_t address_space =
+      from.GetPointeeType().GetTargetAddressSpace().value_or(
+          LLDB_DEFAULT_ADDRESS_SPACE_ID);
+  // Nothing to keep for a plain pointer, and a type that names its own
+  // address space is kept as written.
+  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID ||
+      GetPointeeType().GetTargetAddressSpace().value_or(
+          LLDB_DEFAULT_ADDRESS_SPACE_ID) != LLDB_DEFAULT_ADDRESS_SPACE_ID)
+    return *this;
+  return GetPointeeType().GetPointerTypeInAddressSpace(address_space);
+}
+
 CompilerType CompilerType::GetLValueReferenceType() const {
   if (IsValid())
     if (auto type_system_sp = GetTypeSystem())

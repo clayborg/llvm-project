@@ -409,6 +409,13 @@ public:
   /// to this type without a target address space qualifier.
   llvm::Expected<CompilerType>
   GetPointerTypeInAddressSpace(lldb::addr_space_t address_space) const;
+
+  /// Return this pointer type with its pointee in the address space \p from's
+  /// pointee is in, as a pointer cast from \p from keeps the address. This type
+  /// is returned unchanged if either type isn't a pointer, \p from's pointee
+  /// names no address space, or this type's pointee already names one.
+  llvm::Expected<CompilerType>
+  KeepPointeeAddressSpaceOf(const CompilerType &from) const;
   /// \}
 
   /// Exploring the type.

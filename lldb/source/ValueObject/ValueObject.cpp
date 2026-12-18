@@ -3130,44 +3130,16 @@ ValueObjectSP ValueObject::DoCast(const CompilerType &compiler_type) {
   return ValueObjectCast::Create(*this, GetName(), compiler_type);
 }
 
-/// \a type, a type to cast \a from to, with its pointee type naming the
-/// address space \a from's pointee type names, such as the AMDGPU private
-/// memory &x of a private variable points into: a pointer cast keeps the
-/// address, so the new pointer points into the same address space.
-static CompilerType KeepPointeeAddressSpace(const CompilerType &from,
-                                            const CompilerType &type) {
-  // Only a pointer-to-pointer cast keeps an address.
-  if (!from.IsPointerType() || !type.IsPointerType())
-    return type;
-  // The address space the original pointer points into, from its pointee
-  // type.
-  lldb::addr_space_t address_space =
-      from.GetPointeeType().GetTargetAddressSpace().value_or(
-          LLDB_DEFAULT_ADDRESS_SPACE_ID);
-  // Nothing to keep for a plain pointer, and a type that names its own
-  // address space is cast to as written.
-  if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID ||
-      type.GetPointeeType().GetTargetAddressSpace().value_or(
-          LLDB_DEFAULT_ADDRESS_SPACE_ID) != LLDB_DEFAULT_ADDRESS_SPACE_ID)
-    return type;
-  // A pointer to the type's pointee in that address space: `unsigned char *`
-  // becomes `__attribute__((address_space(5))) unsigned char *`.
-  llvm::Expected<CompilerType> pointer_or_err =
-      type.GetPointeeType().GetPointerTypeInAddressSpace(address_space);
-  if (!pointer_or_err) {
-    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), pointer_or_err.takeError(),
-                   "Unable to add address space modifier: {0}");
-    return type;
-  }
-  return *pointer_or_err;
-}
-
 ValueObjectSP ValueObject::Cast(const CompilerType &compiler_type) {
   // A pointer cast keeps the address, so it keeps the address space it points
   // into; the type it casts to then names that address space.
-  CompilerType kept = KeepPointeeAddressSpace(GetCompilerType(), compiler_type);
-  if (kept != compiler_type)
-    return Cast(kept);
+  llvm::Expected<CompilerType> kept =
+      compiler_type.KeepPointeeAddressSpaceOf(GetCompilerType());
+  if (!kept)
+    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), kept.takeError(),
+                   "Unable to add address space modifier: {0}");
+  else if (*kept != compiler_type)
+    return Cast(*kept);
 
   // Only allow casts if the original type is equal or larger than the cast
   // type, unless we know this is a load address.  Getting the size wrong for

@@ -374,6 +374,36 @@ TEST_F(TestTypeSystemClang, TestGetPointerTypeInAddressSpace) {
                        llvm::Failed());
 }
 
+TEST_F(TestTypeSystemClang, TestKeepPointeeAddressSpaceOf) {
+  CompilerType int_type = m_ast->GetBasicType(eBasicTypeInt);
+  CompilerType char_type = m_ast->GetBasicType(eBasicTypeChar);
+  llvm::Expected<CompilerType> int_in_5 = int_type.AddAddressSpaceModifier(5);
+  ASSERT_THAT_EXPECTED(int_in_5, llvm::Succeeded());
+  llvm::Expected<CompilerType> char_in_3 = char_type.AddAddressSpaceModifier(3);
+  ASSERT_THAT_EXPECTED(char_in_3, llvm::Succeeded());
+  llvm::Expected<CompilerType> char_in_5 = char_type.AddAddressSpaceModifier(5);
+  ASSERT_THAT_EXPECTED(char_in_5, llvm::Succeeded());
+
+  auto keep = [](const CompilerType &type, const CompilerType &from) {
+    llvm::Expected<CompilerType> kept = type.KeepPointeeAddressSpaceOf(from);
+    EXPECT_THAT_EXPECTED(kept, llvm::Succeeded());
+    return kept ? *kept : CompilerType();
+  };
+  // A pointer cast keeps the address space the original pointer points into.
+  EXPECT_EQ(keep(char_type.GetPointerType(), int_in_5->GetPointerType()),
+            char_in_5->GetPointerType());
+  // A type that names its own address space is kept as written.
+  EXPECT_EQ(keep(char_in_3->GetPointerType(), int_in_5->GetPointerType()),
+            char_in_3->GetPointerType());
+  // Nothing to keep from a plain pointer.
+  EXPECT_EQ(keep(char_type.GetPointerType(), int_type.GetPointerType()),
+            char_type.GetPointerType());
+  // Not a pointer-to-pointer cast.
+  EXPECT_EQ(keep(int_type, int_in_5->GetPointerType()), int_type);
+  EXPECT_EQ(keep(char_type.GetPointerType(), *int_in_5),
+            char_type.GetPointerType());
+}
+
 TEST_F(TestTypeSystemClang, TestBuiltinTypeForEmptyTriple) {
   // Test that we can access type-info of builtin Clang AST
   // types without crashing even when the target triple is
