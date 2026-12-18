@@ -58,6 +58,7 @@ public:
   llvm::StringRef GetPluginName() override;
   GPUActions GetInitializeActions() override;
   std::optional<struct GPUActions> NativeProcessIsStopping() override;
+  Status NativeProcessWillResume(lldb::pid_t pid) override;
   void NativeProcessDidExit(const WaitStatus &exit_status) override;
   llvm::Expected<GPUPluginBreakpointHitResponse>
   BreakpointWasHit(GPUPluginBreakpointHitArgs &args) override;
@@ -65,9 +66,17 @@ public:
   std::optional<GPUDynamicLoaderResponse>
   GetGPUDynamicLoaderLibraryInfos(const GPUDynamicLoaderArgs &args) override;
 
+  /// Complete the outstanding loader breakpoint before resuming the host
+  /// or relinquishing debug control of the GPU.
+  Status FinishLoaderBreakpoint();
+
   /// Called by the GPU process once it has detached from the AMD debug
   /// library, which closes the notifier that the plug-in watches.
-  void GpuProcessDidDetach() { m_gpu_event_read_up.reset(); }
+  void GpuProcessDidDetach() {
+    m_gpu_event_read_up.reset();
+    m_pending_loader.reset();
+    m_amd_dbg_api_state = AmdDbgApiState::Detached;
+  }
 
   NativeProcessProtocol *GetNativeProcess() {
     return m_native_process.GetCurrentProcess();
@@ -90,6 +99,7 @@ public:
   llvm::StringRef GetSessionName();
 
   void GpuRuntimeDidLoad();
+  void StopFailed(const Status &error);
 
   // TODO: make this private
   struct GPUInternalBreakpoinInfo {
@@ -111,27 +121,21 @@ private:
   Status CreateGpuProcess(amd_dbgapi_architecture_id_t architecture_id);
   std::optional<GPUPluginConnectionInfo> CreateConnection();
   GPUActions SetGpuLoaderBreakpointByAddress();
-  GPUActions SetConnectionInfo();
   Status HandleAmdDbgApiAttachError(llvm::StringRef error_msg,
                                     amd_dbgapi_status_t status);
 
-  bool HandleGPUInternalBreakpointHit(const GPUInternalBreakpoinInfo &bp);
-  // An enum to control how to process the target event in `process_event_queue`
-  // If the boundary is inclusive, the event will be handled and marked as
-  // processed. If the boundary is exclusive, the event will not be handled and
-  // left as unprocessed. An event is marked as processed by calling
-  // `amd_dbgapi_event_processed`. An unprocessed event can be retrieved from
-  // the returned event set by calling `GetLastEventID()`.
-  enum EventBoundaryType { ProcessEventInclusive, ProcessEventExclusive };
-  AmdDbgApiEventSet
-  process_event_queue(amd_dbgapi_event_kind_t until_event_kind,
-                      EventBoundaryType boundary_type = ProcessEventInclusive);
+  llvm::Error
+  HandleGPUInternalBreakpointHit(const GPUInternalBreakpoinInfo &bp);
+  llvm::Error ProcessGPUEvents();
+  llvm::Error DrainEvents();
+  llvm::Error CheckBreakpointResume(amd_dbgapi_event_id_t id);
   void HandleNotifierDataReady();
   bool ReadyToAttachDebugLibrary();
   bool ReadyToSetGpuLoaderBreakpointByAddress();
-  ProcessAMDGPU *GetGPUProcess() const;
 
-  Status m_main_loop_status;
+  // ROCr serializes loader breakpoints.
+  std::optional<PendingLoader> m_pending_loader;
+
   MainLoopBase::ReadHandleUP m_gpu_event_read_up;
   std::vector<MainLoopBase::ReadHandleUP> m_read_handles;
   std::unique_ptr<TCPSocket> m_listen_socket; // Keep socket alive for main_loop
@@ -145,6 +149,7 @@ private:
     Initialized,
     Attached,
     RuntimeLoaded,
+    StopFailed,
     Detached,
     Error,
   };

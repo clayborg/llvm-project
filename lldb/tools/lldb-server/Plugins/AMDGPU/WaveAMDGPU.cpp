@@ -87,19 +87,15 @@ static lldb::tid_t ReserveTidsForWave(size_t num_lanes) {
   return tid_base;
 }
 
-void WaveAMDGPU::AddThreadsToList(
+llvm::Error WaveAMDGPU::AddThreadsToList(
     ProcessAMDGPU &process,
     std::vector<std::unique_ptr<NativeThreadProtocol>> &threads) {
   Log *log = GetLog(GDBRLog::Plugin);
 
   // Reserve a contiguous range of thread IDs for this wave.
   llvm::Expected<size_t> num_lanes = ComputeNumLanesInWave(m_wave_info);
-  if (!num_lanes) {
-    LLDB_LOG_ERROR(log, num_lanes.takeError(),
-                   "Failed to compute number of lanes for wave {1}. {0}.",
-                   m_wave_id.handle);
-    return;
-  }
+  if (!num_lanes)
+    return num_lanes.takeError();
   lldb::tid_t tid_base = ReserveTidsForWave(*num_lanes);
 
   // Create a thread for each lane in the wave.
@@ -110,6 +106,7 @@ void WaveAMDGPU::AddThreadsToList(
     threads.push_back(
         std::make_unique<ThreadAMDGPU>(process, tid, shared_from_this(), i));
   }
+  return llvm::Error::success();
 }
 
 void WaveAMDGPU::SetDbgApiInfo(const DbgApiWaveInfo &wave_info) {

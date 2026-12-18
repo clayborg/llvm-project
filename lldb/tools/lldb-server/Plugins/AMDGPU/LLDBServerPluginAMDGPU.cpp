@@ -11,7 +11,6 @@
 #include "Plugins/Process/gdb-remote/GDBRemoteCommunicationServerLLGS.h"
 #include "Plugins/Process/gdb-remote/ProcessGDBRemoteLog.h"
 #include "ProcessAMDGPU.h"
-#include "ThreadAMDGPU.h"
 #include "lldb/Host/common/TCPSocket.h"
 #include "lldb/Host/posix/ConnectionFileDescriptorPosix.h"
 #include "lldb/Utility/GPUGDBRemotePackets.h"
@@ -264,17 +263,9 @@ Status LLDBServerPluginAMDGPU::AttachAmdDbgApi() {
                                       AMD_DBGAPI_STATUS_ERROR);
   }
 
-  // Process all pending events
-  LLDB_LOGF(log, "%s Processing any pending dbgapi events", __FUNCTION__);
-  amd_dbgapi_event_id_t eventId;
-  amd_dbgapi_event_kind_t eventKind;
-  if (amd_dbgapi_process_next_pending_event(m_gpu_pid, &eventId, &eventKind) ==
-      AMD_DBGAPI_STATUS_SUCCESS) {
-    GetGPUProcess()->handleDebugEvent(eventId, eventKind);
-
-    // Mark event as processed
-    amd_dbgapi_event_processed(eventId);
-  }
+  if (llvm::Error err = ProcessGPUEvents())
+    return HandleAmdDbgApiAttachError(llvm::toString(std::move(err)),
+                                      AMD_DBGAPI_STATUS_ERROR);
 
   // Check if the event handler detected a fatal error (e.g. version mismatch)
   if (m_amd_dbg_api_state == AmdDbgApiState::Error) {
@@ -337,6 +328,17 @@ Status LLDBServerPluginAMDGPU::DetachAmdDbgApi() {
   return Status();
 }
 
+void LLDBServerPluginAMDGPU::StopFailed(const Status &error) {
+  m_amd_dbg_api_state = AmdDbgApiState::StopFailed;
+  m_gpu_event_read_up.reset();
+  std::string message =
+      llvm::formatv("Failed to stop GPU waves: {0}. Restart the inferior.\n",
+                    error)
+          .str();
+  m_gdb_server->SendONotification(message.data(), message.size());
+  HaltNativeProcessIfNeeded();
+}
+
 void LLDBServerPluginAMDGPU::HandleNotifierDataReady() {
   Log *log = GetLog(GDBRLog::Plugin);
   LLDB_LOG(log, "{}: m_notifier_fd data is ready", __FUNCTION__);
@@ -345,7 +347,6 @@ void LLDBServerPluginAMDGPU::HandleNotifierDataReady() {
 
   // Read the data from the notifier fd. The data is just used to signal
   // that there is an event to process and does not have any meaning.
-  // The actual event is processed in the call to process_event_queue below.
   do {
     bytesRead = read(m_notifier_fd, buf, sizeof(buf));
   } while (bytesRead == -1 && errno == EINTR);
@@ -355,48 +356,29 @@ void LLDBServerPluginAMDGPU::HandleNotifierDataReady() {
   if (bytesRead == -1)
     LLDB_LOG(log, "Notifier descriptor read failed: {}", strerror(errno));
 
-  if (llvm::Error err = RunAmdDbgApiCommand([this]() {
-        return amd_dbgapi_process_set_progress(m_gpu_pid,
-                                               AMD_DBGAPI_PROGRESS_NO_FORWARD);
-      }))
-    LLDB_LOG_ERROR(log, std::move(err),
+  if (llvm::Error err = ProcessGPUEvents())
+    LLDB_LOG_ERROR(log, std::move(err), "Failed to process GPU events: {0}");
+}
+
+// The notifier and loader share a queue. Even if a later event fails, a
+// wave stop already read from it must advance the all-stop operation.
+llvm::Error LLDBServerPluginAMDGPU::ProcessGPUEvents() {
+  auto progress = [this](amd_dbgapi_progress_t mode) {
+    return RunAmdDbgApiCommand(
+        [&] { return amd_dbgapi_process_set_progress(m_gpu_pid, mode); });
+  };
+  // Batching is optional. Even if it fails, the notifier has already
+  // been read, so we still need to consume the events it announced.
+  if (auto err = progress(AMD_DBGAPI_PROGRESS_NO_FORWARD))
+    LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(err),
                    "Failed to disable forward progress: {0}");
 
-  AmdDbgApiEventSet events = process_event_queue(AMD_DBGAPI_EVENT_KIND_NONE);
-  auto *process = GetGPUProcess();
+  llvm::Error err = DrainEvents();
+  ProcessAMDGPU *process = GetGPUProcess();
+  if (process && process->IsStoppingAllWaves())
+    err = llvm::joinErrors(std::move(err), process->Halt().takeError());
 
-  // A wave-stop event starts an all-stop operation. Later notifier callbacks
-  // continue it until every asynchronous wave-stop request has completed.
-  const bool start_all_stop = events.HasWaveStopEvent();
-  const bool continue_all_stop = process->IsStoppingAllWaves();
-  if (start_all_stop || continue_all_stop) {
-    llvm::Expected<bool> all_waves_stopped = process->AdvanceStopAllWaves();
-    bool should_report_stop;
-    if (!all_waves_stopped) {
-      LLDB_LOG_ERROR(log, all_waves_stopped.takeError(),
-                     "Failed to stop all GPU waves: {0}");
-
-      // Preserve the original stop instead of waiting indefinitely after an
-      // error. Some waves may still be running in this fallback case.
-      should_report_stop = true;
-    } else {
-      // A successful false means that asynchronous wave-stop requests are
-      // still pending. Their events will wake the notifier and retry here.
-      should_report_stop = *all_waves_stopped;
-    }
-
-    if (should_report_stop) {
-      process->UpdateThreads();
-      process->Halt();
-    }
-  }
-
-  if (llvm::Error err = RunAmdDbgApiCommand([this]() {
-        return amd_dbgapi_process_set_progress(m_gpu_pid,
-                                               AMD_DBGAPI_PROGRESS_NORMAL);
-      }))
-    LLDB_LOG_ERROR(log, std::move(err),
-                   "Failed to enable forward progress: {0}");
+  return llvm::joinErrors(std::move(err), progress(AMD_DBGAPI_PROGRESS_NORMAL));
 }
 
 std::optional<GPUPluginConnectionInfo>
@@ -496,8 +478,8 @@ Status LLDBServerPluginAMDGPU::CreateGpuProcess(
   m_gdb_server->SetLaunchInfo(info);
 
   Status status = m_gdb_server->LaunchProcess();
-  if (status.Success())
-    GetGPUProcess()->UpdateThreads();
+  if (status.Success() && !GetGPUProcess()->UpdateThreads())
+    return Status::FromErrorString("Failed to initialize GPU threads");
 
   return status;
 }
@@ -508,13 +490,6 @@ bool LLDBServerPluginAMDGPU::ReadyToAttachDebugLibrary() {
 
 bool LLDBServerPluginAMDGPU::ReadyToSetGpuLoaderBreakpointByAddress() {
   return m_wait_for_gpu_internal_bp_stop && m_gpu_internal_bp.has_value();
-}
-
-GPUActions LLDBServerPluginAMDGPU::SetConnectionInfo() {
-  GPUActions actions = GetNewGPUAction();
-  actions.connect_info = CreateConnection();
-  actions.session_name = GetSessionName();
-  return actions;
 }
 
 GPUActions LLDBServerPluginAMDGPU::SetGpuLoaderBreakpointByAddress() {
@@ -558,73 +533,104 @@ std::optional<GPUActions> LLDBServerPluginAMDGPU::NativeProcessIsStopping() {
   return std::nullopt;
 }
 
-bool LLDBServerPluginAMDGPU::HandleGPUInternalBreakpointHit(
+llvm::Error LLDBServerPluginAMDGPU::HandleGPUInternalBreakpointHit(
     const GPUInternalBreakpoinInfo &bp) {
+  if (m_pending_loader)
+    return llvm::createStringError(
+        "Previous GPU loader update is still pending");
+
   LLDB_LOGF(GetLog(GDBRLog::Plugin), "Hit %u at address: 0x%" PRIx64,
             kGpuLoaderBreakpointIdentifier, bp.addr);
-  amd_dbgapi_breakpoint_id_t breakpoint_id{bp.breakpoind_id};
   amd_dbgapi_breakpoint_action_t action;
-
-  auto status = amd_dbgapi_report_breakpoint_hit(
-      breakpoint_id, reinterpret_cast<amd_dbgapi_client_thread_id_t>(this),
-      &action);
-
-  if (status != AMD_DBGAPI_STATUS_SUCCESS) {
-    LLDB_LOGF(GetLog(GDBRLog::Plugin),
-              "amd_dbgapi_report_breakpoint_hit failed: %d", status);
-    return false;
-  }
+  auto owner = reinterpret_cast<amd_dbgapi_client_thread_id_t>(this);
+  if (auto err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_report_breakpoint_hit(bp.breakpoind_id, owner,
+                                                &action);
+      }))
+    return err;
 
   if (action == AMD_DBGAPI_BREAKPOINT_ACTION_RESUME) {
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "AMD_DBGAPI_BREAKPOINT_ACTION_RESUME");
-    return true;
-  } else if (action == AMD_DBGAPI_BREAKPOINT_ACTION_HALT) {
-    LLDB_LOGF(GetLog(GDBRLog::Plugin), "AMD_DBGAPI_BREAKPOINT_ACTION_HALT");
-
-    AmdDbgApiEventSet events =
-        process_event_queue(AMD_DBGAPI_EVENT_KIND_BREAKPOINT_RESUME);
-    assert(events.HasBreakpointResumeEvent());
-    return true;
-  } else {
-    LLDB_LOGF(GetLog(GDBRLog::Plugin), "Unknown action: %d", action);
-    return false;
+    return llvm::Error::success();
   }
-  return true;
+  if (action == AMD_DBGAPI_BREAKPOINT_ACTION_HALT) {
+    LLDB_LOGF(GetLog(GDBRLog::Plugin), "AMD_DBGAPI_BREAKPOINT_ACTION_HALT");
+    m_pending_loader =
+        PendingLoader{GetNativeProcess()->GetID(), bp.breakpoind_id, owner};
+    auto err = ProcessGPUEvents();
+    if (err || !m_pending_loader || !m_pending_loader->update.handle) {
+      // The client never received a usable module snapshot. Only detach
+      // or teardown may release this update.
+      if (m_amd_dbg_api_state != AmdDbgApiState::StopFailed)
+        SetErrorState();
+      if (err)
+        return err;
+      return llvm::createStringError("Missing ROCdbgapi code object update");
+    }
+    return llvm::Error::success();
+  }
+  return llvm::createStringError("Unexpected ROCdbgapi breakpoint action");
 }
 
-AmdDbgApiEventSet LLDBServerPluginAMDGPU::process_event_queue(
-    amd_dbgapi_event_kind_t until_event_kind,
-    EventBoundaryType event_boundary) {
-  LLDB_LOGF(GetLog(GDBRLog::Plugin), "Processing event queue");
-  AmdDbgApiEventSet events;
+static llvm::Error AcknowledgeEvent(amd_dbgapi_event_id_t id) {
+  return RunAmdDbgApiCommand([&] { return amd_dbgapi_event_processed(id); });
+}
+
+llvm::Error
+LLDBServerPluginAMDGPU::CheckBreakpointResume(amd_dbgapi_event_id_t id) {
+  amd_dbgapi_client_thread_id_t owner;
+  amd_dbgapi_breakpoint_id_t bp;
+  if (auto err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_event_get_info(
+            id, AMD_DBGAPI_EVENT_INFO_CLIENT_THREAD, sizeof(owner), &owner);
+      }))
+    return err;
+  if (auto err = RunAmdDbgApiCommand([&] {
+        return amd_dbgapi_event_get_info(id, AMD_DBGAPI_EVENT_INFO_BREAKPOINT,
+                                         sizeof(bp), &bp);
+      }))
+    return err;
+  if (!m_pending_loader || !m_pending_loader->Matches(bp, owner))
+    return llvm::createStringError("Unexpected ROCdbgapi breakpoint resume");
+  return llvm::Error::success();
+}
+
+llvm::Error LLDBServerPluginAMDGPU::DrainEvents() {
+  llvm::Error errors = llvm::Error::success();
   while (true) {
-    amd_dbgapi_event_id_t event_id;
-    amd_dbgapi_event_kind_t event_kind;
-    amd_dbgapi_status_t status = amd_dbgapi_process_next_pending_event(
-        m_gpu_pid, &event_id, &event_kind);
-
-    if (status != AMD_DBGAPI_STATUS_SUCCESS) {
-      LLDB_LOGF(GetLog(GDBRLog::Plugin),
-                "amd_dbgapi_process_next_pending_event failed: %d", status);
-      break;
+    amd_dbgapi_event_id_t id;
+    amd_dbgapi_event_kind_t kind;
+    if (auto err = RunAmdDbgApiCommand([&] {
+          return amd_dbgapi_process_next_pending_event(m_gpu_pid, &id, &kind);
+        })) {
+      // The notifier was consumed. A failed read can strand an outstanding
+      // stop forever, even if no wave event has been seen in this batch.
+      errors = llvm::joinErrors(std::move(errors), std::move(err));
+      if (GetGPUProcess()->IsRunning())
+        return GetGPUProcess()->FailStop(std::move(errors)).takeError();
+      return errors;
     }
+    if (kind == AMD_DBGAPI_EVENT_KIND_NONE)
+      return errors;
 
-    // We will handle this event if it is not the target event kind or if
-    // it is the target event kind and we were told to handle it inclusively.
-    const bool handle_this_event = event_kind != until_event_kind ||
-                                   event_boundary == ProcessEventInclusive;
-    events.SetLastEvent(event_id, event_kind);
-    if (handle_this_event) {
-      GetGPUProcess()->handleDebugEvent(event_id, event_kind);
+    // Only the update for a halted loader needs to outlive this drain.
+    // Take ownership before reading the snapshot, which can itself fail.
+    const bool defer = m_pending_loader && m_pending_loader->Defer(id, kind);
+    const bool resume = kind == AMD_DBGAPI_EVENT_KIND_BREAKPOINT_RESUME;
+    auto err = resume ? CheckBreakpointResume(id)
+                      : GetGPUProcess()->handleDebugEvent(id, kind);
+    if (!defer)
+      err = llvm::joinErrors(std::move(err), AcknowledgeEvent(id));
+    if (err) {
+      errors = llvm::joinErrors(std::move(errors), std::move(err));
+      // A lost completion cannot be retrieved a second time.
+      if (kind == AMD_DBGAPI_EVENT_KIND_WAVE_STOP ||
+          kind == AMD_DBGAPI_EVENT_KIND_WAVE_COMMAND_TERMINATED)
+        return GetGPUProcess()->FailStop(std::move(errors)).takeError();
+    } else if (resume) {
+      m_pending_loader.reset();
     }
-
-    if (event_kind == until_event_kind)
-      break;
   }
-
-  LLDB_LOGF(GetLog(GDBRLog::Plugin), "Processed events: %s",
-            events.ToString().c_str());
-  return events;
 }
 
 void LLDBServerPluginAMDGPU::FreeDbgApiClientMemory(void *mem) {
@@ -646,8 +652,9 @@ llvm::Expected<GPUPluginBreakpointHitResponse>
 LLDBServerPluginAMDGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
   Log *log = GetLog(GDBRLog::Plugin);
 
-  // If the GPU plugin is in an error state (e.g. version mismatch), don't
-  // try to handle breakpoints - just let the CPU process continue.
+  if (m_amd_dbg_api_state == AmdDbgApiState::StopFailed)
+    return llvm::createStringError("GPU stop failed. Restart the inferior.");
+  // A version mismatch disables GPU debugging but allows native execution.
   if (m_amd_dbg_api_state == AmdDbgApiState::Error) {
     LLDB_LOGF(log, "%s: GPU plugin in error state, ignoring breakpoint hit",
               __FUNCTION__);
@@ -666,6 +673,9 @@ LLDBServerPluginAMDGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
   if (bp_identifier == kGpuLoaderBreakpointIdentifier) {
     // Make sure the breakpoint address matches the expected value when we set
     // it by name.
+    if (!m_gpu_internal_bp ||
+        (kSetDbgApiBreakpointByName && args.symbol_values.empty()))
+      return llvm::createStringError("Missing GPU loader breakpoint");
     if (kSetDbgApiBreakpointByName &&
         args.symbol_values[0].value != m_gpu_internal_bp->addr) {
       LLDB_LOGF(
@@ -679,24 +689,20 @@ LLDBServerPluginAMDGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
           "Breakpoint address does not match expected value from ROCdbgapi");
     }
 
-    bool success = HandleGPUInternalBreakpointHit(m_gpu_internal_bp.value());
-    assert(success);
+    if (llvm::Error err = HandleGPUInternalBreakpointHit(*m_gpu_internal_bp))
+      return std::move(err);
     if (GetGPUProcess()->HasDyldChangesToReport()) {
-      auto *process = m_gdb_server->GetCurrentProcess();
-      if (process->IsRunning()) {
-        response.actions.wait_for_gpu_process_to_resume = true;
-        response.actions.stop_id = GetGPUProcess()->GetNextStopID();
-        ThreadAMDGPU *thread = (ThreadAMDGPU *)process->GetCurrentThread();
-        thread->SetStopReason(lldb::eStopReasonDynamicLoader);
-        process->Halt();
-      } else {
-        // Create new connection on demand first time there are new GPU modules
-        // detected.
-        if (!m_is_connected && !m_is_listening) {
-          response.actions.connect_info = CreateConnection();
-          response.actions.session_name = GetSessionName();
-        }
-        response.actions.load_libraries = true;
+      // The host stays at the loader breakpoint while the client loads the
+      // modules. It can interrupt a running GPU to insert breakpoints before
+      // the host launches a kernel from a new module.
+      response.actions.load_libraries = true;
+      if (!m_is_connected && !m_is_listening) {
+        // Stop the host on the first connection to let the user set GPU
+        // breakpoints before the first kernel runs.
+        response.actions.connect_info = CreateConnection();
+        if (!response.actions.connect_info)
+          return llvm::createStringError("Failed to create GPU connection");
+        response.actions.session_name = GetSessionName();
         response.auto_resume_native = false;
       }
     }
@@ -715,12 +721,27 @@ std::optional<LLDBSettings> LLDBServerPluginAMDGPU::GetLLDBSettings() {
 std::optional<GPUDynamicLoaderResponse>
 LLDBServerPluginAMDGPU::GetGPUDynamicLoaderLibraryInfos(
     const GPUDynamicLoaderArgs &args) {
-  return GetGPUProcess()->GetGPUDynamicLoaderLibraryInfos(args);
+  if (auto *process = GetGPUProcess())
+    return process->GetGPUDynamicLoaderLibraryInfos(args);
+  return std::nullopt;
 }
 
 void LLDBServerPluginAMDGPU::NativeProcessDidExit(
     const WaitStatus &exit_status) {
-  // Bare bones implementation for exit behavior if GPU process exits.
+  // An external kill can bypass both resume and GPU detach. The dbgapi
+  // process is still valid, but there is no host thread left to resume.
+  if (m_pending_loader) {
+    if (auto err = m_pending_loader->AcknowledgeUpdate(AcknowledgeEvent))
+      LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(err),
+                     "Failed to complete GPU loader event at exit: {0}");
+    m_pending_loader.reset();
+  }
+  m_gpu_event_read_up.reset();
+  // Detach also discards exit notifications still queued in ROCdbgapi.
+  if (m_gpu_pid.handle) {
+    if (Status error = DetachAmdDbgApi(); error.Fail())
+      LLDB_LOG(GetLog(GDBRLog::Plugin), "GPU detach at exit: {0}", error);
+  }
   ProcessAMDGPU *gpu_process = GetGPUProcess();
   if (gpu_process)
     gpu_process->HandleNativeProcessExit(exit_status);
@@ -741,4 +762,35 @@ GPUActions LLDBServerPluginAMDGPU::GetInitializeActions() {
   }
 
   return init_actions;
+}
+
+Status LLDBServerPluginAMDGPU::NativeProcessWillResume(lldb::pid_t pid) {
+  if (m_amd_dbg_api_state == AmdDbgApiState::StopFailed)
+    return Status::FromErrorString("GPU stop failed. Restart the inferior.");
+  if (!m_pending_loader || m_pending_loader->pid != pid)
+    return Status();
+  if (m_amd_dbg_api_state == AmdDbgApiState::Error)
+    return Status::FromErrorString(
+        "GPU loader failed. Detach the GPU before continuing.");
+
+  return FinishLoaderBreakpoint();
+}
+
+Status LLDBServerPluginAMDGPU::FinishLoaderBreakpoint() {
+  if (!m_pending_loader)
+    return Status();
+
+  // ROCdbgapi can flush instruction caches when we acknowledge the update.
+  // The client has now resolved pending breakpoints and finished its writes,
+  // even if it first had to interrupt a running GPU to insert them.
+  if (auto err = m_pending_loader->AcknowledgeUpdate(AcknowledgeEvent)) {
+    SetErrorState();
+    return Status::FromError(std::move(err));
+  }
+  if (auto err = ProcessGPUEvents())
+    return Status::FromError(std::move(err));
+  if (m_pending_loader)
+    return Status::FromErrorString(
+        "Waiting for ROCdbgapi loader resume permission");
+  return Status();
 }

@@ -43,8 +43,6 @@ public:
   bool GetStopReason(ThreadStopInfo &stop_info,
                      std::string &description) override;
 
-  void SetStopReason(lldb::StopReason reason) { m_wave->SetStopReason(reason); }
-
   void SetStopReason(lldb::StopReason reason, uint32_t signo) {
     m_wave->SetStopReason(reason, signo);
   }

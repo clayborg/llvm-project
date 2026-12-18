@@ -27,7 +27,10 @@ ThreadAMDGPU::CreateGPUShadowThread(ProcessAMDGPU &process) {
   auto shadow_thread = std::make_unique<ThreadAMDGPU>(
       process, AMDGPU_SHADOW_THREAD_ID,
       std::make_shared<WaveAMDGPU>(AMD_DBGAPI_WAVE_NONE), AMD_DBGAPI_LANE_NONE);
-  shadow_thread->SetStopReason(lldb::eStopReasonSignal, SIGTRAP);
+  // The shadow thread's SIGTRAP is only for the initial stop. An interrupt
+  // with no waves should report SIGSTOP just like one with live waves.
+  if (!process.IsInterruptPending())
+    shadow_thread->SetStopReason(lldb::eStopReasonSignal, SIGTRAP);
   return shadow_thread;
 }
 

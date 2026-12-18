@@ -83,13 +83,8 @@ public:
   void CodeObjectIsLoaded(const std::string &uri, lldb::addr_t addr) {
     // Mark this code object as alive.
     CodeObject obj{uri, addr};
-    m_update_alive.insert(obj);
-
-    // Add it as a new code object in this update if we have not seen it before.
-    if (!m_code_objects.contains(obj)) {
-      m_code_objects.insert(obj);
+    if (m_update_alive.insert(obj).second && !m_code_objects.contains(obj))
       m_update_new.emplace_back(obj);
-    }
   }
 
   // Call this after processing all of the code objects.
@@ -106,9 +101,11 @@ public:
       return false;
     });
 
-    // Add any new code objects to the change list.
-    for (const CodeObject &obj : m_update_new)
+    // Commit additions only once the entire snapshot has been read.
+    for (const CodeObject &obj : m_update_new) {
+      m_code_objects.insert(obj);
       m_changes.emplace_back(obj);
+    }
 
     m_update_new.clear();
     m_update_alive.clear();

@@ -67,3 +67,49 @@ class GpuCpuSyncTestCase(AmdGpuTestCaseBase):
         self.assertGreater(
             len(gpu_threads), 0, "At least one GPU thread stopped at breakpoint"
         )
+
+        # Leave the CPU running. When the host unloads the code object at
+        # exit, the wave from the breakpoint stop no longer exists.
+        self.assertEqual(self.cpu_process.GetState(), lldb.eStateRunning)
+        self.gpu_target.DeleteAllBreakpoints()
+        self.assertSuccess(self.gpu_process.Continue())
+        lldbutil.expect_state_changes(
+            self, listener, self.gpu_process, [lldb.eStateRunning, lldb.eStateExited]
+        )
+        lldbutil.expect_state_changes(
+            self, listener, self.cpu_process, [lldb.eStateExited]
+        )
+        self.assertEqual(self.cpu_process.GetExitStatus(), 0)
+        self.assertEqual(self.gpu_process.GetExitStatus(), 0)
+
+    def test_detach_at_gpu_library_unload(self):
+        """Detaching the GPU must leave the requested host stop intact."""
+        self.build()
+        threads = self.run_to_gpu_breakpoint("gpu_cpu_sync.hip", "// GPU BREAKPOINT")
+        self.assertTrue(threads)
+        self.gpu_target.DeleteAllBreakpoints()
+        listener = self.dbg.GetListener()
+
+        # No live waves remain when the host unloads this code object.
+        setting = "target.process.stop-on-sharedlibrary-events"
+        self.runCmd(f"settings set {setting} true")
+        try:
+            self.assertSuccess(self.gpu_process.Continue())
+            lldbutil.expect_state_changes(
+                self, listener, self.gpu_process, [lldb.eStateRunning]
+            )
+            lldbutil.expect_state_changes(
+                self, listener, self.cpu_process, [lldb.eStateStopped]
+            )
+            thread = self.cpu_process.GetSelectedThread()
+            self.assertIn("GPU plug-in breakpoint", thread.GetStopDescription(100))
+        finally:
+            self.runCmd(f"settings set {setting} false")
+
+        self.assertSuccess(self.gpu_process.Detach())
+        self.assertEqual(self.cpu_process.GetState(), lldb.eStateStopped)
+        self.assertSuccess(self.cpu_process.Continue())
+        lldbutil.expect_state_changes(
+            self, listener, self.cpu_process, [lldb.eStateRunning, lldb.eStateExited]
+        )
+        self.assertEqual(self.cpu_process.GetExitStatus(), 0)
