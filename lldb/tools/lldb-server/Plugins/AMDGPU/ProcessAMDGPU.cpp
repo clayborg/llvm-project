@@ -189,23 +189,15 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
 }
 
 Status ProcessAMDGPU::Halt() {
-  if (!IsRunning())
+  if (!IsRunning() && !m_stopping_all_waves)
     return Status();
-
-  auto advance = [this]() -> llvm::Error {
-    auto stopped = AdvanceStopAllWaves();
-    if (!stopped)
-      return stopped.takeError();
-    // If requests are still pending, their events will wake the notifier.
-    return *stopped ? CompleteAllStop() : llvm::Error::success();
-  };
 
   // Retry a failed snapshot once. Outstanding requests remain tracked,
   // so the retry cannot issue duplicate wave stops.
-  if (auto err = advance()) {
+  if (auto err = AdvanceStopAllWaves()) {
     LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(err),
                    "Retrying GPU all-stop: {0}");
-    if (auto retry_err = advance())
+    if (auto retry_err = AdvanceStopAllWaves())
       return FailStop(std::move(retry_err));
   }
   return Status();
@@ -955,11 +947,11 @@ llvm::Error ProcessAMDGPU::SetWaveCreationStopped(bool stopped) {
   return llvm::Error::success();
 }
 
-llvm::Expected<bool> ProcessAMDGPU::AdvanceStopAllWaves() {
+llvm::Error ProcessAMDGPU::AdvanceStopAllWaves() {
   // Freeze wave creation before taking the first snapshot. Subsequent
   // calls leave it frozen until resume.
   if (auto err = SetWaveCreationStopped(true))
-    return std::move(err);
+    return err;
   m_stopping_all_waves = true;
 
   size_t count = 0;
@@ -1012,13 +1004,11 @@ llvm::Expected<bool> ProcessAMDGPU::AdvanceStopAllWaves() {
                                    AmdDbgApiStatusToString(status));
   }
 
-  if (!m_waves_pending_stop.empty()) {
-    // A later notifier callback will advance the operation again.
-    return false;
-  }
-
-  // Every live wave is stopped and every stop request is acknowledged.
-  return true;
+  // Outstanding requests will wake the notifier. Only publish a stop once
+  // every live wave is stopped and every request is accounted for.
+  if (!m_waves_pending_stop.empty())
+    return llvm::Error::success();
+  return CompleteAllStop();
 }
 
 WaveAMDGPU &ProcessAMDGPU::GetOrCreateWave(amd_dbgapi_wave_id_t wave_id) {

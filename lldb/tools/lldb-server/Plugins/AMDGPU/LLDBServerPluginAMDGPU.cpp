@@ -367,8 +367,11 @@ llvm::Error LLDBServerPluginAMDGPU::ProcessGPUEvents() {
     return RunAmdDbgApiCommand(
         [&] { return amd_dbgapi_process_set_progress(m_gpu_pid, mode); });
   };
-  if (llvm::Error err = progress(AMD_DBGAPI_PROGRESS_NO_FORWARD))
-    return err;
+  // Batching is optional. Even if it fails, the notifier has already
+  // been read, so we still need to consume the events it announced.
+  if (auto err = progress(AMD_DBGAPI_PROGRESS_NO_FORWARD))
+    LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(err),
+                   "Failed to disable forward progress: {0}");
 
   llvm::Error err = DrainEvents();
   ProcessAMDGPU *process = GetGPUProcess();
@@ -554,10 +557,16 @@ llvm::Error LLDBServerPluginAMDGPU::HandleGPUInternalBreakpointHit(
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "AMD_DBGAPI_BREAKPOINT_ACTION_HALT");
     m_pending_loader =
         PendingLoader{GetNativeProcess()->GetID(), bp.breakpoind_id, owner};
-    if (auto err = ProcessGPUEvents())
-      return err;
-    if (!m_pending_loader || !m_pending_loader->update.handle)
+    auto err = ProcessGPUEvents();
+    if (err || !m_pending_loader || !m_pending_loader->update.handle) {
+      // The client never received a usable module snapshot. Only detach
+      // or teardown may release this update.
+      if (m_amd_dbg_api_state != AmdDbgApiState::StopFailed)
+        SetErrorState();
+      if (err)
+        return err;
       return llvm::createStringError("Missing ROCdbgapi code object update");
+    }
     return llvm::Error::success();
   }
   return llvm::createStringError("Unexpected ROCdbgapi breakpoint action");
@@ -593,8 +602,14 @@ llvm::Error LLDBServerPluginAMDGPU::DrainEvents() {
     amd_dbgapi_event_kind_t kind;
     if (auto err = RunAmdDbgApiCommand([&] {
           return amd_dbgapi_process_next_pending_event(m_gpu_pid, &id, &kind);
-        }))
-      return llvm::joinErrors(std::move(errors), std::move(err));
+        })) {
+      // The notifier was consumed. A failed read can strand an outstanding
+      // stop forever, even if no wave event has been seen in this batch.
+      errors = llvm::joinErrors(std::move(errors), std::move(err));
+      if (GetGPUProcess()->IsRunning())
+        return GetGPUProcess()->FailStop(std::move(errors)).takeError();
+      return errors;
+    }
     if (kind == AMD_DBGAPI_EVENT_KIND_NONE)
       return errors;
 
@@ -637,10 +652,9 @@ llvm::Expected<GPUPluginBreakpointHitResponse>
 LLDBServerPluginAMDGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
   Log *log = GetLog(GDBRLog::Plugin);
 
-  // If the GPU plugin is in an error state (e.g. version mismatch), don't
-  // try to handle breakpoints - just let the CPU process continue.
   if (m_amd_dbg_api_state == AmdDbgApiState::StopFailed)
     return llvm::createStringError("GPU stop failed. Restart the inferior.");
+  // A version mismatch disables GPU debugging but allows native execution.
   if (m_amd_dbg_api_state == AmdDbgApiState::Error) {
     LLDB_LOGF(log, "%s: GPU plugin in error state, ignoring breakpoint hit",
               __FUNCTION__);
@@ -723,6 +737,11 @@ void LLDBServerPluginAMDGPU::NativeProcessDidExit(
     m_pending_loader.reset();
   }
   m_gpu_event_read_up.reset();
+  // Detach also discards exit notifications still queued in ROCdbgapi.
+  if (m_gpu_pid.handle) {
+    if (Status error = DetachAmdDbgApi(); error.Fail())
+      LLDB_LOG(GetLog(GDBRLog::Plugin), "GPU detach at exit: {0}", error);
+  }
   ProcessAMDGPU *gpu_process = GetGPUProcess();
   if (gpu_process)
     gpu_process->HandleNativeProcessExit(exit_status);
@@ -748,17 +767,18 @@ GPUActions LLDBServerPluginAMDGPU::GetInitializeActions() {
 Status LLDBServerPluginAMDGPU::NativeProcessWillResume(lldb::pid_t pid) {
   if (m_amd_dbg_api_state == AmdDbgApiState::StopFailed)
     return Status::FromErrorString("GPU stop failed. Restart the inferior.");
-  if (m_pending_loader && m_pending_loader->pid == pid)
-    return FinishLoaderBreakpoint();
-  return Status();
+  if (!m_pending_loader || m_pending_loader->pid != pid)
+    return Status();
+  if (m_amd_dbg_api_state == AmdDbgApiState::Error)
+    return Status::FromErrorString(
+        "GPU loader failed. Detach the GPU before continuing.");
+
+  return FinishLoaderBreakpoint();
 }
 
 Status LLDBServerPluginAMDGPU::FinishLoaderBreakpoint() {
   if (!m_pending_loader)
     return Status();
-  if (m_amd_dbg_api_state == AmdDbgApiState::Error)
-    return Status::FromErrorString(
-        "GPU loader failed. Detach the GPU before continuing.");
 
   // ROCdbgapi can flush instruction caches when we acknowledge the update.
   // The client has now resolved pending breakpoints and finished its writes,

@@ -149,7 +149,7 @@ private:
 
   WaveAMDGPU &GetOrCreateWave(amd_dbgapi_wave_id_t wave_id);
   llvm::Error SetWaveCreationStopped(bool stopped);
-  llvm::Expected<bool> AdvanceStopAllWaves();
+  llvm::Error AdvanceStopAllWaves();
   llvm::Error CompleteAllStop();
   llvm::Error UpdateWaveList();
   llvm::Expected<DbgApiClientMemoryPtr<amd_dbgapi_wave_id_t>>

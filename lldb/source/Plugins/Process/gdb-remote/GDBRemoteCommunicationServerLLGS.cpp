@@ -1768,8 +1768,9 @@ GDBRemoteCommunicationServerLLGS::ResumeProcess(
   for (auto &plugin : m_plugins) {
     if (Status error = plugin->NativeProcessWillResume(process.GetID());
         error.Fail()) {
-      // An E reply to a continue ends the client session. The inferior is
-      // still stopped, so return a stop with the plug-in diagnostic.
+      // An E reply to a continue ends the client session. Send just the
+      // diagnostic and the current stop ID. A full stop reply would replay
+      // the original breakpoint and its plug-in actions.
       StreamGDBRemote response;
       response.PutCString("T00thread:");
       AppendThreadIDToResponse(response, process.GetID(),
