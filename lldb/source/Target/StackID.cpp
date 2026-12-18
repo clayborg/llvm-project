@@ -15,23 +15,25 @@
 
 using namespace lldb_private;
 
-StackID::StackID(lldb::addr_t pc, lldb::addr_t cfa,
+StackID::StackID(lldb::addr_t pc, const ProcessAddress &cfa,
                  SymbolContextScope *symbol_scope, Process *process)
-    : m_pc(pc), m_cfa(cfa), m_cfa_with_metadata(cfa),
-      m_symbol_scope(symbol_scope) {
-  if (process) {
+    : m_pc(pc), m_symbol_scope(symbol_scope) {
+  if (process)
     m_pc = process->FixCodeAddress(m_pc);
-    m_cfa = process->FixDataAddress(m_cfa);
-  }
+  SetCFA(cfa, process);
 }
 
 void StackID::SetPC(lldb::addr_t pc, Process *process) {
   m_pc = process ? process->FixCodeAddress(pc) : pc;
 }
 
-void StackID::SetCFA(lldb::addr_t cfa, Process *process) {
-  m_cfa_with_metadata = cfa;
-  m_cfa = process ? process->FixDataAddress(cfa) : cfa;
+void StackID::SetCFA(const ProcessAddress &cfa, Process *process) {
+  m_cfa_with_metadata = cfa.GetValue();
+  m_cfa_address_space = cfa.GetAddressSpace();
+  // Non-address bits are only known for the default address space.
+  m_cfa = process && cfa.IsInDefaultAddressSpace()
+              ? process->FixDataAddress(cfa.GetValue())
+              : cfa.GetValue();
 }
 
 void StackID::Dump(Stream *s) {

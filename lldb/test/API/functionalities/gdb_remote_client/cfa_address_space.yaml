@@ -1,0 +1,120 @@
+--- !ELF
+FileHeader:
+  Class:           ELFCLASS64
+  Data:            ELFDATA2LSB
+  Type:            ET_EXEC
+  Machine:         EM_X86_64
+  Entry:           0x401000
+Sections:
+  - Name:            .text
+    Type:            SHT_PROGBITS
+    Flags:           [ SHF_ALLOC, SHF_EXECINSTR ]
+    Address:         0x401000
+    AddressAlign:    0x10
+    # leaf: ret, then nops. f: nops.
+    Content:         C39090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090
+  # A CIE, and an FDE for f whose CFA is the stack pointer plus 16 in address
+  # space 1, and whose return address is undefined:
+  #   DW_CFA_def_cfa_expression: DW_OP_breg7 (rsp) +16, DW_OP_lit1,
+  #                              DW_OP_LLVM_user DW_OP_LLVM_form_aspace_address
+  #   DW_CFA_undefined: rip
+  - Name:            .debug_frame
+    Type:            SHT_PROGBITS
+    AddressAlign:    0x8
+    Content:         0C000000FFFFFFFF01000178100000002000000000000000101040000000000020000000000000000F05771031E9020710000000
+Symbols:
+  - Name:            leaf
+    Type:            STT_FUNC
+    Section:         .text
+    Binding:         STB_GLOBAL
+    Value:           0x401000
+    Size:            0x10
+  - Name:            f
+    Type:            STT_FUNC
+    Section:         .text
+    Binding:         STB_GLOBAL
+    Value:           0x401010
+    Size:            0x20
+DWARF:
+  debug_abbrev:
+    - Table:
+        - Code:            0x1
+          Tag:             DW_TAG_compile_unit
+          Children:        DW_CHILDREN_yes
+          Attributes:
+            - Attribute:       DW_AT_name
+              Form:            DW_FORM_string
+            - Attribute:       DW_AT_language
+              Form:            DW_FORM_data2
+            - Attribute:       DW_AT_low_pc
+              Form:            DW_FORM_addr
+            - Attribute:       DW_AT_high_pc
+              Form:            DW_FORM_data4
+        - Code:            0x2
+          Tag:             DW_TAG_subprogram
+          Children:        DW_CHILDREN_yes
+          Attributes:
+            - Attribute:       DW_AT_name
+              Form:            DW_FORM_string
+            - Attribute:       DW_AT_low_pc
+              Form:            DW_FORM_addr
+            - Attribute:       DW_AT_high_pc
+              Form:            DW_FORM_data4
+            - Attribute:       DW_AT_frame_base
+              Form:            DW_FORM_exprloc
+        - Code:            0x3
+          Tag:             DW_TAG_variable
+          Children:        DW_CHILDREN_no
+          Attributes:
+            - Attribute:       DW_AT_name
+              Form:            DW_FORM_string
+            - Attribute:       DW_AT_type
+              Form:            DW_FORM_ref4
+            - Attribute:       DW_AT_location
+              Form:            DW_FORM_exprloc
+        - Code:            0x4
+          Tag:             DW_TAG_base_type
+          Children:        DW_CHILDREN_no
+          Attributes:
+            - Attribute:       DW_AT_name
+              Form:            DW_FORM_string
+            - Attribute:       DW_AT_encoding
+              Form:            DW_FORM_data1
+            - Attribute:       DW_AT_byte_size
+              Form:            DW_FORM_data1
+  debug_info:
+    - Version:         4
+      AddrSize:        8
+      Entries:
+        - AbbrCode:        0x1
+          Values:
+            - CStr:            cfa_address_space.c
+            # DW_LANG_C99
+            - Value:           0xC
+            - Value:           0x401010
+            - Value:           0x20
+        - AbbrCode:        0x2
+          Values:
+            - CStr:            f
+            - Value:           0x401010
+            - Value:           0x20
+            # DW_OP_call_frame_cfa
+            - Value:           0x1
+              BlockData:       [ 0x9C ]
+        - AbbrCode:        0x3
+          Values:
+            - CStr:            x
+            # The int base type below.
+            - Value:           0x4A
+            # DW_OP_fbreg -8
+            - Value:           0x2
+              BlockData:       [ 0x91, 0x78 ]
+        - AbbrCode:        0x0
+        - AbbrCode:        0x4
+          Values:
+            - CStr:            int
+            # DW_ATE_signed
+            - Value:           0x5
+            - Value:           0x4
+        - AbbrCode:        0x0
+...

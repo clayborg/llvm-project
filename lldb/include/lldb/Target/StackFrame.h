@@ -98,7 +98,8 @@ public:
   ///   span of the stack frame's existence.  It is often the value of the
   ///   caller's stack pointer before the call instruction into this frame's
   ///   function.  It is usually not the same as the frame pointer register's
-  ///   value.
+  ///   value.  It is in the address space that the frame's call frame
+  ///   information puts it in.
   ///
   /// \param [in] cfa_is_valid
   ///   A history stack frame may not have a CFA value collected.  We want to
@@ -113,22 +114,22 @@ public:
   ///   has
   ///   already been discovered.
   StackFrame(const lldb::ThreadSP &thread_sp, lldb::user_id_t frame_idx,
-             lldb::user_id_t concrete_frame_idx, lldb::addr_t cfa,
+             lldb::user_id_t concrete_frame_idx, const ProcessAddress &cfa,
              bool cfa_is_valid, lldb::addr_t pc, Kind frame_kind,
              bool artificial, bool behaves_like_zeroth_frame,
              const SymbolContext *sc_ptr);
 
   StackFrame(const lldb::ThreadSP &thread_sp, lldb::user_id_t frame_idx,
              lldb::user_id_t concrete_frame_idx,
-             const lldb::RegisterContextSP &reg_context_sp, lldb::addr_t cfa,
-             lldb::addr_t pc, bool behaves_like_zeroth_frame,
-             const SymbolContext *sc_ptr);
+             const lldb::RegisterContextSP &reg_context_sp,
+             const ProcessAddress &cfa, lldb::addr_t pc,
+             bool behaves_like_zeroth_frame, const SymbolContext *sc_ptr);
 
   StackFrame(const lldb::ThreadSP &thread_sp, lldb::user_id_t frame_idx,
              lldb::user_id_t concrete_frame_idx,
-             const lldb::RegisterContextSP &reg_context_sp, lldb::addr_t cfa,
-             const Address &pc, bool behaves_like_zeroth_frame,
-             const SymbolContext *sc_ptr);
+             const lldb::RegisterContextSP &reg_context_sp,
+             const ProcessAddress &cfa, const Address &pc,
+             bool behaves_like_zeroth_frame, const SymbolContext *sc_ptr);
 
   ~StackFrame() override;
 
@@ -191,7 +192,8 @@ public:
   virtual const SymbolContext &
   GetSymbolContext(lldb::SymbolContextItem resolve_scope);
 
-  /// Return the Canonical Frame Address (DWARF term) for this frame.
+  /// Return the frame base of this frame, the value of its function's
+  /// DW_AT_frame_base.  It is often the Canonical Frame Address (DWARF term).
   ///
   /// The CFA is typically the value of the stack pointer register before the
   /// call invocation is made.  It will not change during the lifetime of a
@@ -202,12 +204,14 @@ public:
   /// not be able to supply one.
   ///
   /// \param [out] value
-  ///   The address of the CFA for this frame, if available.
+  ///   The frame base for this frame, if available.  If it is an address in
+  ///   an address space other than the default one, such as an address
+  ///   computed from the CFA, the value carries that address space's ID.
   ///
   /// \return
   ///   If there is an error determining the CFA address, return an error
   ///   explaining the failure. Success otherwise.
-  virtual llvm::Error GetFrameBaseValue(Scalar &value);
+  virtual llvm::Error GetFrameBaseValue(Value &value);
 
   /// Get the DWARFExpressionList corresponding to the Canonical Frame Address.
   ///
@@ -583,6 +587,8 @@ protected:
   SymbolContext m_sc;
   Flags m_flags;
   Scalar m_frame_base;
+  /// The address space of m_frame_base, if its expression computed an address.
+  lldb::addr_space_t m_frame_base_address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
   Status m_frame_base_error;
   uint16_t m_frame_recognizer_generation = 0;
   /// Does this frame have a CFA?  Different from CFA == LLDB_INVALID_ADDRESS.

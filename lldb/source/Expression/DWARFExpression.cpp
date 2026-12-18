@@ -1914,11 +1914,12 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
     case DW_OP_fbreg:
       if (exe_ctx) {
         if (frame) {
-          Scalar value;
+          // The frame base keeps its address space, such as the CFA's.
+          Value value;
           if (llvm::Error err = frame->GetFrameBaseValue(value))
             return err;
           int64_t fbreg_offset = opcodes.GetSLEB128(&offset);
-          value += fbreg_offset;
+          value.GetScalar() += fbreg_offset;
           stack.push_back(value);
           stack.back().SetValueType(Value::ValueType::LoadAddress);
         } else {
@@ -2249,6 +2250,10 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
         if (cfa != LLDB_INVALID_ADDRESS) {
           stack.push_back(Scalar(cfa));
           stack.back().SetValueType(Value::ValueType::LoadAddress);
+          // Addresses computed from the CFA are in the CFA's address space,
+          // as in the call frame information's own expressions.
+          if (id.GetCallFrameAddressSpace() != LLDB_DEFAULT_ADDRESS_SPACE_ID)
+            stack.back().SetAddressSpaceId(id.GetCallFrameAddressSpace());
         } else {
           return llvm::createStringError(
               "stack frame does not include a canonical "

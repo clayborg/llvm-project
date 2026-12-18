@@ -724,9 +724,9 @@ bool RegisterContextUnwind::CheckIfLoopingStack() {
   if (next_frame) {
     RegisterContextUnwind::SharedPtr next_next_frame =
         next_frame->GetNextFrame();
-    addr_t next_next_frame_cfa = LLDB_INVALID_ADDRESS;
+    ProcessAddress next_next_frame_cfa;
     if (next_next_frame && next_next_frame->GetCFA(next_next_frame_cfa)) {
-      if (next_next_frame_cfa == m_cfa.GetValue()) {
+      if (next_next_frame_cfa.GetValue() == m_cfa.GetValue()) {
         // We have a loop in the stack unwind
         return true;
       }
@@ -2372,14 +2372,14 @@ bool RegisterContextUnwind::WriteAllRegisterValues(
 
 // Retrieve the pc value for THIS from
 
-bool RegisterContextUnwind::GetCFA(addr_t &cfa) {
+bool RegisterContextUnwind::GetCFA(ProcessAddress &cfa) {
   if (!IsValid()) {
     return false;
   }
   if (m_cfa.GetValue() == LLDB_INVALID_ADDRESS) {
     return false;
   }
-  cfa = m_cfa.GetValue();
+  cfa = m_cfa;
   return true;
 }
 
