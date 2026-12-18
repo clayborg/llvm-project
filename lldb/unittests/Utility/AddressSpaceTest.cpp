@@ -106,3 +106,27 @@ TEST(AddressSpaceTest, PointeeDefaultJSON) {
   ASSERT_THAT_EXPECTED(parsed, llvm::Succeeded());
   EXPECT_FALSE(parsed->is_pointee_default);
 }
+
+// The null address is sent only when it isn't 0, and a reply without it reads
+// as 0.
+TEST(AddressSpaceTest, NullAddressJSON) {
+  AddressSpaceInfo local{"local", 3, /*is_thread_specific=*/true};
+  local.null_address = 0xFFFFFFFF;
+  AddressSpaceInfo generic{"generic", 1, /*is_thread_specific=*/true};
+
+  llvm::json::Value local_json = toJSON(local);
+  llvm::json::Value generic_json = toJSON(generic);
+  EXPECT_EQ(std::optional<int64_t>(0xFFFFFFFF),
+            local_json.getAsObject()->getInteger("null_address"));
+  EXPECT_EQ(nullptr, generic_json.getAsObject()->get("null_address"));
+
+  llvm::Expected<AddressSpaceInfo> parsed =
+      llvm::json::parse<AddressSpaceInfo>(ToString(local_json));
+  ASSERT_THAT_EXPECTED(parsed, llvm::Succeeded());
+  EXPECT_EQ(0xFFFFFFFFu, parsed->null_address);
+
+  parsed = llvm::json::parse<AddressSpaceInfo>(
+      R"({"name":"generic","space_id":1,"is_thread_specific":true})");
+  ASSERT_THAT_EXPECTED(parsed, llvm::Succeeded());
+  EXPECT_EQ(0u, parsed->null_address);
+}

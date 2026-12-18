@@ -88,13 +88,15 @@ class TestMockGPUMemorySpace(GpuTestCaseBase):
             substrs=[
                 '{"is_pointee_default":true,"is_thread_specific":false,'
                 '"name":"Global","space_id":1}',
-                '{"is_thread_specific":true,"name":"Thread","space_id":2}',
+                '{"is_thread_specific":true,"name":"Thread",'
+                '"null_address":4294967295,"space_id":2}',
             ],
         )
 
     def test_pointee_address_space_from_type(self):
         """Test that a pointer's pointee is read in the address space its type
-        names, else in the address space the process marks for pointers."""
+        names, else in the address space the process marks for pointers, and
+        that each address space has its own null pointer."""
 
         # The GPU target's types can't name an address space, so make the
         # pointer types in the CPU target.
@@ -138,12 +140,21 @@ class TestMockGPUMemorySpace(GpuTestCaseBase):
                 f"*({qualifier} int *)0x1000",
             )
 
-        # 0 is a null pointer in the address space pointers point into, but a
-        # valid address in "Thread" memory.
-        self.assertIn("parent is NULL", read_pointee("", 0).GetError().GetCString())
-        pointee = read_pointee(thread_space, 0)
-        self.assertSuccess(pointee.GetError(), f"*({thread_space} int *)0")
-        self.assertEqual(pointee.GetData().ReadRawData(error, 0, 4), b"2222")
+        # A null pointer is 0 in "Global" memory, where pointers point, and
+        # 0xFFFFFFFF in "Thread" memory, where 0 is a valid address.
+        for qualifier, address in [("", 0), (thread_space, 0xFFFFFFFF)]:
+            self.assertIn(
+                "parent is NULL",
+                read_pointee(qualifier, address).GetError().GetCString(),
+                f"*({qualifier} int *){address:#x}",
+            )
+        for qualifier, address, expected in [
+            ("", 0xFFFFFFFF, b"1111"),
+            (thread_space, 0, b"2222"),
+        ]:
+            pointee = read_pointee(qualifier, address)
+            self.assertSuccess(pointee.GetError(), f"*({qualifier} int *){address:#x}")
+            self.assertEqual(pointee.GetData().ReadRawData(error, 0, 4), expected)
 
     def test_cpu_process_rejects_gpu_memory_space_operations(self):
         """Test that CPU processes reject GPU memory space API calls."""

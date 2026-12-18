@@ -50,6 +50,12 @@ enum class DW_ASPACE_AMDGPU : uint64_t {
   private_wave = 6,
 };
 
+/// The value of a null pointer into the 32-bit address spaces: region, local,
+/// private_lane and private_wave, in which 0 is a valid offset. A null pointer
+/// into the generic address space is 0. See the "Null Value" column of the
+/// address spaces table in https://llvm.org/docs/AMDGPUUsage.html.
+constexpr uint64_t g_amdgpu_null_address_32 = 0xFFFFFFFF;
+
 } // namespace lldb_private
 
 #endif // LLDB_UTILITY_AMDGPUADDRESSSPACES_H

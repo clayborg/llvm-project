@@ -171,7 +171,12 @@ std::vector<AddressSpaceInfo> ProcessMockGPU::GetAddressSpaces() {
   result.push_back({"Global", ADDR_SPACE_1, false,
                     /*flat_aperture=*/std::nullopt,
                     /*is_pointee_default=*/true});
-  result.push_back({"Thread", ADDR_SPACE_2, true});
+  // A null pointer into "Thread" memory is 0xFFFFFFFF, as in private memory on
+  // a real GPU, so 0 is a valid address in it.
+  result.push_back({"Thread", ADDR_SPACE_2, true,
+                    /*flat_aperture=*/std::nullopt,
+                    /*is_pointee_default=*/false,
+                    /*null_address=*/0xFFFFFFFF});
   return result;
 }
 
