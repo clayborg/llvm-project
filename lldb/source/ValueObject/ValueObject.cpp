@@ -1721,8 +1721,8 @@ ValueObject::AddrAndType ValueObject::GetUnmappedPointerValue() {
   case Value::ValueType::FileAddress: {
     lldb::offset_t data_offset = 0;
     // A pointer or reference can be narrower than the target's addresses, such
-    // as a 32-bit pointer into AMDGPU local or private memory: read it with
-    // its own size.
+    // as a 32-bit pointer into a 32-bit address space: read it with its own
+    // size.
     CompilerType compiler_type = GetCompilerType();
     uint64_t pointer_size = 0;
     // Only a pointer or reference has a pointer size of its own; an array
@@ -3020,11 +3020,11 @@ ValueObjectSP ValueObject::Dereference(Status &error) {
 }
 
 /// \a pointer_type, a pointer to a value at \a address, with its pointee type
-/// naming \a address's address space, such as AMDGPU private or local memory,
-/// or naming none in the address space pointers whose type names none point
-/// into, such as AMDGPU's generic one. For an address in the default address
-/// space, \a pointer_type stays as it is: a value there whose type names an
-/// address space with a flat aperture gets that address space's pointer to it.
+/// naming \a address's address space, or naming none in the address space
+/// pointers whose type names none point into. For an address in the default
+/// address space, \a pointer_type stays as it is: a value there whose type
+/// names an address space with a flat aperture gets that address space's
+/// pointer to it.
 static CompilerType GetPointerTypeTo(CompilerType pointer_type,
                                      const ProcessAddress &address,
                                      const ExecutionContext &exe_ctx) {
@@ -3038,7 +3038,7 @@ static CompilerType GetPointerTypeTo(CompilerType pointer_type,
     return pointer_type;
   lldb::addr_space_t address_space = address.GetAddressSpace();
   // Pointers whose type names no address space already point into the
-  // process's default pointee address space (AMDGPU generic), so name none.
+  // process's default pointee address space, so name none.
   if (Process *process = exe_ctx.GetProcessPtr())
     if (process->GetDefaultPointeeAddressSpace() == address_space)
       address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
@@ -3078,9 +3078,8 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
         name.append(m_name.AsCString(""));
         ExecutionContext exe_ctx(GetExecutionContextRef());
 
-        // &x points into the address space x is in, such as AMDGPU private or
-        // local memory: its pointee type names that address space, and it
-        // holds x's address there.
+        // &x points into the address space x is in: its pointee type names
+        // that address space, and it holds x's address there.
         CompilerType pointer_type =
             GetPointerTypeTo(compiler_type.GetPointerType(), address, exe_ctx);
 
