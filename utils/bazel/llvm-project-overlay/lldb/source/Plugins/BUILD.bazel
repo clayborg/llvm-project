@@ -2046,6 +2046,7 @@ cc_library(
     hdrs = glob(["ObjectFile/ELF/*.h"]),
     includes = [".."],
     deps = [
+        ":PluginProcessUtility",
         "//lldb:Core",
         "//lldb:Headers",
         "//lldb:Host",

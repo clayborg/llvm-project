@@ -21,14 +21,17 @@
 #include "lldb/Utility/Status.h"
 #include "lldb/lldb-enumerations.h"
 #include "lldb/lldb-forward.h"
+#include "llvm/Support/Endian.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 
+// The writer emits these structures directly. Use little-endian fields and
+// explicit padding for the Linux x86-64 layout on every host.
 struct compat_timeval {
-  alignas(8) uint64_t tv_sec;
-  alignas(8) uint64_t tv_usec;
+  alignas(8) llvm::support::ulittle64_t tv_sec;
+  alignas(8) llvm::support::ulittle64_t tv_usec;
 };
 
 namespace lldb_private {
@@ -49,19 +52,20 @@ class ProcessInstanceInfo;
 #undef si_addr_lsb
 
 struct ELFLinuxPrStatus {
-  int32_t si_signo;
-  int32_t si_code;
-  int32_t si_errno;
+  llvm::support::little32_t si_signo;
+  llvm::support::little32_t si_code;
+  llvm::support::little32_t si_errno;
 
-  int16_t pr_cursig;
+  llvm::support::little16_t pr_cursig;
+  llvm::support::ulittle16_t padding;
 
-  alignas(8) uint64_t pr_sigpend;
-  alignas(8) uint64_t pr_sighold;
+  alignas(8) llvm::support::ulittle64_t pr_sigpend;
+  alignas(8) llvm::support::ulittle64_t pr_sighold;
 
-  uint32_t pr_pid;
-  uint32_t pr_ppid;
-  uint32_t pr_pgrp;
-  uint32_t pr_sid;
+  llvm::support::ulittle32_t pr_pid;
+  llvm::support::ulittle32_t pr_ppid;
+  llvm::support::ulittle32_t pr_pgrp;
+  llvm::support::ulittle32_t pr_sid;
 
   compat_timeval pr_utime;
   compat_timeval pr_stime;
@@ -75,6 +79,11 @@ struct ELFLinuxPrStatus {
 
   static std::optional<ELFLinuxPrStatus>
   Populate(const lldb::ThreadSP &thread_sp);
+
+  // Reuse one process snapshot for all threads in a core file.
+  static ELFLinuxPrStatus
+  Populate(const lldb_private::ProcessInstanceInfo &info, lldb::tid_t tid,
+           int signo);
 
   // Return the bytesize of the structure
   // 64 bit - just sizeof
@@ -96,13 +105,14 @@ struct ELFLinuxPrPsInfo {
   char pr_sname;
   char pr_zomb;
   char pr_nice;
-  alignas(8) uint64_t pr_flag;
-  uint32_t pr_uid;
-  uint32_t pr_gid;
-  int32_t pr_pid;
-  int32_t pr_ppid;
-  int32_t pr_pgrp;
-  int32_t pr_sid;
+  llvm::support::ulittle32_t padding;
+  alignas(8) llvm::support::ulittle64_t pr_flag;
+  llvm::support::ulittle32_t pr_uid;
+  llvm::support::ulittle32_t pr_gid;
+  llvm::support::little32_t pr_pid;
+  llvm::support::little32_t pr_ppid;
+  llvm::support::little32_t pr_pgrp;
+  llvm::support::little32_t pr_sid;
   char pr_fname[16];  // Filename of executable
   char pr_psargs[80]; // Initial part of arg list
 

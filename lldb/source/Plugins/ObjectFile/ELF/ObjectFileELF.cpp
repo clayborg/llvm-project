@@ -8,6 +8,8 @@
 
 #include "ObjectFileELF.h"
 
+#include "ELFCoreFileBuilder.h"
+
 #include <algorithm>
 #include <cassert>
 #include <optional>
@@ -402,9 +404,9 @@ const uint32_t ObjectFileELF::g_core_uuid_magic(0xE210C);
 
 // Static methods.
 void ObjectFileELF::Initialize() {
-  PluginManager::RegisterPlugin(GetPluginNameStatic(),
-                                GetPluginDescriptionStatic(), CreateInstance,
-                                CreateMemoryInstance, GetModuleSpecifications);
+  PluginManager::RegisterPlugin(
+      GetPluginNameStatic(), GetPluginDescriptionStatic(), CreateInstance,
+      CreateMemoryInstance, GetModuleSpecifications, SaveCore);
 }
 
 void ObjectFileELF::Terminate() {
@@ -498,6 +500,39 @@ ObjectFile *ObjectFileELF::CreateMemoryInstance(
     return objfile_up.release();
 
   return nullptr;
+}
+
+bool ObjectFileELF::SaveCore(const lldb::ProcessSP &process_sp,
+                             lldb_private::SaveCoreOptions &options,
+                             lldb_private::Status &error) {
+  const ArchSpec &arch = process_sp->GetTarget().GetArchitecture();
+  if (!arch.GetTriple().isOSLinux() ||
+      arch.GetMachine() != llvm::Triple::x86_64 ||
+      arch.GetAddressByteSize() != 8) {
+    // When no format was requested, let another plug-in (e.g. Minidump)
+    // handle the process as before.
+    if (!options.GetPluginName())
+      return false;
+    error = Status::FromErrorStringWithFormatv(
+        "Saving ELF core files is unsupported for '{0}'. Only x86_64 Linux "
+        "is supported. Try 'process save-core --plugin-name=minidump'.",
+        arch.GetTriple().str());
+    return true;
+  }
+
+  if (options.GetStyle() == eSaveCoreUnspecified)
+    options.SetStyle(eSaveCoreDirtyOnly);
+
+  ELFCoreFileBuilder builder(options);
+  error = builder.AddNotes();
+  if (error.Success())
+    error = builder.AddMemoryList();
+  if (error.Success())
+    error = builder.DumpFile();
+  // Once we have selected ELF, propagate any error to the caller.
+  if (error.Fail())
+    LLDB_LOG(GetLog(LLDBLog::Object), "Saving ELF core failed: {0}", error);
+  return true;
 }
 
 bool ObjectFileELF::MagicBytesMatch(DataBufferSP &data_sp,

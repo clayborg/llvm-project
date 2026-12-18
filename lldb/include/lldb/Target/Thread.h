@@ -1321,6 +1321,12 @@ public:
 
   lldb::ThreadSP GetCurrentExceptionBacktrace();
 
+  /// Return the target siginfo bytes for the current stop, if available.
+  virtual llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>>
+  GetSiginfo(size_t max_size) const {
+    return llvm::make_error<UnimplementedError>();
+  }
+
   lldb::ValueObjectSP GetSiginfoValue();
 
   /// Request the pc value the thread had when previously stopped.
@@ -1390,11 +1396,6 @@ protected:
   }
 
   void FrameSelectedCallback(lldb_private::StackFrame *frame);
-
-  virtual llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>>
-  GetSiginfo(size_t max_size) const {
-    return llvm::make_error<UnimplementedError>();
-  }
 
   // Classes that inherit from Process can see and modify these
   lldb::ProcessWP m_process_wp;    ///< The process that owns this thread.

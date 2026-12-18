@@ -53,6 +53,9 @@ public:
 
   ConstString GetName() const { return m_name; }
 
+  /// Byte offset of the start of this mapping in its backing file, if known.
+  std::optional<lldb::offset_t> GetFileOffset() const { return m_file_offset; }
+
   OptionalBool GetMemoryTagged() const { return m_memory_tagged; }
 
   OptionalBool IsShadowStack() const { return m_is_shadow_stack; }
@@ -68,6 +71,8 @@ public:
   void SetMapped(OptionalBool val) { m_mapped = val; }
 
   void SetName(const char *name) { m_name = ConstString(name); }
+
+  void SetFileOffset(lldb::offset_t offset) { m_file_offset = offset; }
 
   OptionalBool GetFlash() const { return m_flash; }
 
@@ -106,8 +111,8 @@ public:
     return m_range == rhs.m_range && m_read == rhs.m_read &&
            m_write == rhs.m_write && m_execute == rhs.m_execute &&
            m_shared == rhs.m_shared && m_mapped == rhs.m_mapped &&
-           m_name == rhs.m_name && m_flash == rhs.m_flash &&
-           m_blocksize == rhs.m_blocksize &&
+           m_name == rhs.m_name && m_file_offset == rhs.m_file_offset &&
+           m_flash == rhs.m_flash && m_blocksize == rhs.m_blocksize &&
            m_memory_tagged == rhs.m_memory_tagged &&
            m_pagesize == rhs.m_pagesize &&
            m_is_stack_memory == rhs.m_is_stack_memory &&
@@ -149,6 +154,7 @@ protected:
   OptionalBool m_shared = eDontKnow;
   OptionalBool m_mapped = eDontKnow;
   ConstString m_name;
+  std::optional<lldb::offset_t> m_file_offset;
   OptionalBool m_flash = eDontKnow;
   lldb::offset_t m_blocksize = 0;
   OptionalBool m_memory_tagged = eDontKnow;

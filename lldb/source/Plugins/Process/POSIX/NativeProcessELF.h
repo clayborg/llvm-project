@@ -26,14 +26,6 @@ public:
   std::optional<uint64_t> GetAuxValue(enum AuxVector::EntryType type);
 
 protected:
-  template <typename T> struct ELFLinkMap {
-    T l_addr;
-    T l_name;
-    T l_ld;
-    T l_next;
-    T l_prev;
-  };
-
   lldb::addr_t GetSharedLibraryInfoAddress() override;
 
   template <typename ELF_EHDR, typename ELF_PHDR, typename ELF_DYN>

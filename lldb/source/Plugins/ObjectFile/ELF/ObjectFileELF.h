@@ -87,6 +87,16 @@ public:
   static bool MagicBytesMatch(lldb::DataBufferSP &data_sp, lldb::addr_t offset,
                               lldb::addr_t length);
 
+  /// Save the process as an ELF core file.
+  ///
+  /// \return
+  ///     True if the process is one this plug-in knows how to save, in which
+  ///     case \a error says if the core file was saved. False if some other
+  ///     plug-in should be given the chance to save the process.
+  static bool SaveCore(const lldb::ProcessSP &process_sp,
+                       lldb_private::SaveCoreOptions &options,
+                       lldb_private::Status &error);
+
   // PluginInterface protocol
   llvm::StringRef GetPluginName() override { return GetPluginNameStatic(); }
 

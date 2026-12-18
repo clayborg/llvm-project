@@ -105,7 +105,7 @@ ParseMemoryRegionInfoFromProcMapsLine(llvm::StringRef maps_line,
     region.SetShared(MemoryRegionInfo::OptionalBool::eDontKnow);
 
   line_extractor.SkipSpaces();           // Skip the separator
-  line_extractor.GetHexMaxU64(false, 0); // Read the offset
+  const auto offset = line_extractor.GetHexMaxU64(false, 0); // Read the offset
   line_extractor.GetHexMaxU64(false, 0); // Read the major device number
   line_extractor.GetChar();              // Read the device id separator
   line_extractor.GetHexMaxU64(false, 0); // Read the major device number
@@ -114,8 +114,11 @@ ParseMemoryRegionInfoFromProcMapsLine(llvm::StringRef maps_line,
 
   line_extractor.SkipSpaces();
   const char *name = line_extractor.Peek();
-  if (name)
+  if (name) {
     region.SetName(name);
+    if (name[0] != '[')
+      region.SetFileOffset(offset);
+  }
 
   return region;
 }

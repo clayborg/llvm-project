@@ -159,6 +159,25 @@ TEST_F(ElfCoreTest, PopulatePrpsInfoTest) {
   ASSERT_EQ(std::string{prpsinfo_opt->pr_psargs}, "a.out --foo=bar --baz=boo");
 }
 
+TEST_F(ElfCoreTest, PrPsInfoRealIDs) {
+  // A remote stub may provide only the real IDs or only the effective IDs.
+  ProcessInstanceInfo info;
+  info.SetUserID(123);
+  info.SetGroupID(456);
+  auto note = ELFLinuxPrPsInfo::Populate(info, lldb::eStateStopped);
+  ASSERT_TRUE(note);
+  EXPECT_EQ(note->pr_uid, 123u);
+  EXPECT_EQ(note->pr_gid, 456u);
+
+  ProcessInstanceInfo effective_only;
+  effective_only.SetEffectiveUserID(123);
+  effective_only.SetEffectiveGroupID(456);
+  note = ELFLinuxPrPsInfo::Populate(effective_only, lldb::eStateStopped);
+  ASSERT_TRUE(note);
+  EXPECT_EQ(note->pr_uid, 0u);
+  EXPECT_EQ(note->pr_gid, 0u);
+}
+
 TEST_F(ElfCoreTest, PrPsInfoCommandLine) {
   ProcessInstanceInfo info;
   auto note = ELFLinuxPrPsInfo::Populate(info, lldb::eStateStopped);
