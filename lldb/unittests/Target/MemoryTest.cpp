@@ -2420,3 +2420,156 @@ TEST_F(MemoryTest, TestPointerToLoadAddressApertures) {
   EXPECT_THAT_EXPECTED(process_sp->LoadAddressToPointer(0x20002a, 5),
                        llvm::Failed());
 }
+
+namespace {
+// A process with one address space next to the default one, which records
+// every read and every write that reaches it.
+class AddressSpaceWriterProcess : public Process {
+public:
+  static constexpr lldb::addr_space_t g_addr_space = 1;
+
+  AddressSpaceWriterProcess(lldb::TargetSP target_sp,
+                            lldb::ListenerSP listener_sp)
+      : Process(target_sp, listener_sp) {
+    m_address_spaces.push_back({"other", g_addr_space});
+  }
+
+  size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
+                      size_t size, Status &) override {
+    m_reads.push_back(process_addr);
+    memset(buf, 'B', size);
+    return size;
+  }
+
+  size_t DoWriteMemory(lldb::addr_t addr, const void *buf, size_t size,
+                       Status &error) override {
+    return DoWriteMemory(ProcessAddress(addr), buf, size, error);
+  }
+
+  size_t DoWriteMemory(const ProcessAddress &process_addr, const void *buf,
+                       size_t size, Status &) override {
+    size = std::min(size, m_max_write_size);
+    m_writes.emplace_back(process_addr,
+                          std::string(static_cast<const char *>(buf), size));
+    return size;
+  }
+
+  // Boilerplate.
+  bool CanDebug(lldb::TargetSP, bool) override { return true; }
+  Status DoDestroy() override { return {}; }
+  void RefreshStateAfterStop() override {}
+  bool IsAlive() override { return true; }
+  bool DoUpdateThreadList(ThreadList &, ThreadList &) override { return false; }
+  llvm::StringRef GetPluginName() override { return "address-space-writer"; }
+
+  /// The address of each read that reached DoReadMemory.
+  std::vector<ProcessAddress> m_reads;
+  /// The address and the bytes of each write that reached DoWriteMemory.
+  std::vector<std::pair<ProcessAddress, std::string>> m_writes;
+  /// The most bytes that one DoWriteMemory writes.
+  size_t m_max_write_size = SIZE_MAX;
+};
+
+std::shared_ptr<AddressSpaceWriterProcess>
+CreateAddressSpaceWriterProcess(DebuggerSP &debugger_sp, TargetSP &target_sp) {
+  ArchSpec arch("x86_64-apple-macosx-");
+  Platform::SetHostPlatform(PlatformRemoteMacOSX::CreateInstance(true, &arch));
+  debugger_sp = Debugger::CreateInstance();
+  if (!debugger_sp)
+    return nullptr;
+  target_sp = CreateTarget(debugger_sp, arch);
+  if (!target_sp)
+    return nullptr;
+  return std::make_shared<AddressSpaceWriterProcess>(
+      target_sp, Listener::MakeListener("dummy"));
+}
+} // namespace
+
+// Test that a write in an address space other than the default one reaches
+// the process in that address space, with its thread, and that it continues
+// where the process stopped when the process writes less than it was asked
+// to.
+TEST_F(MemoryTest, TestWriteMemoryInAddressSpace) {
+  DebuggerSP debugger_sp;
+  TargetSP target_sp;
+  auto process_sp = CreateAddressSpaceWriterProcess(debugger_sp, target_sp);
+  ASSERT_TRUE(process_sp);
+  process_sp->m_max_write_size = 4;
+
+  const lldb::tid_t tid = 0x47;
+  const ProcessAddress addr(0x3000, AddressSpaceWriterProcess::g_addr_space,
+                            tid);
+  const llvm::StringRef data = "abcdefghij";
+  Status error;
+  EXPECT_EQ(process_sp->WriteMemory(addr, data.data(), data.size(), error),
+            data.size());
+  EXPECT_TRUE(error.Success()) << error.AsCString();
+  ASSERT_EQ(process_sp->m_writes.size(), 3u);
+  for (size_t i = 0; i < 3; ++i) {
+    const size_t offset = i * process_sp->m_max_write_size;
+    EXPECT_EQ(process_sp->m_writes[i].first, addr + offset);
+    EXPECT_EQ(process_sp->m_writes[i].second,
+              data.substr(offset, process_sp->m_max_write_size));
+  }
+
+  // A scalar is written in the byte order of the process.
+  process_sp->m_writes.clear();
+  EXPECT_EQ(process_sp->WriteScalarToMemory(addr, Scalar(0x64636261), 4, error),
+            4u);
+  EXPECT_TRUE(error.Success()) << error.AsCString();
+  ASSERT_EQ(process_sp->m_writes.size(), 1u);
+  EXPECT_EQ(process_sp->m_writes[0].first, addr);
+  EXPECT_EQ(process_sp->m_writes[0].second, "abcd");
+
+  // A write in the default address space is a write to the plain address.
+  process_sp->m_writes.clear();
+  EXPECT_EQ(
+      process_sp->WriteMemory(ProcessAddress(0x1000, 0, tid), "ab", 2, error),
+      2u);
+  EXPECT_TRUE(error.Success()) << error.AsCString();
+  ASSERT_EQ(process_sp->m_writes.size(), 1u);
+  EXPECT_EQ(process_sp->m_writes[0].first, ProcessAddress(0x1000));
+  EXPECT_EQ(process_sp->m_writes[0].second, "ab");
+
+  // A write in an address space that the process doesn't have fails, and
+  // doesn't reach the process.
+  process_sp->m_writes.clear();
+  EXPECT_EQ(process_sp->WriteMemory(ProcessAddress(0x3000, 7), data.data(),
+                                    data.size(), error),
+            0u);
+  EXPECT_TRUE(error.Fail());
+  EXPECT_TRUE(process_sp->m_writes.empty());
+}
+
+// Test that a write in an address space other than the default one empties
+// the memory cache, because it can change memory that the cache holds for the
+// default address space, and that values compute again after it.
+TEST_F(MemoryTest, TestWriteMemoryInAddressSpaceClearsCache) {
+  DebuggerSP debugger_sp;
+  TargetSP target_sp;
+  auto process_sp = CreateAddressSpaceWriterProcess(debugger_sp, target_sp);
+  ASSERT_TRUE(process_sp);
+
+  // The second read comes from the memory cache.
+  char buf[4] = {};
+  Status error;
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ(process_sp->ReadMemory(0x1000, buf, sizeof(buf), error),
+              sizeof(buf));
+    EXPECT_TRUE(error.Success()) << error.AsCString();
+  }
+  EXPECT_EQ(process_sp->m_reads.size(), 1u);
+
+  const uint32_t memory_id = process_sp->GetModID().GetMemoryID();
+  EXPECT_EQ(process_sp->WriteMemory(
+                ProcessAddress(0x2000, AddressSpaceWriterProcess::g_addr_space),
+                "x", 1, error),
+            1u);
+  EXPECT_TRUE(error.Success()) << error.AsCString();
+  EXPECT_NE(process_sp->GetModID().GetMemoryID(), memory_id);
+
+  EXPECT_EQ(process_sp->ReadMemory(0x1000, buf, sizeof(buf), error),
+            sizeof(buf));
+  EXPECT_TRUE(error.Success()) << error.AsCString();
+  EXPECT_EQ(process_sp->m_reads.size(), 2u);
+}

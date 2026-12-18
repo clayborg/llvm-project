@@ -272,6 +272,22 @@ TEST_F(GDBRemoteCommunicationClientTest, GetAddressSpacesNotSupported) {
   EXPECT_TRUE(client.GetAddressSpaces().empty());
 }
 
+// Test that only "address-space-writes+" in qSupported says that the server
+// reads the address space of a write. "address-spaces+" alone covers reads.
+TEST_F(GDBRemoteCommunicationClientTest, GetAddressSpaceWritesSupported) {
+  EnableAddressSpaces(client, server);
+  EXPECT_TRUE(client.GetAddressSpacesSupported());
+  EXPECT_FALSE(client.GetAddressSpaceWritesSupported());
+
+  std::future<void> result =
+      std::async(std::launch::async, [&] { client.GetRemoteQSupported(); });
+  HandlePacket(server, testing::StartsWith("qSupported:"),
+               "PacketSize=3fff;address-spaces+;address-space-writes+");
+  result.get();
+  EXPECT_TRUE(client.GetAddressSpacesSupported());
+  EXPECT_TRUE(client.GetAddressSpaceWritesSupported());
+}
+
 TEST_F(GDBRemoteCommunicationClientTest, GetAddressSpacesMalformed) {
   EnableAddressSpaces(client, server);
   std::future<std::vector<AddressSpaceInfo>> result =

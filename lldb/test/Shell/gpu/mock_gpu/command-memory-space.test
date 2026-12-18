@@ -13,10 +13,22 @@
 # RUN: %lldb -s %s %t.dir/a.out -o "br s -p \"// CPU BREAKPOINT\"" -o run \
 # RUN:        -o "memory read --space Invalid 0x1000" 2>&1 | FileCheck %s --check-prefix=INVALID
 
+# Test memory space writes on GPU target
+# RUN: %lldb -s %s %t.dir/a.out -o "br s -p \"// CPU BREAKPOINT\"" -o run \
+# RUN:        -o "memory write --space Global --size 1 0x1000 0x61 0x62" \
+# RUN:        -o "memory write --space Thread --size 1 0x1002 0x63" \
+# RUN:        -o "memory read --space Global 0x1000" \
+# RUN:        -o "memory read --space Thread 0x1000" \
+# RUN:        -o "process plugin packet send 'M1000,1:aabb;address_space:1;'" \
+# RUN:        2>&1 | FileCheck %s --check-prefix=WRITE
+
 # Test address space operations on CPU target fail
 # RUN: %lldb -s %s %t.dir/a.out -o "br s -p \"// CPU BREAKPOINT\"" -o run \
 # RUN:        -o "target select 0" \
 # RUN:        -o "memory read --space Global 0x1000" 2>&1 | FileCheck %s --check-prefix=CPU
+# RUN: %lldb -s %s %t.dir/a.out -o "br s -p \"// CPU BREAKPOINT\"" -o run \
+# RUN:        -o "target select 0" \
+# RUN:        -o "memory write --space Global 0x1000 0x61" 2>&1 | FileCheck %s --check-prefix=CPU-WRITE
 
 # Test GPU Global memory space read should succeed  
 # GPU-LABEL: memory read --space Global 0x1000
@@ -30,8 +42,22 @@
 # INVALID-LABEL: memory read --space Invalid 0x1000
 # INVALID: error: invalid address space "Invalid", expected one of: Global, Thread
 
+# Test each write reaches the address space it names, and does not show in the
+# other one
+# WRITE-LABEL: memory read --space Global 0x1000
+# WRITE: 0x00001000: 61 62 31 31 31 31 31 31 31 31 31 31 31 31 31 31 ab11111111111111
+# WRITE-LABEL: memory read --space Thread 0x1000
+# WRITE: 0x00001000: 32 32 63 32 32 32 32 32 32 32 32 32 32 32 32 32 22c2222222222222
+
+# Test a write with more data than its length should be rejected, because the
+# excess would hide the address space
+# WRITE-LABEL: process plugin packet send 'M1000,1:aabb;address_space:1;'
+# WRITE: response: E03
+
 # Test CPU process doesn't support memory space operations
 # CPU-LABEL: target select 0
 # CPU: Current targets:
 # CPU-LABEL: memory read --space Global 0x1000
 # CPU: error: process doesn't support address spaces
+# CPU-WRITE-LABEL: memory write --space Global 0x1000 0x61
+# CPU-WRITE: error: process doesn't support address spaces
