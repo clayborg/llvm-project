@@ -21,6 +21,7 @@
 #include <optional>
 #include <vector>
 
+#include "lldb/Core/Architecture.h"
 #include "lldb/Core/Module.h"
 #include "lldb/Core/Value.h"
 #include "lldb/Utility/DataEncoder.h"
@@ -2420,28 +2421,35 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
       }
       [[fallthrough]];
 
-    default:
+    default: {
+      const uint64_t operands_offset = op_offset + 1;
+      uint64_t offset = operands_offset; // Updated by the callee.
+      bool handled = false;
       if (eval_ctx.dwarf_cu) {
-        const uint64_t operands_offset = op_offset + 1;
-        uint64_t offset = operands_offset; // Updated by the callee.
-        if (eval_ctx.dwarf_cu->ParseVendorDWARFOpcode(
-                opcode, expr_data, offset, eval_ctx.reg_ctx, eval_ctx.reg_kind,
-                stack)) {
-          // This is a little tricky. If LLVM knows about this vendor-specific
-          // operation, `getEndOffset()` points past its last operand. If LLVM
-          // knows nothing about this operation, `getEndOffset()` points to its
-          // opcode. In both cases `offset` will point to the next operation,
-          // but we can't use it directly because the only available mutating
-          // method of `iterator` (not counting `operator++`) is `skipBytes()`.
-          // So we calculate the offset and pass it to `skipBytes()`.
-          assert(offset >= op->getEndOffset());
-          uint64_t offset_to_next_op = offset - op->getEndOffset();
-          op = op.skipBytes(offset_to_next_op);
-          continue;
-        }
+        handled = eval_ctx.dwarf_cu->ParseVendorDWARFOpcode(
+            opcode, expr_data, offset, eval_ctx.exe_ctx, eval_ctx.reg_ctx,
+            eval_ctx.reg_kind, stack);
+      } else if (eval_ctx.target) {
+        // Without a DWARF unit (e.g. CFI expressions evaluated by the
+        // unwinder), let the target's architecture plugin handle the opcode.
+        if (Architecture *arch = eval_ctx.target->GetArchitecturePlugin())
+          handled = arch->ParseVendorDWARFOpcode(
+              opcode, expr_data, offset, eval_ctx.exe_ctx, eval_ctx.reg_ctx,
+              eval_ctx.reg_kind, stack);
+      }
+      if (handled) {
+        // The handler decoded the operands itself and left `offset` at the
+        // next operation. Don't rely on `getEndOffset()`: if LLVM knows a
+        // different operation with this opcode value (Intel GT
+        // DW_OP_INTEL_push_simd_lane and DW_OP_WASM_location are both 0xed),
+        // it can point past the next operation.
+        assert(offset > op_offset);
+        op = op.skipTo(offset);
+        continue;
       }
       return llvm::createStringErrorV("unhandled opcode {0} in DWARFExpression",
                                       opcode);
+    }
     }
     ++op;
   }
