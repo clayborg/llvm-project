@@ -9,6 +9,14 @@ let Definition = "processgdbremote" in {
     DefaultUnsignedValue<5>,
 #endif
     Desc<"Specify the default packet timeout in seconds.">;
+  def ResumeTimeout : Property<"resume-timeout", "UInt64">,
+                      Global,
+                      DefaultUnsignedValue<5>,
+                      Desc<"Seconds to wait for the asynchronous thread to "
+                           "report sending the resume packet. A timeout fails "
+                           "this process's resume. During a group resume, LLDB "
+                           "skips remaining members and requests interrupts "
+                           "for those already running.">;
   def TargetDefinitionFile: Property<"target-definition-file", "FileSpec">,
     Global,
     DefaultStringValue<"">,

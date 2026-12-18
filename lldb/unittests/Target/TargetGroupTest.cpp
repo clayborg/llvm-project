@@ -13,6 +13,7 @@
 #include "lldb/Host/HostInfo.h"
 #include "lldb/Interpreter/CommandInterpreter.h"
 #include "lldb/Interpreter/CommandReturnObject.h"
+#include "lldb/Target/ExecutionContext.h"
 #include "lldb/Target/Platform.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
@@ -54,6 +55,23 @@ public:
     platform_linux::PlatformLinux::Terminate();
     HostInfo::Terminate();
     FileSystem::Terminate();
+  }
+
+  static Status SetSyncMode(Target &target, llvm::StringRef mode) {
+    ExecutionContext context(&target,
+                             /*fill_current_process_thread_frame=*/false);
+    return target.GetDebugger().SetPropertyValue(
+        &context, eVarSetOperationAssign, "target-group.sync-enabled", mode);
+  }
+
+  static OptionValueSP GetSyncSetting(Target &target) {
+    ExecutionContext context(&target,
+                             /*fill_current_process_thread_frame=*/false);
+    Status error;
+    OptionValueSP setting_sp = target.GetDebugger().GetPropertyValue(
+        &context, "target-group.sync-enabled", error);
+    EXPECT_TRUE(error.Success());
+    return setting_sp;
   }
 
   TargetSP CreateTarget(Debugger &debugger) {
@@ -213,7 +231,7 @@ public:
         llvm::Succeeded());
 
     EXPECT_FALSE(m_group_sp->IsRunControlEnabled());
-    ASSERT_TRUE(m_group_sp->SetRunControlEnabled(true).Success());
+    ASSERT_TRUE(SetSyncMode(*m_cpu_target_sp, "enabled").Success());
   }
 
   void TearDown() override {
@@ -392,7 +410,8 @@ TEST_F(TargetGroupTest, CPUAndAcceleratorsValidatesTargetMembership) {
   EXPECT_THAT_ERROR(group_sp->AddTarget(cpu_target_sp, TargetGroup::Role::CPU),
                     llvm::Succeeded());
   EXPECT_EQ(cpu_target_sp, group_sp->GetCPUTarget());
-  auto other = groups.CreateTargetGroup<TargetGroupCPUAndAccelerators>("other");
+  std::shared_ptr<TargetGroupCPUAndAccelerators> other =
+      groups.CreateTargetGroup<TargetGroupCPUAndAccelerators>("other");
   EXPECT_THAT_ERROR(
       other->AddTarget(cpu_target_sp, TargetGroup::Role::CPU),
       llvm::FailedWithMessage("target already belongs to a run control group"));
@@ -620,7 +639,7 @@ TEST_F(TargetGroupTest, FiltersTargetGroups) {
 TEST_F(TargetGroupRunControlTest,
        StopInterruptsPeersAndRefusesResumeUntilTheyStop) {
   ASSERT_TRUE(m_cpu_sp->Resume().Success());
-  auto thread = AddThread(*m_gpu_sp, "SIGSTOP");
+  std::shared_ptr<GroupMemberThread> thread = AddThread(*m_gpu_sp, "SIGSTOP");
   m_debugger_sp->GetTargetList().SetSelectedTarget(m_gpu_target_sp);
 
   StopAndPull(*m_cpu_sp);
@@ -645,15 +664,18 @@ TEST_F(TargetGroupRunControlTest, SuspendedThreadsKeepTheirEarlierStops) {
   // Suspended threads can still show an earlier breakpoint or SIGSTOP.
   // Only the thread that ran can report the group interrupt.
   ASSERT_TRUE(m_cpu_sp->Resume().Success());
-  auto breakpoint_sp = AddThread(*m_gpu_sp, "SIGSTOP");
+  std::shared_ptr<GroupMemberThread> breakpoint_sp =
+      AddThread(*m_gpu_sp, "SIGSTOP");
   breakpoint_sp->Suspend();
   breakpoint_sp->PresetStopInfo(
       StopInfo::CreateStopReasonWithBreakpointSiteID(*breakpoint_sp, 1));
-  auto signal_sp = AddThread(*m_gpu_sp, "SIGSTOP");
+  std::shared_ptr<GroupMemberThread> signal_sp =
+      AddThread(*m_gpu_sp, "SIGSTOP");
   signal_sp->Suspend();
   signal_sp->PresetStopInfo(
       StopInfo::CreateStopReasonWithSignal(*signal_sp, signal_sp->stop_signal));
-  auto interrupted_sp = AddThread(*m_gpu_sp, "SIGSTOP");
+  std::shared_ptr<GroupMemberThread> interrupted_sp =
+      AddThread(*m_gpu_sp, "SIGSTOP");
   StopAndPull(*m_cpu_sp);
   ASSERT_TRUE(WasInterrupted(*m_gpu_sp));
   StopAndPull(*m_gpu_sp, /*interrupted=*/true);
@@ -665,8 +687,10 @@ TEST_F(TargetGroupRunControlTest, SuspendedThreadsKeepTheirEarlierStops) {
 
 TEST_F(TargetGroupRunControlTest, FaultWinsOverGroupInterrupt) {
   ASSERT_TRUE(m_cpu_sp->Resume().Success());
-  auto interrupted_sp = AddThread(*m_gpu_sp, "SIGSTOP");
-  auto faulting_sp = AddThread(*m_gpu_sp, "SIGSEGV");
+  std::shared_ptr<GroupMemberThread> interrupted_sp =
+      AddThread(*m_gpu_sp, "SIGSTOP");
+  std::shared_ptr<GroupMemberThread> faulting_sp =
+      AddThread(*m_gpu_sp, "SIGSEGV");
   StopAndPull(*m_cpu_sp);
   ASSERT_TRUE(WasInterrupted(*m_gpu_sp));
 
@@ -683,16 +707,18 @@ TEST_F(TargetGroupRunControlTest, ResumeIsRefusedWhileAPeerPublishesItsStop) {
   // still wait for that work even after the interrupt timeout expires.
   SetInterruptTimeout(*m_gpu_sp, "0");
   ASSERT_TRUE(m_cpu_sp->Resume().Success());
-  auto thread_sp = AddThread(*m_gpu_sp, "SIGSTOP");
+  std::shared_ptr<GroupMemberThread> thread_sp =
+      AddThread(*m_gpu_sp, "SIGSTOP");
   StopAndPull(*m_cpu_sp);
   ASSERT_TRUE(WasInterrupted(*m_gpu_sp));
 
   std::promise<void> gate;
-  auto computing = thread_sp->computing_stop_info.get_future();
+  std::future<void> computing = thread_sp->computing_stop_info.get_future();
   thread_sp->stop_info_gate = gate.get_future();
   m_gpu_sp->DeliverStop(/*interrupted=*/true);
   std::thread gpu_thread([this] { PullStop(*m_gpu_sp); });
-  const auto labeling = computing.wait_for(std::chrono::seconds(10));
+  const std::future_status labeling =
+      computing.wait_for(std::chrono::seconds(10));
   Status refused = m_cpu_sp->Resume();
   gate.set_value();
   gpu_thread.join();
@@ -734,23 +760,62 @@ TEST_F(TargetGroupRunControlTest,
   EXPECT_FALSE(m_gpu_sp->IsStoppedForUser());
 }
 
-TEST_F(TargetGroupRunControlTest, ChangePolicyOnlyAtACompleteStop) {
-  ASSERT_TRUE(m_group_sp->SetRunControlEnabled(false).Success());
-  ASSERT_TRUE(m_gpu_sp->Resume().Success());
-  EXPECT_TRUE(m_group_sp->SetRunControlEnabled(true).Fail());
-  EXPECT_FALSE(m_group_sp->IsRunControlEnabled());
-  StopAndPull(*m_gpu_sp);
-  ASSERT_TRUE(m_group_sp->SetRunControlEnabled(true).Success());
+TEST_F(TargetGroupTest, NewGroupsInheritDebuggerDefault) {
+  DebuggerSP debugger_sp = Debugger::CreateInstance();
+  TargetSP cpu_sp = CreateTarget(*debugger_sp);
+  TargetSP unrelated_sp = CreateTarget(*debugger_sp);
+  ASSERT_TRUE(SetSyncMode(*cpu_sp, "enabled").Success());
 
-  ASSERT_TRUE(m_cpu_sp->Resume().Success());
-  EXPECT_TRUE(m_group_sp->SetRunControlEnabled(false).Fail());
-  ExpectResumeRefused(m_gpu_sp->Resume());
+  TargetGroupList &groups = debugger_sp->GetTargetGroupList();
+  std::shared_ptr<TargetGroupCPUAndAccelerators> first =
+      groups.CreateTargetGroup<TargetGroupCPUAndAccelerators>("first");
+  ASSERT_THAT_ERROR(first->AddTarget(cpu_sp, TargetGroup::Role::CPU),
+                    llvm::Succeeded());
+  EXPECT_TRUE(first->IsRunControlEnabled());
+
+  // An ungrouped target changes the default only for future groups.
+  ASSERT_TRUE(SetSyncMode(*unrelated_sp, "disabled").Success());
+  std::shared_ptr<TargetGroupCPUAndAccelerators> second =
+      groups.CreateTargetGroup<TargetGroupCPUAndAccelerators>("second");
+  ASSERT_THAT_ERROR(second->AddTarget(unrelated_sp, TargetGroup::Role::CPU),
+                    llvm::Succeeded());
+  EXPECT_TRUE(first->IsRunControlEnabled());
+  EXPECT_FALSE(second->IsRunControlEnabled());
+  EXPECT_NE(GetSyncSetting(*cpu_sp), GetSyncSetting(*unrelated_sp));
+}
+
+TEST_F(TargetGroupRunControlTest, MembersShareOneSetting) {
+  OptionValueSP setting_sp = GetSyncSetting(*m_cpu_target_sp);
+  ASSERT_TRUE(setting_sp);
+  EXPECT_EQ(setting_sp, GetSyncSetting(*m_gpu_target_sp));
+  std::shared_ptr<GroupMemberProcess> second_gpu = AddAccelerator();
+  EXPECT_EQ(setting_sp, GetSyncSetting(second_gpu->GetTarget()));
+  ASSERT_TRUE(SetSyncMode(*m_gpu_target_sp, "disabled").Success());
+  EXPECT_FALSE(m_group_sp->IsRunControlEnabled());
+
+  EXPECT_TRUE(m_group_sp->RemoveTarget(m_gpu_target_sp));
+  EXPECT_NE(setting_sp, GetSyncSetting(*m_gpu_target_sp));
+}
+
+TEST_F(TargetGroupRunControlTest, PolicyChangesApplyToTheNextResume) {
+  // Enabling synchronization doesn't take over an independent run.
+  ASSERT_TRUE(SetSyncMode(*m_gpu_target_sp, "disabled").Success());
+  ASSERT_TRUE(m_gpu_sp->Resume().Success());
+  ASSERT_TRUE(SetSyncMode(*m_cpu_target_sp, "enabled").Success());
+  ExpectResumeRefused(m_cpu_sp->Resume());
   StopAndPull(*m_gpu_sp);
-  EXPECT_TRUE(WasInterrupted(*m_cpu_sp));
-  EXPECT_TRUE(m_group_sp->SetRunControlEnabled(false).Fail());
-  EXPECT_TRUE(m_group_sp->IsRunControlEnabled());
+  EXPECT_FALSE(WasInterrupted(*m_cpu_sp));
+
+  // Disabling it doesn't abandon the running CPU when the GPU stops.
+  ASSERT_TRUE(m_cpu_sp->Resume().Success());
+  ASSERT_TRUE(SetSyncMode(*m_gpu_target_sp, "disabled").Success());
+  StopAndPull(*m_gpu_sp);
+  ASSERT_TRUE(WasInterrupted(*m_cpu_sp));
+  ExpectResumeRefused(m_gpu_sp->Resume());
   StopAndPull(*m_cpu_sp, /*interrupted=*/true);
-  ASSERT_TRUE(m_group_sp->SetRunControlEnabled(false).Success());
+
+  ASSERT_TRUE(m_gpu_sp->Resume().Success());
+  EXPECT_EQ(1, m_cpu_sp->resume_count);
 }
 
 TEST_F(TargetGroupRunControlTest, GroupInterruptSentOnceToEveryRunningMember) {
@@ -762,8 +827,10 @@ TEST_F(TargetGroupRunControlTest, GroupInterruptSentOnceToEveryRunningMember) {
   EXPECT_FALSE(WasInterrupted(*m_gpu_sp));
   EXPECT_FALSE(WasInterrupted(*m_cpu_sp));
 
-  auto cpu_thread = AddThread(*m_cpu_sp, "SIGSTOP");
-  auto gpu_thread = AddThread(*m_gpu_sp, "SIGSTOP");
+  std::shared_ptr<GroupMemberThread> cpu_thread =
+      AddThread(*m_cpu_sp, "SIGSTOP");
+  std::shared_ptr<GroupMemberThread> gpu_thread =
+      AddThread(*m_gpu_sp, "SIGSTOP");
   StopAndPull(*m_cpu_sp, /*interrupted=*/true);
   StopAndPull(*m_gpu_sp, /*interrupted=*/true);
   EXPECT_EQ(eStopReasonTargetSync, cpu_thread->GetStopReason());
@@ -773,14 +840,15 @@ TEST_F(TargetGroupRunControlTest, GroupInterruptSentOnceToEveryRunningMember) {
 
 TEST_F(TargetGroupRunControlTest, BreakpointWinsAfterGroupInterruptRequest) {
   ASSERT_TRUE(m_gpu_sp->Resume().Success());
-  auto cpu_thread = AddThread(*m_cpu_sp, "SIGSTOP");
+  std::shared_ptr<GroupMemberThread> cpu_thread =
+      AddThread(*m_cpu_sp, "SIGSTOP");
   StopAndPull(*m_gpu_sp);
   ASSERT_TRUE(WasInterrupted(*m_cpu_sp));
 
   // The CPU hit a breakpoint before the interrupt took effect. The event
   // records the request, while StopInfo records the actual breakpoint.
   m_cpu_sp->DeliverStop(/*interrupted=*/true);
-  auto breakpoint =
+  StopInfoSP breakpoint =
       StopInfo::CreateStopReasonWithBreakpointSiteID(*cpu_thread, 42);
   cpu_thread->PresetStopInfo(breakpoint);
   PullStop(*m_cpu_sp);
@@ -792,7 +860,7 @@ TEST_F(TargetGroupRunControlTest, BreakpointWinsAfterGroupInterruptRequest) {
 
 TEST_F(TargetGroupRunControlTest, PeerThatLeavesTheGroupNoLongerBlocksResume) {
   // The group can resume once the only GPU still running leaves it.
-  auto second_gpu_sp = AddAccelerator();
+  std::shared_ptr<GroupMemberProcess> second_gpu_sp = AddAccelerator();
   ASSERT_TRUE(m_cpu_sp->Resume().Success());
   StopAndPull(*m_cpu_sp);
   ASSERT_TRUE(WasInterrupted(*second_gpu_sp));
@@ -805,9 +873,10 @@ TEST_F(TargetGroupRunControlTest, PeerThatLeavesTheGroupNoLongerBlocksResume) {
 TEST_F(TargetGroupRunControlTest, PeerThatStopsOnItsOwnKeepsItsStopReason) {
   // An independent SIGSTOP looks like an interrupt. Its event was already
   // queued when the group asked the second GPU to stop.
-  auto second_gpu_sp = AddAccelerator();
+  std::shared_ptr<GroupMemberProcess> second_gpu_sp = AddAccelerator();
   ASSERT_TRUE(m_cpu_sp->Resume().Success());
-  auto thread_sp = AddThread(*second_gpu_sp, "SIGSTOP");
+  std::shared_ptr<GroupMemberThread> thread_sp =
+      AddThread(*second_gpu_sp, "SIGSTOP");
 
   m_gpu_sp->DeliverStop();
   second_gpu_sp->DeliverStop();
@@ -821,6 +890,34 @@ TEST_F(TargetGroupRunControlTest, PeerThatStopsOnItsOwnKeepsItsStopReason) {
   EXPECT_TRUE(m_cpu_sp->Resume().Success());
 }
 
+TEST_F(TargetGroupRunControlTest, StopTimeoutIsFixedWhenTheGroupStops) {
+  // The GPU's interrupt timeout expires immediately. Give the group longer
+  // to receive its public stop, then clear the override during that wait.
+  SetInterruptTimeout(*m_gpu_sp, "0");
+  ExecutionContext context(m_gpu_target_sp, /*get_process=*/false);
+  ASSERT_TRUE(m_debugger_sp
+                  ->SetPropertyValue(&context, eVarSetOperationAssign,
+                                     "target-group.stop-timeout", "60")
+                  .Success());
+  ASSERT_TRUE(m_cpu_sp->Resume().Success());
+  StopAndPull(*m_cpu_sp);
+  ASSERT_TRUE(WasInterrupted(*m_gpu_sp));
+  ASSERT_TRUE(m_debugger_sp
+                  ->SetPropertyValue(&context, eVarSetOperationClear,
+                                     "target-group.stop-timeout", "")
+                  .Success());
+  ExpectResumeRefused(m_cpu_sp->Resume());
+  StopAndPull(*m_gpu_sp, /*interrupted=*/true);
+
+  // The next group stop uses the GPU's interrupt timeout again.
+  ASSERT_TRUE(m_cpu_sp->Resume().Success());
+  StopAndPull(*m_cpu_sp);
+  ASSERT_TRUE(WasInterrupted(*m_gpu_sp));
+  Status error = m_cpu_sp->Resume();
+  ASSERT_TRUE(error.Fail());
+  EXPECT_TRUE(llvm::StringRef(error.AsCString()).contains("timed out"));
+}
+
 TEST_F(TargetGroupRunControlTest, TimeoutStillAcceptsLateStop) {
   SetInterruptTimeout(*m_gpu_sp, "0");
   ASSERT_TRUE(m_cpu_sp->Resume().Success());
@@ -832,12 +929,14 @@ TEST_F(TargetGroupRunControlTest, TimeoutStillAcceptsLateStop) {
     Status error = m_cpu_sp->Resume();
     ASSERT_TRUE(error.Fail());
     EXPECT_TRUE(llvm::StringRef(error.AsCString()).contains("target #1"));
-    EXPECT_TRUE(llvm::StringRef(error.AsCString()).contains("synchronize"));
+    EXPECT_TRUE(
+        llvm::StringRef(error.AsCString())
+            .contains("settings set target-group.sync-enabled disabled"));
     EXPECT_EQ(1, m_cpu_sp->resume_count);
     EXPECT_FALSE(WasInterrupted(*m_gpu_sp));
   }
 
-  auto thread = AddThread(*m_gpu_sp, "SIGSTOP");
+  std::shared_ptr<GroupMemberThread> thread = AddThread(*m_gpu_sp, "SIGSTOP");
   StopAndPull(*m_gpu_sp, /*interrupted=*/true);
   EXPECT_EQ(eStopReasonTargetSync, thread->GetStopReason());
   EXPECT_FALSE(WasInterrupted(*m_cpu_sp));
@@ -852,7 +951,7 @@ TEST_F(TargetGroupRunControlTest, DisableAfterTimeoutLeavesPeersAlone) {
   ASSERT_TRUE(WasInterrupted(*m_gpu_sp));
   ASSERT_TRUE(m_cpu_sp->Resume().Fail());
 
-  ASSERT_TRUE(m_group_sp->SetRunControlEnabled(false).Success());
+  ASSERT_TRUE(SetSyncMode(*m_gpu_target_sp, "disabled").Success());
   EXPECT_EQ(1, m_cpu_sp->resume_count);
   ASSERT_TRUE(m_cpu_sp->Resume().Success());
   StopAndPull(*m_gpu_sp, /*interrupted=*/true);
@@ -860,7 +959,7 @@ TEST_F(TargetGroupRunControlTest, DisableAfterTimeoutLeavesPeersAlone) {
 }
 
 TEST_F(TargetGroupRunControlTest, FailedPeerStopsEarlierStartsAndSkipsCPU) {
-  auto second_gpu = AddAccelerator();
+  std::shared_ptr<GroupMemberProcess> second_gpu = AddAccelerator();
   second_gpu->fail_resume = true;
   Status error = m_cpu_sp->Resume();
   ASSERT_TRUE(error.Fail());
@@ -879,8 +978,8 @@ TEST_F(TargetGroupRunControlTest, FailedPeerStopsEarlierStartsAndSkipsCPU) {
 }
 
 TEST_F(TargetGroupRunControlTest, FailedPeerPreservesStepThatAlreadyStarted) {
-  auto thread = AddThread(*m_gpu_sp, "SIGSTOP");
-  auto plan = QueueStep(*thread);
+  std::shared_ptr<GroupMemberThread> thread = AddThread(*m_gpu_sp, "SIGSTOP");
+  ThreadPlanSP plan = QueueStep(*thread);
   ASSERT_TRUE(plan);
   m_cpu_sp->fail_resume = true;
   ASSERT_TRUE(m_gpu_sp->Resume().Fail());
@@ -890,8 +989,8 @@ TEST_F(TargetGroupRunControlTest, FailedPeerPreservesStepThatAlreadyStarted) {
 }
 
 TEST_F(TargetGroupRunControlTest, FailedPeerPreservesStepAtANewStop) {
-  auto thread = AddThread(*m_gpu_sp, "SIGSTOP");
-  auto plan = QueueStep(*thread);
+  std::shared_ptr<GroupMemberThread> thread = AddThread(*m_gpu_sp, "SIGSTOP");
+  ThreadPlanSP plan = QueueStep(*thread);
   ASSERT_TRUE(plan);
   // By the time the CPU fails, the GPU has already released its run lock.
   m_cpu_sp->AddPreResumeAction(
@@ -910,13 +1009,14 @@ TEST_F(TargetGroupRunControlTest, FailedPeerPreservesStepAtANewStop) {
 TEST_F(TargetGroupRunControlTest, EarlyGPUStopInterruptsCPUAfterItStarts) {
   // The first GPU stops before the CPU starts. An interrupt sent to
   // the CPU at that point would be lost.
-  auto second_gpu = AddAccelerator();
+  std::shared_ptr<GroupMemberProcess> second_gpu = AddAccelerator();
   std::promise<void> gate;
-  auto resuming = second_gpu->resuming.get_future();
+  std::future<void> resuming = second_gpu->resuming.get_future();
   second_gpu->resume_gate = gate.get_future();
   Status error;
   std::thread resume_thread([&] { error = m_cpu_sp->Resume(); });
-  const auto starting = resuming.wait_for(std::chrono::seconds(10));
+  const std::future_status starting =
+      resuming.wait_for(std::chrono::seconds(10));
   if (starting == std::future_status::ready) {
     EXPECT_EQ(eStateStopped, second_gpu->GetPublicState());
     EXPECT_FALSE(second_gpu->IsStoppedForUser());
@@ -966,7 +1066,7 @@ TEST_F(TargetGroupRunControlTest, CannotStartOnlyTheReadyMembers) {
 }
 
 TEST_F(TargetGroupRunControlTest, FailedCPUStopsAllRunningAccelerators) {
-  auto second_gpu = AddAccelerator();
+  std::shared_ptr<GroupMemberProcess> second_gpu = AddAccelerator();
   m_cpu_sp->fail_resume = true;
   Status error = m_cpu_sp->Resume();
   EXPECT_STREQ("the process does not resume", error.AsCString());

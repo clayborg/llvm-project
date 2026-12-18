@@ -1358,8 +1358,10 @@ void Process::SetPublicState(StateType new_state, bool restarted) {
 }
 
 Status Process::Resume() {
-  if (std::optional<Status> status = TargetGroupWithRunControl::Resume(*this))
-    return std::move(*status);
+  std::shared_ptr<TargetGroupWithRunControl> group_sp =
+      GetTarget().GetFirstTargetGroupOfType<TargetGroupWithRunControl>();
+  if (group_sp)
+    return group_sp->Resume(*this);
   return ResumeSingleProcess();
 }
 

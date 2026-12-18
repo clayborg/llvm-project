@@ -94,19 +94,36 @@ private:
   std::vector<Entry> m_entries;
 };
 
-/// Coordinate asynchronous stops and resumes across the group's processes.
+/// Coordinate asynchronous Continue and Step through public process events.
 ///
-/// A resume succeeds when every member accepts its request. A GPU can hit
-/// a breakpoint before the CPU even starts, so we don't require all members
-/// to be running at once or wait for public running events.
+/// The group has no thread of its own. The primary listener that removes a
+/// stopped event calls ProcessEventData::DoOnRemoval(). If stop actions
+/// leave the process stopped, PublishUserStop() calls ProcessDidStop().
+/// The same listener may need to deliver the next stop, so blocking here
+/// would prevent the group from ever finishing.
 ///
-/// The first public stop interrupts the other members. Before the next
-/// resume, every live member must finish publishing its stop, whatever the
-/// reason. Only stops need a group deadline because a peer's stop event
-/// can still be queued after the peer has stopped.
+/// For example, a GPU breakpoint stops a running CPU in two listener calls.
 ///
-/// Return to the listener after sending interrupts so it can deliver those
-/// events. Synchronous resumes and internal operations stay process-local.
+/// \verbatim
+/// Primary listener                         CPU private state thread
+///   Remove GPU stop (group Running)
+///     ProcessDidStop(GPU)
+///       StopGroup() -> Stopping
+///       InterruptSingleProcess() --------> HaltPrivate()
+///   Return GPU event
+///
+///   Remove CPU stop <--------------------- Broadcast CPU stop event
+///     ProcessDidStop(CPU)
+///       FinishStopIfReady() -> Stopped
+///   Return CPU event
+/// \endverbatim
+///
+/// If the CPU stop is missing, Continue and Step check the deadline.
+///
+/// - Before timeout, LLDB refuses to resume either process.
+/// - At timeout, nothing happens. A late stop still counts.
+/// - After timeout, LLDB names the late target and refuses a group resume.
+///   Wait for the stop or disable synchronization to resume one process.
 class TargetGroupWithRunControl
     : public llvm::RTTIExtends<TargetGroupWithRunControl, TargetGroup> {
   using Base = llvm::RTTIExtends<TargetGroupWithRunControl, TargetGroup>;
@@ -114,24 +131,43 @@ class TargetGroupWithRunControl
 public:
   static char ID;
 
+  /// Whether the next resume should start all members.
   bool IsRunControlEnabled() const;
 
-  /// Change the policy at a complete stop. After an interrupt timeout the
-  /// user can also disable synchronization to control members independently.
-  Status SetRunControlEnabled(bool enabled);
+  /// Set the server plug-in's preference for target-group.sync-enabled auto.
+  void SetDefaultSyncEnabled(bool enabled);
 
-  /// Report a final public stop. An interrupt request can race a breakpoint,
-  /// so \p interrupted alone cannot tell us why the process stopped.
+  /// Create the debugger's defaults for groups formed later.
+  static lldb::OptionValuePropertiesSP CreateDefaultSettings();
+
+  /// A peer's own breakpoint counts as a stop and keeps its reason, even
+  /// when \p interrupted is true. No separate group event is sent.
   static void ProcessDidStop(Process &process, bool interrupted);
 
   /// Retry an interrupt that a breakpoint condition may have consumed.
   static void ProcessDidRestart(Process &process);
 
-  /// Return true if the group handled the asynchronous interrupt.
+  /// A user interrupt can also start a group stop. Return true if handled.
   static bool HandleInterrupt(Process &process);
 
-  /// Return std::nullopt if the caller should resume this process alone.
-  static std::optional<Status> Resume(Process &process);
+  /// Resume \p process and, when synchronized, its peers in dependency order.
+  /// A private state thread resumes only \p process.
+  ///
+  /// All live members must finish publishing their stops before a group
+  /// resume. Success means each member accepted its resume request. The
+  /// group never waits for public running events.
+  ///
+  /// Suppose GPU 1 has resumed, GPU 2 is starting, and the CPU is next.
+  ///
+  /// - **GPU 1 hits a breakpoint.** An immediate interrupt would miss the
+  ///   CPU. Finish starting GPU 2 and the CPU, then interrupt both and
+  ///   return success.
+  /// - **GPU 2 fails or times out.** Leave the CPU stopped, interrupt GPU 1
+  ///   if still running, and return GPU 2's error.
+  ///
+  /// Each process handles its own resume timeout. In both cases, Resume()
+  /// returns without waiting for the resulting stop events.
+  Status Resume(Process &process);
 
 protected:
   TargetGroupWithRunControl(TargetGroupList &group_list,
@@ -141,6 +177,13 @@ protected:
   virtual std::vector<lldb::ProcessSP> GetResumeOrder() const = 0;
 
 private:
+  friend class TargetGroupList;
+  class TargetGroupOptionValueProperties;
+
+  /// Install callbacks once the group has a shared owner.
+  void InitializeSettings(Debugger &debugger);
+  void SettingsChanged();
+
   enum class State { Stopped, Resuming, Running, Stopping };
 
   struct GroupStop {
@@ -151,15 +194,24 @@ private:
         std::nullopt;
   };
 
-  /// Reserve the group before starting the first process.
-  Status TryBeginResume(llvm::ArrayRef<lldb::ProcessSP> members);
+  /// Only a synchronized run owns process events, even if the user has
+  /// changed the setting for the next resume.
+  bool IsActive() const;
+  static std::shared_ptr<TargetGroupWithRunControl>
+  GetActiveGroup(Process &process);
+
+  /// Check the previous stop and reserve the group for a synchronized run.
+  Status TryBeginResume(llvm::ArrayRef<lldb::ProcessSP> members,
+                        bool synchronize);
 
   /// Record the first request. If a GPU stops before the CPU starts,
   /// defer the interrupts until the resume loop finishes.
   void RequestStop(std::unique_lock<std::mutex> &lock, Process &process,
                    llvm::ArrayRef<lldb::ProcessSP> members);
 
-  /// Send the interrupts once all starts have been issued.
+  /// Send interrupts after the resume loop and set the deadline after the
+  /// last send. A zero target-group.stop-timeout uses the longest interrupt
+  /// timeout among outstanding peers.
   void StopGroup(std::unique_lock<std::mutex> &lock,
                  llvm::ArrayRef<lldb::ProcessSP> members);
 
@@ -171,20 +223,26 @@ private:
   // Never call a process plug-in or change a stop reason under this lock.
   mutable std::mutex m_run_mutex;
 
-  /// Controls whether we enable group synchronization so the group's processes
-  /// stop and resume together.
-  bool m_enabled = false;
+  /// All members share one settings collection. Callbacks copy changes
+  /// under m_run_mutex so event handlers never read a setting during a write.
+  lldb::OptionValuePropertiesSP m_settings_sp;
+  /// An explicit user setting overrides the server plug-in's default.
+  /// In auto mode the override is unset.
+  std::optional<bool> m_sync_enabled;
+  bool m_default_sync_enabled = false;
+  std::chrono::seconds m_stop_timeout{0};
 
   /// Tracks the group's execution phase. While resuming, defer interrupts
   /// until the resume loop finishes so they reach newly started peers.
   State m_state = State::Stopped;
 
-  /// Records the initiating target and deadline for a pending group stop.
-  /// Keep the request after a timeout so a late reply still counts.
+  /// Identifies the target that requested a stop and the deadline for peers.
+  /// This can hold an early stop during Resuming. It never tracks resumes.
   std::optional<GroupStop> m_stop;
 };
 
-/// A CPU followed by its accelerators. Resume the accelerators first.
+/// A group that accepts a CPU target as its first member, followed by
+/// accelerator targets.
 class TargetGroupCPUAndAccelerators final
     : public llvm::RTTIExtends<TargetGroupCPUAndAccelerators,
                                TargetGroupWithRunControl> {

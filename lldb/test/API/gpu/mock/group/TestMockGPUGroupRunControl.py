@@ -17,19 +17,22 @@ MODE_FALSE_CONDITION = 3
 class TestMockGPUGroupRunControl(GpuTestCaseBase):
     NO_DEBUG_INFO_TESTCASE = True
 
-    def run_to_host_breakpoint(self, mode, multi_thread=False):
-        """Wait for both targets to stop before enabling synchronization."""
+    def run_to_host_breakpoint(self, mode, multi_thread=False, plugin_sync=False):
+        """Enable synchronization through the plug-in or an explicit setting."""
         self.build()
         # lldb-server inherits these flags when the host launches.
         flags = {"LLDB_MOCK_GPU_SYNCHRONOUS_CONNECT": "1"}
         if multi_thread:
             flags["LLDB_MOCK_GPU_MULTI_THREAD"] = "1"
+        if plugin_sync:
+            flags["LLDB_MOCK_GPU_TARGET_GROUP_SYNC"] = "1"
         with patch.dict(os.environ, flags):
             target, process, thread, bkpt = lldbutil.run_to_name_breakpoint(
                 self, "host_breakpoint"
             )
         self.assertTrue(self.gpu_target, "the plug-in connected its GPU target")
-        self.runCmd("target groups synchronize 0 true")
+        if not plugin_sync:
+            self.runCmd("settings set target-group.sync-enabled enabled")
         self.set_global(target, "g_mode", mode)
         self.dbg.SetAsync(True)
         self.addTearDownHook(lambda: self.dbg.SetAsync(False))
@@ -150,29 +153,39 @@ class TestMockGPUGroupRunControl(GpuTestCaseBase):
         self.assertEqual(gpu_process.GetStopID() - gpu_stop_id, 1)
 
     def test_policy_belongs_to_group(self):
-        """Changing synchronization from the GPU affects the entire group."""
-        _, cpu, _, _ = self.run_to_host_breakpoint(MODE_BREAKPOINT)
+        """Override the GPU plug-in's preference and clear it from the CPU."""
+        target, cpu, _, _ = self.run_to_host_breakpoint(
+            MODE_BREAKPOINT, plugin_sync=True
+        )
         gpu = self.gpu_process
         self.select_gpu()
         self.expect("target groups list", substrs=["synchronization on"])
-        self.runCmd("target groups synchronize 0 false")
+        self.expect(
+            "settings show target-group.sync-enabled",
+            substrs=["target-group.sync-enabled (enum) = auto"],
+        )
+        self.runCmd("settings set target-group.sync-enabled disabled")
+        self.runCmd("settings set target-group.stop-timeout 8")
         self.select_cpu()
         self.expect("target groups list", substrs=["synchronization off"])
+        self.expect("settings show target-group.sync-enabled", substrs=["= disabled"])
+        self.expect("settings show target-group.stop-timeout", substrs=["= 8"])
         self.expect(
-            "target groups synchronize 0 maybe",
+            "settings set target-group.sync-enabled maybe",
             error=True,
-            substrs=["expected a boolean"],
-        )
-        self.expect(
-            "target groups synchronize 1 true",
-            error=True,
-            substrs=["invalid group index"],
+            substrs=["invalid enumeration value"],
         )
         gpu_stop_id = gpu.GetStopID()
         self.assertSuccess(cpu.Continue())
         self.pull_stops([cpu])
         self.assertState(gpu.GetState(), lldb.eStateStopped)
         self.assertEqual(gpu.GetStopID(), gpu_stop_id)
+        self.runCmd("settings clear target-group.sync-enabled")
+        self.select_gpu()
+        self.expect("settings show target-group.sync-enabled", substrs=["= auto"])
+        self.expect("target groups list", substrs=["synchronization on"])
+        self.continue_to_group_stop(cpu, gpu)
+        self.assert_target_sync(gpu, target)
 
     def test_continue_waits_for_gpu_stop(self):
         """Refuse Continue until the listener delivers the GPU stop."""
@@ -197,12 +210,19 @@ class TestMockGPUGroupRunControl(GpuTestCaseBase):
             ):
                 break
         self.assertEqual(bp.GetHitCount(), 2)
+        # Only the CPU event has been removed. A settings change must not
+        # release the CPU while the GPU stop is still in the listener queue.
+        self.runCmd("settings set target-group.sync-enabled disabled")
+        self.expect("settings show target-group.sync-enabled", substrs=["= disabled"])
         error = cpu.Continue()
         self.assertTrue(error.Fail())
         self.assertIn("cannot resume", error.GetCString())
         self.assertEqual(bp.GetHitCount(), 2)
         self.pull_stops([gpu])
-        self.continue_to_group_stop(cpu, gpu)
+        gpu_stop_id = gpu.GetStopID()
+        self.assertSuccess(cpu.Continue())
+        self.pull_stops([cpu])
+        self.assertEqual(gpu.GetStopID(), gpu_stop_id)
         self.assertEqual(bp.GetHitCount(), 3)
         self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonBreakpoint)
 

@@ -819,8 +819,8 @@ static bool LooksInterrupted(Thread &thread, StopInfo &info, uint64_t sigstop,
 
 void ThreadList::SetTargetSyncStopInfo(const TargetSP &sync_target_sp) {
   const UnixSignalsSP &signals_sp = m_process.GetUnixSignals();
-  const auto sigstop = signals_sp->GetSignalNumberFromName("SIGSTOP");
-  const auto sigint = signals_sp->GetSignalNumberFromName("SIGINT");
+  const int32_t sigstop = signals_sp->GetSignalNumberFromName("SIGSTOP");
+  const int32_t sigint = signals_sp->GetSignalNumberFromName("SIGINT");
 
   // Check every thread before changing any stop reason.
   std::lock_guard<std::recursive_mutex> guard(GetMutex());

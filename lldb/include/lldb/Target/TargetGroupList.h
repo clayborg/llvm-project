@@ -56,6 +56,8 @@ public:
                   "GroupT must derive from TargetGroup");
     auto group_sp = std::shared_ptr<GroupT>(
         new GroupT(*this, description, std::forward<Args>(args)...));
+    if constexpr (std::is_base_of_v<TargetGroupWithRunControl, GroupT>)
+      group_sp->InitializeSettings(m_debugger);
     std::lock_guard<std::recursive_mutex> guard(*m_mutex);
     m_groups.push_back(group_sp);
     return group_sp;
