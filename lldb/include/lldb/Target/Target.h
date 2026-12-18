@@ -1227,10 +1227,10 @@ public:
                             bool *did_read_live_memory = nullptr);
 
   /// Read memory at \a addr, in its address space and as its thread sees it.
-  /// An address an Address can name, one in the default address space or in a
-  /// section loaded in another address space, is read as that Address above,
-  /// file cache included. Any other address, such as one in AMDGPU private or
-  /// local memory, is read from the process.
+  /// An address in the default address space is read as an Address above,
+  /// with or without a process. An address in another address space needs a
+  /// process: in a section loaded there it is read as that section's Address,
+  /// file cache included, and anywhere else from the process.
   size_t ReadMemory(const ProcessAddress &addr, void *dst, size_t dst_len,
                     Status &error, bool force_live_memory = false);
 
@@ -1363,6 +1363,9 @@ public:
 
   bool ResolveFileAddress(lldb::addr_t load_addr, Address &so_addr);
 
+  /// Resolve \a load_addr to the section loaded at it in its address space.
+  /// An address in a thread specific address space of the process resolves
+  /// only with a thread.
   bool ResolveLoadAddress(const ProcessAddress &load_addr, Address &so_addr,
                           uint32_t stop_id = SectionLoadHistory::eStopIDNow,
                           bool allow_section_end = false);

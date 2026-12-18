@@ -2137,10 +2137,13 @@ TEST_F(MemoryTest, TestUncachedReadServedInPieces) {
 class AddressSpaceProcess : public Process {
 public:
   static constexpr lldb::addr_space_t g_addr_space = 1;
+  static constexpr lldb::addr_space_t g_thread_addr_space = 2;
 
   AddressSpaceProcess(lldb::TargetSP target_sp, lldb::ListenerSP listener_sp)
       : Process(target_sp, listener_sp) {
     m_address_spaces.push_back({"other", g_addr_space});
+    m_address_spaces.push_back(
+        {"thread", g_thread_addr_space, /*is_thread_specific=*/true});
   }
 
   size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
@@ -2296,6 +2299,80 @@ TEST_F(MemoryTest, TestReadSectionDataInSectionAddressSpace) {
   ASSERT_EQ(test.process_sp->m_reads.size(), 2u);
   EXPECT_EQ(test.process_sp->m_reads[0], test.load_addr + 0x10);
   EXPECT_EQ(test.process_sp->m_reads[1], test.load_addr);
+}
+
+// Test that an address in a thread specific address space resolves to a loaded
+// section only with a thread, and that any other address space ignores the
+// thread.
+TEST_F(MemoryTest, TestResolveLoadAddressThreadSpecificAddressSpace) {
+  AddressSpaceTestTarget test;
+  ASSERT_TRUE(test.process_sp);
+  SectionSP thread_section_sp = std::make_shared<Section>(
+      test.module_sp, test.obj_file_sp.get(), /*sect_id=*/2,
+      ConstString("thread"), eSectionTypeData, /*file_vm_addr=*/0,
+      /*vm_size=*/0x100, /*file_offset=*/0, /*file_size=*/0x100,
+      /*log2align=*/0, /*flags=*/0);
+  const lldb::addr_space_t thread_space =
+      AddressSpaceProcess::g_thread_addr_space;
+  test.target_sp->SetSectionLoadAddress(thread_section_sp,
+                                        ProcessAddress(0x2000, thread_space));
+
+  // Not thread specific: resolves with or without a thread.
+  const ProcessAddress addr = test.load_addr + 0x10;
+  for (std::optional<lldb::tid_t> tid :
+       {std::optional<lldb::tid_t>(), std::optional<lldb::tid_t>(7)}) {
+    Address so_addr;
+    EXPECT_TRUE(test.target_sp->ResolveLoadAddress(
+        ProcessAddress(addr.GetValue(), addr.GetAddressSpace(), tid), so_addr));
+    EXPECT_EQ(so_addr.GetSection(), test.section_sp);
+    EXPECT_EQ(so_addr.GetOffset(), 0x10u);
+  }
+
+  // Thread specific: resolves only with a thread.
+  Address so_addr;
+  EXPECT_FALSE(test.target_sp->ResolveLoadAddress(
+      ProcessAddress(0x2010, thread_space), so_addr));
+  EXPECT_FALSE(so_addr.IsValid());
+  EXPECT_TRUE(test.target_sp->ResolveLoadAddress(
+      ProcessAddress(0x2010, thread_space, /*tid=*/7), so_addr));
+  EXPECT_EQ(so_addr.GetSection(), thread_section_sp);
+  EXPECT_EQ(so_addr.GetOffset(), 0x10u);
+}
+
+// Test that Target::ReadMemory() reads an address in the default address space
+// as an Address, an address in a section loaded in another address space
+// through that section, and any other address from the process, which another
+// address space needs.
+TEST_F(MemoryTest, TestReadMemoryAtProcessAddress) {
+  AddressSpaceTestTarget test;
+  ASSERT_TRUE(test.process_sp);
+
+  char buf[4] = {};
+  Status error;
+  for (const ProcessAddress &addr :
+       {test.load_addr + 0x10,
+        ProcessAddress(0x9000, AddressSpaceProcess::g_addr_space),
+        ProcessAddress(0x1010)}) {
+    EXPECT_EQ(test.target_sp->ReadMemory(addr, buf, sizeof(buf), error,
+                                         /*force_live_memory=*/true),
+              sizeof(buf));
+    EXPECT_TRUE(error.Success()) << error.AsCString();
+  }
+  ASSERT_EQ(test.process_sp->m_reads.size(), 3u);
+  EXPECT_EQ(test.process_sp->m_reads[0], test.load_addr + 0x10);
+  EXPECT_EQ(test.process_sp->m_reads[1],
+            ProcessAddress(0x9000, AddressSpaceProcess::g_addr_space));
+  EXPECT_EQ(test.process_sp->m_reads[2], ProcessAddress(0x1010));
+
+  // Without a process, another address space can't be read.
+  ArchSpec arch("x86_64-apple-macosx-");
+  TargetSP target_sp = CreateTarget(test.debugger_sp, arch);
+  ASSERT_TRUE(target_sp);
+  EXPECT_EQ(target_sp->ReadMemory(
+                ProcessAddress(0x10, AddressSpaceProcess::g_addr_space), buf,
+                sizeof(buf), error),
+            0u);
+  EXPECT_TRUE(error.Fail());
 }
 
 TEST_F(MemoryTest, TestPointerToLoadAddressApertures) {
