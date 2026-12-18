@@ -3128,9 +3128,12 @@ static CompilerType KeepPointeeAddressSpace(const CompilerType &from,
                                             const CompilerType &type) {
   if (!from.IsPointerType() || !type.IsPointerType())
     return type;
-  lldb::addr_space_t address_space = GetPointeeAddressSpace(from);
+  lldb::addr_space_t address_space =
+      from.GetPointeeType().GetTargetAddressSpace().value_or(
+          LLDB_DEFAULT_ADDRESS_SPACE_ID);
   if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID ||
-      GetPointeeAddressSpace(type) != LLDB_DEFAULT_ADDRESS_SPACE_ID)
+      type.GetPointeeType().GetTargetAddressSpace().value_or(
+          LLDB_DEFAULT_ADDRESS_SPACE_ID) != LLDB_DEFAULT_ADDRESS_SPACE_ID)
     return type;
   llvm::Expected<CompilerType> qualified_or_err =
       type.GetPointeeType().AddAddressSpaceModifier(address_space);
@@ -3142,9 +3145,13 @@ static CompilerType KeepPointeeAddressSpace(const CompilerType &from,
   return qualified_or_err->GetPointerType();
 }
 
-ValueObjectSP ValueObject::Cast(const CompilerType &type) {
-  const CompilerType compiler_type =
-      KeepPointeeAddressSpace(GetCompilerType(), type);
+ValueObjectSP ValueObject::Cast(const CompilerType &compiler_type) {
+  // A pointer cast keeps the address, so it keeps the address space it points
+  // into; the type it casts to then names that address space.
+  CompilerType kept = KeepPointeeAddressSpace(GetCompilerType(), compiler_type);
+  if (kept != compiler_type)
+    return Cast(kept);
+
   // Only allow casts if the original type is equal or larger than the cast
   // type, unless we know this is a load address.  Getting the size wrong for
   // a host side storage could leak lldb memory, so we absolutely want to
