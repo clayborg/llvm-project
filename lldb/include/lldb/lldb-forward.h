@@ -107,6 +107,7 @@ class FuncUnwinders;
 class Function;
 class FunctionCaller;
 class FunctionInfo;
+struct GroupStopRequest;
 class IOHandler;
 class IOObject;
 class IRExecutionUnit;
@@ -364,6 +365,7 @@ typedef std::shared_ptr<lldb_private::File> FileSP;
 typedef std::shared_ptr<lldb_private::FormatEntity::Entry> FormatEntrySP;
 typedef std::shared_ptr<lldb_private::Function> FunctionSP;
 typedef std::shared_ptr<lldb_private::FuncUnwinders> FuncUnwindersSP;
+typedef std::shared_ptr<lldb_private::GroupStopRequest> GroupStopRequestSP;
 typedef std::shared_ptr<lldb_private::InlineFunctionInfo> InlineFunctionInfoSP;
 typedef std::shared_ptr<lldb_private::Instruction> InstructionSP;
 typedef std::shared_ptr<lldb_private::InstrumentationRuntime>

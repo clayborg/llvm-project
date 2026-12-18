@@ -32,8 +32,23 @@ ProcessMockGPU::ProcessMockGPU(lldb::pid_t pid, NativeDelegate &delegate,
   UpdateThreads();
 }
 
+void ProcessMockGPU::ReportStop(ThreadMockGPU &thread, StopReason reason,
+                                uint32_t signo, llvm::StringRef description) {
+  for (NativeThreadProtocol &other : Threads())
+    static_cast<ThreadMockGPU &>(other).SetStopReason(eStopReasonNone);
+  thread.SetStopReason(reason, signo, description);
+  SetCurrentThreadID(thread.GetID());
+}
+
 Status ProcessMockGPU::Resume(const ResumeActionList &resume_actions) {
   std::lock_guard<std::recursive_mutex> guard(m_state_mutex);
+
+  // Lets a test make the first resume fail.
+  if (!m_resume_failed &&
+      llvm::sys::Process::GetEnv("LLDB_MOCK_GPU_FAIL_RESUME")) {
+    m_resume_failed = true;
+    return Status::FromErrorString("the mock GPU process does not resume");
+  }
 
   // Prefer an already active thread, which can stop before anything runs.
   NativeThreadProtocol *activation_thread = nullptr;
@@ -89,13 +104,8 @@ Status ProcessMockGPU::Resume(const ResumeActionList &resume_actions) {
     auto *thread =
         static_cast<ThreadMockGPU *>(GetThreadByID(pending_stop->tid));
     if (thread) {
-      for (NativeThreadProtocol &other : Threads()) {
-        auto &mock_thread = static_cast<ThreadMockGPU &>(other);
-        mock_thread.m_stop_info = {};
-        mock_thread.m_stop_info.reason = eStopReasonNone;
-      }
-      thread->m_stop_info.reason = eStopReasonTrace;
-      thread->m_stop_info.signo = SIGTRAP;
+      StopReason reason = eStopReasonTrace;
+      uint32_t signo = SIGTRAP;
       if (pending_stop->pc_after_step) {
         if (Status error = thread->GetRegisterContext().SetPC(
                 *pending_stop->pc_after_step);
@@ -103,13 +113,13 @@ Status ProcessMockGPU::Resume(const ResumeActionList &resume_actions) {
           Log *log = GetLog(GDBRLog::Plugin);
           LLDB_LOG_ERROR(log, error.ToError(),
                          "could not advance mock GPU thread PC: {0}");
-          thread->m_stop_info.reason = eStopReasonSignal;
-          thread->m_stop_info.signo = SIGSTOP;
+          reason = eStopReasonSignal;
+          signo = SIGSTOP;
         }
       } else {
         thread->SetIsActive(true);
       }
-      SetCurrentThreadID(pending_stop->tid);
+      ReportStop(*thread, reason, signo);
     }
     SetState(eStateStopped, true);
   };
@@ -120,6 +130,19 @@ Status ProcessMockGPU::Resume(const ResumeActionList &resume_actions) {
 
   SetState(eStateRunning, true);
   return Status();
+}
+
+void ProcessMockGPU::StopWith(StopReason reason, uint32_t signo,
+                              llvm::StringRef description) {
+  std::lock_guard<std::recursive_mutex> guard(m_state_mutex);
+  if (GetState() != eStateRunning)
+    return;
+  auto *thread = static_cast<ThreadMockGPU *>(GetCurrentThread());
+  if (!thread)
+    thread = static_cast<ThreadMockGPU *>(GetThreadAtIndex(0));
+  if (thread)
+    ReportStop(*thread, reason, signo, description);
+  Halt();
 }
 
 Status ProcessMockGPU::Halt() {
@@ -158,7 +181,14 @@ Status ProcessMockGPU::Signal(int signo) {
 ///
 /// \return
 ///     Returns an error object.
-Status ProcessMockGPU::Interrupt() { return Halt(); }
+Status ProcessMockGPU::Interrupt() {
+  // Report the interrupt as SIGSTOP, as a native process does, so that the
+  // client can tell it from a stop of the GPU's own. Interrupting a GPU that
+  // has already stopped succeeds and does nothing, deliberately: the client
+  // relies on that when its interrupt races a stop.
+  StopWith(eStopReasonSignal, SIGSTOP);
+  return Status();
+}
 
 Status ProcessMockGPU::Kill() { return Status(); }
 
