@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 #include "Plugins/Process/elf-core/ThreadElfCore.h"
 #include "Plugins/Platform/Linux/PlatformLinux.h"
+#include "Plugins/Process/Utility/ELFLinuxCoreNotes.h"
 #include "TestingSupport/TestUtilities.h"
 #include "lldb/Core/Debugger.h"
 #include "lldb/Host/FileSystem.h"

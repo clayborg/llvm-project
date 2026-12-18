@@ -4,6 +4,7 @@ set_property(DIRECTORY PROPERTY LLDB_PLUGIN_KIND ProcessUtility)
 # Set up source files list
 set(PROCESS_UTILITY_SOURCES
   AuxVector.cpp
+  ELFLinuxCoreNotes.cpp
   FreeBSDSignals.cpp
   GDBRemoteSignals.cpp
   HistoryThread.cpp
