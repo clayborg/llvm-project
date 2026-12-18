@@ -16,6 +16,7 @@
 #include "Plugins/Process/gdb-remote/ProcessGDBRemoteLog.h"
 #include "lldb/Utility/AmdDbgApiUtils.h"
 #include "lldb/Utility/Log.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/Error.h"
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <cassert>
@@ -23,6 +24,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace lldb_private {
 namespace lldb_server {
@@ -91,6 +93,40 @@ AmdDbgApiDispatchInfoKindToString(amd_dbgapi_dispatch_info_t info_kind) {
   }
   assert(false && "unhandled amd_dbgapi_dispatch_info_t value");
 }
+
+// A halted ROCr loader owns one update until the client finishes its
+// breakpoint writes. Only the matching resume event releases the host.
+struct PendingLoader {
+  lldb::pid_t pid;
+  amd_dbgapi_breakpoint_id_t breakpoint;
+  amd_dbgapi_client_thread_id_t owner;
+  amd_dbgapi_event_id_t update = AMD_DBGAPI_EVENT_NONE;
+  bool awaiting_resume = false;
+
+  bool Defer(amd_dbgapi_event_id_t id, amd_dbgapi_event_kind_t kind) {
+    if (kind != AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED ||
+        update.handle || awaiting_resume)
+      return false;
+    update = id;
+    return true;
+  }
+
+  llvm::Error AcknowledgeUpdate(
+      llvm::function_ref<llvm::Error(amd_dbgapi_event_id_t)> acknowledge) {
+    if (!update.handle)
+      return llvm::Error::success();
+    // A consumed or invalid handle must never be submitted again.
+    if (auto err = acknowledge(std::exchange(update, AMD_DBGAPI_EVENT_NONE)))
+      return err;
+    awaiting_resume = true;
+    return llvm::Error::success();
+  }
+
+  bool Matches(amd_dbgapi_breakpoint_id_t bp,
+               amd_dbgapi_client_thread_id_t thread) const {
+    return awaiting_resume && owner == thread && breakpoint.handle == bp.handle;
+  }
+};
 
 // Custom deleter for std::unique_ptr that uses FreeDbgApiClientMemory
 struct DbgApiClientMemoryDeleter {

@@ -205,15 +205,18 @@ Status ProcessAMDGPU::Halt() {
   if (auto err = advance()) {
     LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(err),
                    "Retrying GPU all-stop: {0}");
-    if (auto retry_err = advance()) {
-      // A partial stop is unsafe to resume. Wake the waiting GPU client.
-      Status error = Status::FromError(std::move(retry_err));
-      m_debugger->StopFailed(error);
-      SetExitStatus(WaitStatus(WaitStatus::Exit, 1), true);
-      return error;
-    }
+    if (auto retry_err = advance())
+      return FailStop(std::move(retry_err));
   }
   return Status();
+}
+
+Status ProcessAMDGPU::FailStop(llvm::Error err) {
+  // A partial stop is unsafe to resume. Wake the waiting GPU client.
+  Status error = Status::FromError(std::move(err));
+  m_debugger->StopFailed(error);
+  SetExitStatus(WaitStatus(WaitStatus::Exit, 1), true);
+  return error;
 }
 
 llvm::Error ProcessAMDGPU::CompleteAllStop() {
@@ -703,13 +706,12 @@ llvm::Error ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
 
   // Handle event kinds
   switch (eventKind) {
-  case AMD_DBGAPI_EVENT_KIND_BREAKPOINT_RESUME:
-    LLDB_LOGF(GetLog(GDBRLog::Plugin), "Breakpoint resume event received");
-    break;
-
   case AMD_DBGAPI_EVENT_KIND_WAVE_STOP: {
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Wave stop event received");
 
+    // Finish the batch before publishing a stop. Other wave events may
+    // still supply a breakpoint or exception for the same all-stop.
+    m_stopping_all_waves = true;
     return handleWaveStop(eventId);
   }
 
@@ -720,8 +722,8 @@ llvm::Error ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     if (status == AMD_DBGAPI_STATUS_SUCCESS)
       m_waves_pending_stop.erase(wave_id);
     else
-      LLDB_LOGF(GetLog(GDBRLog::Plugin), "amd_dbgapi_event_get_info failed: %d",
-                status);
+      return llvm::createStringError("Failed to identify terminated wave: %s",
+                                     AmdDbgApiStatusToString(status));
     break;
   }
 
@@ -954,13 +956,11 @@ llvm::Error ProcessAMDGPU::SetWaveCreationStopped(bool stopped) {
 }
 
 llvm::Expected<bool> ProcessAMDGPU::AdvanceStopAllWaves() {
-  if (!m_stopping_all_waves) {
-    // Freeze wave creation before taking the first snapshot so the operation
-    // can converge on a stable set of waves.
-    if (llvm::Error error = SetWaveCreationStopped(true))
-      return std::move(error);
-    m_stopping_all_waves = true;
-  }
+  // Freeze wave creation before taking the first snapshot. Subsequent
+  // calls leave it frozen until resume.
+  if (auto err = SetWaveCreationStopped(true))
+    return std::move(err);
+  m_stopping_all_waves = true;
 
   size_t count = 0;
   llvm::Expected<DbgApiClientMemoryPtr<amd_dbgapi_wave_id_t>> maybe_wave_list =

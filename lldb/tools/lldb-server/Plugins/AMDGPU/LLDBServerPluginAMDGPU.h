@@ -121,30 +121,21 @@ private:
   Status CreateGpuProcess(amd_dbgapi_architecture_id_t architecture_id);
   std::optional<GPUPluginConnectionInfo> CreateConnection();
   GPUActions SetGpuLoaderBreakpointByAddress();
-  GPUActions SetConnectionInfo();
   Status HandleAmdDbgApiAttachError(llvm::StringRef error_msg,
                                     amd_dbgapi_status_t status);
 
   llvm::Error
   HandleGPUInternalBreakpointHit(const GPUInternalBreakpoinInfo &bp);
-  llvm::Error
-  ProcessGPUEvents(amd_dbgapi_event_kind_t until = AMD_DBGAPI_EVENT_KIND_NONE);
-  llvm::Error DrainEvents(amd_dbgapi_event_kind_t until, bool &wave_stopped);
+  llvm::Error ProcessGPUEvents();
+  llvm::Error DrainEvents();
+  llvm::Error CheckBreakpointResume(amd_dbgapi_event_id_t id);
   void HandleNotifierDataReady();
   bool ReadyToAttachDebugLibrary();
   bool ReadyToSetGpuLoaderBreakpointByAddress();
-  ProcessAMDGPU *GetGPUProcess() const;
 
-  // Only one host thread can be at the ROCr loader breakpoint at a time.
-  // Keep its code object event until the client has installed breakpoints.
-  struct PendingLoader {
-    lldb::pid_t pid;
-    // EVENT_NONE after acknowledgment, while waiting for BREAKPOINT_RESUME.
-    amd_dbgapi_event_id_t update;
-  };
+  // ROCr serializes loader breakpoints.
   std::optional<PendingLoader> m_pending_loader;
 
-  Status m_main_loop_status;
   MainLoopBase::ReadHandleUP m_gpu_event_read_up;
   std::vector<MainLoopBase::ReadHandleUP> m_read_handles;
   std::unique_ptr<TCPSocket> m_listen_socket; // Keep socket alive for main_loop

@@ -95,6 +95,7 @@ public:
   llvm::Error handleDebugEvent(amd_dbgapi_event_id_t eventId,
                                amd_dbgapi_event_kind_t eventKind);
 
+  Status FailStop(llvm::Error err);
   bool IsStoppingAllWaves() const { return m_stopping_all_waves; }
   bool IsInterruptPending() const { return m_interrupt_pending; }
 
