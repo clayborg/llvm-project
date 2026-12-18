@@ -1725,6 +1725,8 @@ ValueObject::AddrAndType ValueObject::GetUnmappedPointerValue() {
     // its own size.
     CompilerType compiler_type = GetCompilerType();
     uint64_t pointer_size = 0;
+    // Only a pointer or reference has a pointer size of its own; an array
+    // reaching here keeps reading a full address.
     if (compiler_type.IsPointerOrReferenceType()) {
       ExecutionContext exe_ctx(GetExecutionContextRef());
       pointer_size =
@@ -1733,6 +1735,9 @@ ValueObject::AddrAndType ValueObject::GetUnmappedPointerValue() {
               .value_or(0);
     }
     addr_t address;
+    // Read just the pointer's own bytes when its size is known, smaller than
+    // the target's addresses (4 < 8), and all in the data, as in a 4-byte
+    // cast of &x; otherwise read a full address as before.
     if (pointer_size > 0 && pointer_size < m_data.GetAddressByteSize() &&
         pointer_size <= m_data.GetByteSize())
       address = m_data.GetMaxU64(&data_offset, pointer_size);
@@ -3023,12 +3028,17 @@ ValueObjectSP ValueObject::Dereference(Status &error) {
 static CompilerType GetPointerTypeTo(CompilerType pointer_type,
                                      const ProcessAddress &address,
                                      const ExecutionContext &exe_ctx) {
+  // A value in the default address space keeps its type's pointer, which
+  // names an address space only for #232588's flat-aperture case.
   if (address.IsInDefaultAddressSpace())
     return pointer_type;
   CompilerType pointee_type = pointer_type.GetPointeeType();
+  // Not a pointer type, so there is no pointee to qualify.
   if (!pointee_type)
     return pointer_type;
   lldb::addr_space_t address_space = address.GetAddressSpace();
+  // Pointers whose type names no address space already point into the
+  // process's default pointee address space (AMDGPU generic), so name none.
   if (Process *process = exe_ctx.GetProcessPtr())
     if (process->GetDefaultPointeeAddressSpace() == address_space)
       address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
@@ -3126,15 +3136,22 @@ ValueObjectSP ValueObject::DoCast(const CompilerType &compiler_type) {
 /// address, so the new pointer points into the same address space.
 static CompilerType KeepPointeeAddressSpace(const CompilerType &from,
                                             const CompilerType &type) {
+  // Only a pointer-to-pointer cast keeps an address.
   if (!from.IsPointerType() || !type.IsPointerType())
     return type;
+  // The address space the original pointer points into, from its pointee
+  // type.
   lldb::addr_space_t address_space =
       from.GetPointeeType().GetTargetAddressSpace().value_or(
           LLDB_DEFAULT_ADDRESS_SPACE_ID);
+  // Nothing to keep for a plain pointer, and a type that names its own
+  // address space is cast to as written.
   if (address_space == LLDB_DEFAULT_ADDRESS_SPACE_ID ||
       type.GetPointeeType().GetTargetAddressSpace().value_or(
           LLDB_DEFAULT_ADDRESS_SPACE_ID) != LLDB_DEFAULT_ADDRESS_SPACE_ID)
     return type;
+  // The type's pointee in that address space: `unsigned char` becomes
+  // `__attribute__((address_space(5))) unsigned char`.
   llvm::Expected<CompilerType> qualified_or_err =
       type.GetPointeeType().AddAddressSpaceModifier(address_space);
   if (!qualified_or_err) {
