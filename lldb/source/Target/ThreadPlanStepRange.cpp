@@ -325,9 +325,12 @@ void ThreadPlanStepRange::ClearNextBranchBreakpoint() {
 }
 
 void ThreadPlanStepRange::ClearStaleNextBranchBreakpoint() {
-  // A stop may consume this thread-specific breakpoint through another
-  // logical thread, so only reuse it in the stop generation that created it.
-  if (m_next_branch_bp_sp && m_next_branch_bp_stop_id != m_process.GetStopID())
+  if (!m_next_branch_bp_sp || m_next_branch_bp_stop_id == m_process.GetStopID())
+    return;
+
+  // Another thread may have stopped the process before this thread hit
+  // its breakpoint. Keep the breakpoint so this thread hits it on resume.
+  if (!GetThread().IsActiveAtUnexecutedBreakpoint(*m_next_branch_bp_sp))
     ClearNextBranchBreakpoint();
 }
 
@@ -337,9 +340,8 @@ void ThreadPlanStepRange::ClearNextBranchBreakpointExplainedStop() {
 }
 
 bool ThreadPlanStepRange::SetNextBranchBreakpoint() {
-  // Stop processing can call this before GetPlanRunState().  Invalidate a
-  // breakpoint from an earlier stop so we compute a replacement from the
-  // current PC instead of treating the stale pointer as reusable.
+  // Stop processing can call this before GetPlanRunState(). Check for a
+  // stale breakpoint here too so we can replace it using the current PC.
   ClearStaleNextBranchBreakpoint();
   if (m_next_branch_bp_sp)
     return true;
@@ -506,7 +508,7 @@ bool ThreadPlanStepRange::NextRangeBreakpointExplainsStop(
 bool ThreadPlanStepRange::WillStop() { return true; }
 
 StateType ThreadPlanStepRange::GetPlanRunState() {
-  // Never let a breakpoint cached before an intervening stop select running.
+  // Check whether we can still run to the cached breakpoint.
   ClearStaleNextBranchBreakpoint();
   if (m_next_branch_bp_sp)
     return eStateRunning;

@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "lldb/Target/Thread.h"
-#include "lldb/Breakpoint/BreakpointLocation.h"
+#include "lldb/Breakpoint/Breakpoint.h"
 #include "lldb/Core/Debugger.h"
 #include "lldb/Core/FormatEntity.h"
 #include "lldb/Core/Module.h"
@@ -626,6 +626,19 @@ void Thread::WillStop() {
   current_plan->WillStop();
 }
 
+bool Thread::IsActiveAtUnexecutedBreakpoint(Breakpoint &bp) {
+  if (!GetIsActive())
+    return false;
+
+  RegisterContextSP reg_ctx_sp = GetRegisterContext();
+  if (!reg_ctx_sp)
+    return false;
+
+  const addr_t pc = reg_ctx_sp->GetPC();
+  return IsStoppedAtUnexecutedBreakpoint(pc) &&
+         bp.FindLocationByAddress(Address(pc));
+}
+
 bool Thread::SetupToStepOverBreakpointIfNeeded(RunDirection direction) {
   if (GetResumeState() != eStateSuspended) {
     // First check whether this thread is going to "actually" resume at all.
@@ -657,7 +670,7 @@ bool Thread::SetupToStepOverBreakpointIfNeeded(RunDirection direction) {
       // If we stopped at a breakpoint instruction/BreakpointSite location
       // without hitting it, and we're still at that same address on
       // resuming, then we want to hit the BreakpointSite when we resume.
-      if (bp_site_sp && m_stopped_at_unexecuted_bp != thread_pc) {
+      if (bp_site_sp && !IsStoppedAtUnexecutedBreakpoint(thread_pc)) {
         // Note, don't assume there's a ThreadPlanStepOverBreakpoint, the
         // target may not require anything special to step over a breakpoint.
 
