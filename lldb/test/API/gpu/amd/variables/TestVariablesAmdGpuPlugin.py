@@ -195,6 +195,19 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
                 expected,
                 f"*&{array}[{index}]",
             )
+            # *&x's type already names x's address space; &*&x is &x.
+            address_again = address.Dereference().AddressOf()
+            self.assertSuccess(address_again.GetError(), f"&*&{array}[{index}]")
+            self.assertEqual(
+                address_again.GetTypeName(),
+                address.GetTypeName(),
+                f"&*&{array}[{index}]",
+            )
+            self.assertEqual(
+                address_again.GetValueAsUnsigned(),
+                address.GetValueAsUnsigned(),
+                f"&*&{array}[{index}]",
+            )
             cast = address.Cast(uchar_ptr)
             self.assertEqual(
                 cast.GetTypeName(),

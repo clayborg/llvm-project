@@ -3014,24 +3014,28 @@ ValueObjectSP ValueObject::Dereference(Status &error) {
   }
 }
 
-/// \a pointer_type, a pointer to \a address, with its pointee type naming
-/// \a address's address space when pointers whose type names no address space
-/// don't point there: an address space other than the default one and the
-/// process's default pointee address space, such as AMDGPU private or local
-/// memory.
+/// \a pointer_type, a pointer to a value at \a address, with its pointee type
+/// naming \a address's address space, such as AMDGPU private or local memory,
+/// or naming none in the address space pointers whose type names none point
+/// into, such as AMDGPU's generic one. For an address in the default address
+/// space, \a pointer_type stays as it is: a value there whose type names an
+/// address space with a flat aperture gets that address space's pointer to it.
 static CompilerType GetPointerTypeTo(CompilerType pointer_type,
                                      const ProcessAddress &address,
                                      const ExecutionContext &exe_ctx) {
   if (address.IsInDefaultAddressSpace())
     return pointer_type;
-  if (Process *process = exe_ctx.GetProcessPtr())
-    if (process->GetDefaultPointeeAddressSpace() == address.GetAddressSpace())
-      return pointer_type;
   CompilerType pointee_type = pointer_type.GetPointeeType();
   if (!pointee_type)
     return pointer_type;
+  lldb::addr_space_t address_space = address.GetAddressSpace();
+  if (Process *process = exe_ctx.GetProcessPtr())
+    if (process->GetDefaultPointeeAddressSpace() == address_space)
+      address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
+  // Removes the pointee's address space for the default one, and keeps a
+  // pointee already in the address space as it is.
   llvm::Expected<CompilerType> qualified_or_err =
-      pointee_type.AddAddressSpaceModifier(address.GetAddressSpace());
+      pointee_type.AddAddressSpaceModifier(address_space);
   if (!qualified_or_err) {
     LLDB_LOG_ERROR(GetLog(LLDBLog::Types), qualified_or_err.takeError(),
                    "Unable to add address space modifier: {0}");
@@ -3064,26 +3068,26 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
         name.append(m_name.AsCString(""));
         ExecutionContext exe_ctx(GetExecutionContextRef());
 
-        // &x of a value in an address space pointers don't point into, such
-        // as AMDGPU private or local memory, points into that address space:
-        // its pointee type names the address space, and it holds x's address
-        // there.
-        CompilerType pointer_type = compiler_type.GetPointerType();
-        CompilerType pointer_to_address =
-            GetPointerTypeTo(pointer_type, address, exe_ctx);
-        const bool points_into_own_space = pointer_to_address != pointer_type;
-        pointer_type = pointer_to_address;
+        // &x points into the address space x is in, such as AMDGPU private or
+        // local memory: its pointee type names that address space, and it
+        // holds x's address there.
+        CompilerType pointer_type =
+            GetPointerTypeTo(compiler_type.GetPointerType(), address, exe_ctx);
 
-        // The pointer's value: the target's pointer encoding of the address.
-        lldb::addr_t pointer = address.GetValue();
-        if (address_type == eAddressTypeLoad && !points_into_own_space) {
+        // The resulting pointer holds the target's pointer encoding of addr.
+        // Only x in the default address space can need converting: its type
+        // can name an address space whose pointers reach the default address
+        // space through a flat aperture.
+        lldb::addr_t addr = address.GetValue();
+        if (address_type == eAddressTypeLoad &&
+            address.IsInDefaultAddressSpace()) {
           if (Process *process = exe_ctx.GetProcessPtr()) {
             llvm::Expected<ProcessAddress> ptr_addr =
                 process->LoadAddressToPointer(
-                    pointer, GetCompilerType().GetTargetAddressSpace().value_or(
-                                 LLDB_DEFAULT_ADDRESS_SPACE_ID));
+                    addr, GetCompilerType().GetTargetAddressSpace().value_or(
+                              LLDB_DEFAULT_ADDRESS_SPACE_ID));
             if (ptr_addr)
-              pointer = ptr_addr->GetValue();
+              addr = ptr_addr->GetValue();
             else {
               error = Status::FromError(ptr_addr.takeError());
               return ValueObjectSP();
@@ -3092,7 +3096,7 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
         }
 
         lldb::DataBufferSP buffer(
-            new lldb_private::DataBufferHeap(&pointer, sizeof(lldb::addr_t)));
+            new lldb_private::DataBufferHeap(&addr, sizeof(lldb::addr_t)));
         m_addr_of_valobj_sp = ValueObjectConstResult::Create(
             exe_ctx.GetBestExecutionContextScope(), pointer_type,
             ConstString(name.c_str()), buffer, endian::InlHostByteOrder(),

@@ -1,4 +1,5 @@
 add_lldb_unittest(LLDBValueObjectTests
+  AddressOfTest.cpp
   DumpValueObjectOptionsTests.cpp
   DILLexerTests.cpp
   DynamicValueObjectLocalBuffer.cpp
