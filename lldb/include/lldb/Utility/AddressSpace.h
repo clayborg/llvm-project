@@ -48,6 +48,9 @@ struct AddressSpaceInfo {
   /// address in it. Addresses in the default address space name the same
   /// memory in it. At most one address space of a process sets this.
   bool is_pointee_default = false;
+  /// True if watchpoints can watch memory in this address space by its
+  /// address alone, as they watch the default address space.
+  bool can_set_watchpoints = false;
 };
 
 bool fromJSON(const llvm::json::Value &value, AddressSpaceInfo &data,

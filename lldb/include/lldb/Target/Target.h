@@ -892,10 +892,12 @@ public:
                                       bool internal, bool request_hardware,
                                       bool resolve_indirect_symbols);
 
-  // Use this to create a watchpoint:
-  lldb::WatchpointSP CreateWatchpoint(lldb::addr_t addr, size_t size,
-                                      const CompilerType *type, uint32_t kind,
-                                      Status &error);
+  /// Create a watchpoint. An address in an address space other than the
+  /// default one fails unless watchpoints can watch that address space (see
+  /// AddressSpaceInfo::can_set_watchpoints).
+  lldb::WatchpointSP CreateWatchpoint(const ProcessAddress &process_addr,
+                                      size_t size, const CompilerType *type,
+                                      uint32_t kind, Status &error);
 
   lldb::WatchpointSP GetLastCreatedWatchpoint() {
     return m_last_created_watchpoint;

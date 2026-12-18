@@ -1491,8 +1491,9 @@ lldb::SBWatchpoint SBValue::Watch(bool resolve_location, bool read, bool write,
 
     Status rc;
     CompilerType type(value_sp->GetCompilerType());
-    WatchpointSP watchpoint_sp =
-        target_sp->CreateWatchpoint(addr, byte_size, &type, watch_type, rc);
+    WatchpointSP watchpoint_sp = target_sp->CreateWatchpoint(
+        ProcessAddress(addr, value_sp->GetAddressSpace()), byte_size, &type,
+        watch_type, rc);
     error.SetError(std::move(rc));
 
     if (watchpoint_sp) {
