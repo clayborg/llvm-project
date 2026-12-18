@@ -330,6 +330,24 @@ TEST_F(TestTypeSystemClang, TestBitIntTypeInfo) {
             eTypeIsScalar | eTypeHasValue | eTypeIsInteger);
 }
 
+TEST_F(TestTypeSystemClang, TestIsPointerOrReferenceTypePointee) {
+  // A pointer's and a reference's pointee type keeps its qualifiers, such as
+  // the address space it is in.
+  CompilerType int_type = m_ast->GetBasicType(eBasicTypeInt);
+  llvm::Expected<CompilerType> int_in_5 = int_type.AddAddressSpaceModifier(5);
+  ASSERT_THAT_EXPECTED(int_in_5, llvm::Succeeded());
+  for (CompilerType type :
+       {int_in_5->GetPointerType(), int_in_5->GetLValueReferenceType(),
+        int_in_5->GetRValueReferenceType()}) {
+    CompilerType pointee;
+    ASSERT_TRUE(type.IsPointerOrReferenceType(&pointee))
+        << type.GetTypeName().AsCString();
+    EXPECT_EQ(pointee, *int_in_5) << type.GetTypeName().AsCString();
+    EXPECT_EQ(pointee.GetTargetAddressSpace(), 5u)
+        << type.GetTypeName().AsCString();
+  }
+}
+
 TEST_F(TestTypeSystemClang, TestBuiltinTypeForEmptyTriple) {
   // Test that we can access type-info of builtin Clang AST
   // types without crashing even when the target triple is
