@@ -47,12 +47,6 @@ static llvm::Error QueryDispatchInfo(amd_dbgapi_dispatch_id_t dispatch_id,
 
 static llvm::Expected<size_t>
 ComputeNumLanesInWave(const DbgApiWaveInfo &wave_info) {
-  // Without its dispatch, which some waves created before the debugger
-  // attached can't report, give the wave all of its lanes. The execution mask
-  // still tells which lanes are active.
-  if (wave_info.dispatch_id.handle == AMD_DBGAPI_DISPATCH_NONE.handle)
-    return wave_info.num_lanes_supported;
-
   uint16_t workgroup_sizes[3];
   if (llvm::Error err = QueryDispatchInfo(
           wave_info.dispatch_id, AMD_DBGAPI_DISPATCH_INFO_WORKGROUP_SIZES,

@@ -104,12 +104,10 @@ public:
   bool handleDebugEvent(amd_dbgapi_event_id_t eventId,
                         amd_dbgapi_event_kind_t eventKind);
 
-  /// Read the code object list from the AMD debug library and record which
-  /// code objects are loaded. Returns false if the list can't be read.
+  /// Read the code object list. Returns false if it can't be read.
   bool UpdateCodeObjectList();
 
-  /// Report the stop of a program that ran before the debugger attached, once
-  /// AdvanceStopAllWaves() has stopped all its waves.
+  /// Report the stop after the attach, once every wave has stopped.
   void DidStopWavesAfterAttach();
 
   /// Advance the asynchronous all-stop operation. Each call reconciles the
@@ -171,8 +169,7 @@ private:
   // True while waiting for every live wave to stop.
   bool m_stopping_all_waves = false;
 
-  // True from an interrupt, or the stop after the debugger attached, until the
-  // next resume. The selected lane then reports SIGSTOP.
+  // True while an interrupt-driven all-stop operation is pending.
   bool m_interrupt_pending = false;
 
   // Tracks whether dbgapi is currently preventing new waves from being

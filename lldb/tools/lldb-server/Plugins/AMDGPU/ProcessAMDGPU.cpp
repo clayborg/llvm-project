@@ -30,7 +30,6 @@
 
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <cinttypes>
-#include <cstring>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -774,11 +773,12 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     break;
   }
 
-  case AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED:
+  case AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED: {
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Code object event received");
     if (!UpdateCodeObjectList())
       return result;
     break;
+  }
 
   default:
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Unknown event kind: %d", eventKind);
@@ -795,8 +795,9 @@ bool ProcessAMDGPU::UpdateCodeObjectList() {
   amd_dbgapi_code_object_id_t *code_object_list;
   size_t count;
 
+  amd_dbgapi_process_id_t gpu_pid{GetID()};
   amd_dbgapi_status_t status = amd_dbgapi_process_code_object_list(
-      GetDbgApiProcessID(), &count, &code_object_list, nullptr);
+      gpu_pid, &count, &code_object_list, nullptr);
   if (status != AMD_DBGAPI_STATUS_SUCCESS) {
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Failed to get code object list: %d",
               status);
@@ -833,8 +834,7 @@ bool ProcessAMDGPU::UpdateCodeObjectList() {
 }
 
 void ProcessAMDGPU::DidStopWavesAfterAttach() {
-  // As after an interrupt, the selected lane reports SIGSTOP and the other
-  // lanes report no reason.
+  // As after an interrupt, the selected lane reports SIGSTOP.
   m_interrupt_pending = true;
   UpdateThreads();
 }
@@ -856,20 +856,11 @@ void ProcessAMDGPU::UpdateThreadListFromWaves() {
 
 }
 
-/// Query \a info_type of a wave into \a dest. If \a may_be_unavailable is set
-/// and the library can't report the information, \a dest is zeroed: a handle
-/// is then "none", and nothing reads the zeroed coordinates and wave number of
-/// a wave without a dispatch.
 template <typename T>
 static llvm::Error QueryWaveInfo(amd_dbgapi_wave_id_t wave_id,
-                                 amd_dbgapi_wave_info_t info_type, T *dest,
-                                 bool may_be_unavailable = false) {
+                                 amd_dbgapi_wave_info_t info_type, T *dest) {
   amd_dbgapi_status_t status =
       amd_dbgapi_wave_get_info(wave_id, info_type, sizeof(*dest), dest);
-  if (status == AMD_DBGAPI_STATUS_ERROR_NOT_AVAILABLE && may_be_unavailable) {
-    std::memset(dest, 0, sizeof(*dest));
-    return llvm::Error::success();
-  }
   if (status != AMD_DBGAPI_STATUS_SUCCESS) {
     return llvm::createStringError(
         llvm::inconvertibleErrorCode(),
@@ -888,18 +879,12 @@ ProcessAMDGPU::GetWaveInfo(amd_dbgapi_wave_id_t wave_id) {
           QueryWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_STATE, &wave_info.state))
     return err;
 
-  // On some architectures, waves created before the library attached to the
-  // process can't report their workgroup and dispatch (see the known
-  // limitations in amd-dbgapi.h). Keep such waves, so that their lanes get
-  // threads and the waves are resumed like any other.
   if (llvm::Error err = QueryWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_WORKGROUP,
-                                      &wave_info.workgroup_id,
-                                      /*may_be_unavailable=*/true))
+                                      &wave_info.workgroup_id))
     return err;
 
   if (llvm::Error err = QueryWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_DISPATCH,
-                                      &wave_info.dispatch_id,
-                                      /*may_be_unavailable=*/true))
+                                      &wave_info.dispatch_id))
     return err;
 
   if (llvm::Error err = QueryWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_QUEUE,
@@ -917,14 +902,12 @@ ProcessAMDGPU::GetWaveInfo(amd_dbgapi_wave_id_t wave_id) {
 
   if (llvm::Error err =
           QueryWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_WORKGROUP_COORD,
-                        &wave_info.workgroup_coord,
-                        /*may_be_unavailable=*/true))
+                        &wave_info.workgroup_coord))
     return err;
 
   if (llvm::Error err =
           QueryWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_WAVE_NUMBER_IN_WORKGROUP,
-                        &wave_info.index_in_workgroup,
-                        /*may_be_unavailable=*/true))
+                        &wave_info.index_in_workgroup))
     return err;
 
   if (llvm::Error err = QueryWaveInfo(wave_id, AMD_DBGAPI_WAVE_INFO_LANE_COUNT,
@@ -1049,7 +1032,7 @@ llvm::Expected<bool> ProcessAMDGPU::AdvanceStopAllWaves() {
   }
 
   if (!m_waves_pending_stop.empty()) {
-    // Call again once more stop events have been processed.
+    // A later notifier callback will advance the operation again.
     return false;
   }
 
