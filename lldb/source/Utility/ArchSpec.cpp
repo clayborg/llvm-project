@@ -259,6 +259,8 @@ static constexpr const CoreDefinition g_core_definitions[] = {
      "wasm32"},
     {eByteOrderLittle, 8, 4, 16, llvm::Triple::amdgpu, ArchSpec::eCore_amd_gpu,
      "amdgpu"},
+    {eByteOrderLittle, 8, 8, 16, llvm::Triple::intelgt,
+     ArchSpec::eCore_intel_gpu, "intelgt"},
 };
 
 // Ensure that we have an entry in the g_core_definitions for each core. If you
@@ -430,6 +432,7 @@ static const ArchDefinitionEntry g_elf_arch_entries[] = {
     // Match every AMDGPU ELF subtype. SetArchitecture() converts recognized
     // AMDGCN EF_AMDGPU_MACH values to triple subarchitectures.
     {ArchSpec::eCore_amd_gpu,         llvm::ELF::EM_AMDGPU,     0,  UINT32_MAX, 0},
+    {ArchSpec::eCore_intel_gpu,       llvm::ELF::EM_INTELGT     }, // Intel GT GPU
 };
 // clang-format on
 

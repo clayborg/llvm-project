@@ -248,6 +248,25 @@ TEST_P(ArchSpecAMDGPUTest, SetArchitectureFromELF) {
 INSTANTIATE_TEST_SUITE_P(AMDGPU, ArchSpecAMDGPUTest,
                          ::testing::ValuesIn(kAMDGPUModels), AMDGPUModelName);
 
+TEST(ArchSpecTest, IntelGT) {
+  ArchSpec from_triple("intelgt-intel-levelzero");
+  EXPECT_TRUE(from_triple.IsValid());
+  EXPECT_EQ(ArchSpec::eCore_intel_gpu, from_triple.GetCore());
+  EXPECT_EQ(llvm::Triple::intelgt, from_triple.GetTriple().getArch());
+  EXPECT_EQ(llvm::Triple::Intel, from_triple.GetTriple().getVendor());
+  EXPECT_EQ(llvm::Triple::LevelZero, from_triple.GetTriple().getOS());
+  EXPECT_EQ(8u, from_triple.GetAddressByteSize());
+  EXPECT_EQ(lldb::eByteOrderLittle, from_triple.GetByteOrder());
+  EXPECT_TRUE(from_triple.GetTriple().isIntelGPU());
+
+  ArchSpec from_elf;
+  EXPECT_TRUE(from_elf.SetArchitecture(eArchTypeELF, llvm::ELF::EM_INTELGT,
+                                       LLDB_INVALID_CPUTYPE,
+                                       llvm::ELF::ELFOSABI_NONE));
+  EXPECT_EQ(ArchSpec::eCore_intel_gpu, from_elf.GetCore());
+  EXPECT_EQ(llvm::Triple::intelgt, from_elf.GetTriple().getArch());
+}
+
 TEST(ArchSpecTest, AMDGPUSubArchMatching) {
   ArchSpec gfx9_4("amdgpu9.4-amd-amdhsa");
   ArchSpec gfx9_4_without_platform("amdgpu9.4");
