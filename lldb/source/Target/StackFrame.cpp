@@ -58,7 +58,7 @@ char StackFrame::ID;
 #define RESOLVED_GLOBAL_VARIABLES (RESOLVED_VARIABLES << 1)
 
 StackFrame::StackFrame(const ThreadSP &thread_sp, user_id_t frame_idx,
-                       user_id_t unwind_frame_index, addr_t cfa,
+                       user_id_t unwind_frame_index, const ProcessAddress &cfa,
                        bool cfa_is_valid, addr_t pc, StackFrame::Kind kind,
                        bool artificial, bool behaves_like_zeroth_frame,
                        const SymbolContext *sc_ptr)
@@ -86,8 +86,9 @@ StackFrame::StackFrame(const ThreadSP &thread_sp, user_id_t frame_idx,
 
 StackFrame::StackFrame(const ThreadSP &thread_sp, user_id_t frame_idx,
                        user_id_t unwind_frame_index,
-                       const RegisterContextSP &reg_context_sp, addr_t cfa,
-                       addr_t pc, bool behaves_like_zeroth_frame,
+                       const RegisterContextSP &reg_context_sp,
+                       const ProcessAddress &cfa, addr_t pc,
+                       bool behaves_like_zeroth_frame,
                        const SymbolContext *sc_ptr)
     : m_thread_wp(thread_sp), m_frame_index(frame_idx),
       m_concrete_frame_index(unwind_frame_index),
@@ -113,8 +114,9 @@ StackFrame::StackFrame(const ThreadSP &thread_sp, user_id_t frame_idx,
 
 StackFrame::StackFrame(const ThreadSP &thread_sp, user_id_t frame_idx,
                        user_id_t unwind_frame_index,
-                       const RegisterContextSP &reg_context_sp, addr_t cfa,
-                       const Address &pc_addr, bool behaves_like_zeroth_frame,
+                       const RegisterContextSP &reg_context_sp,
+                       const ProcessAddress &cfa, const Address &pc_addr,
+                       bool behaves_like_zeroth_frame,
                        const SymbolContext *sc_ptr)
     : m_thread_wp(thread_sp), m_frame_index(frame_idx),
       m_concrete_frame_index(unwind_frame_index),
@@ -1148,7 +1150,7 @@ ValueObjectSP StackFrame::LegacyGetValueForVariableExpressionPath(
   return valobj_sp;
 }
 
-llvm::Error StackFrame::GetFrameBaseValue(Scalar &frame_base) {
+llvm::Error StackFrame::GetFrameBaseValue(Value &frame_base) {
   std::lock_guard<std::recursive_mutex> guard(m_mutex);
   if (!m_cfa_is_valid) {
     m_frame_base_error = Status::FromErrorString(
@@ -1159,6 +1161,7 @@ llvm::Error StackFrame::GetFrameBaseValue(Scalar &frame_base) {
   if (m_flags.IsClear(GOT_FRAME_BASE)) {
     if (m_sc.function) {
       m_frame_base.Clear();
+      m_frame_base_address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
       m_frame_base_error.Clear();
 
       m_flags.Set(GOT_FRAME_BASE);
@@ -1171,10 +1174,15 @@ llvm::Error StackFrame::GetFrameBaseValue(Scalar &frame_base) {
       llvm::Expected<Value> expr_value =
           m_sc.function->GetFrameBaseExpression().Evaluate(
               &exe_ctx, nullptr, loclist_base_addr, nullptr, nullptr);
-      if (!expr_value)
+      if (!expr_value) {
         m_frame_base_error = Status::FromError(expr_value.takeError());
-      else
+      } else {
         m_frame_base = expr_value->ResolveValue(&exe_ctx);
+        // Keep the address space the expression gave the frame base, such as
+        // the CFA's for a frame base computed from the CFA.
+        m_frame_base_address_space = expr_value->GetAddressSpaceId().value_or(
+            LLDB_DEFAULT_ADDRESS_SPACE_ID);
+      }
     } else {
       m_frame_base_error =
           Status::FromErrorString("No function in symbol context.");
@@ -1184,7 +1192,9 @@ llvm::Error StackFrame::GetFrameBaseValue(Scalar &frame_base) {
   if (m_frame_base_error.Fail())
     return m_frame_base_error.ToError();
 
-  frame_base = m_frame_base;
+  frame_base = Value(m_frame_base);
+  if (m_frame_base_address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID)
+    frame_base.SetAddressSpaceId(m_frame_base_address_space);
   return llvm::Error::success();
 }
 
@@ -2023,6 +2033,7 @@ void StackFrame::UpdatePreviousFrameFromCurrentFrame(StackFrame &curr_frame) {
   m_flags.Clear(GOT_FRAME_BASE | eSymbolContextEverything);
   m_flags.Set(m_sc.GetResolvedMask());
   m_frame_base.Clear();
+  m_frame_base_address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
   m_frame_base_error.Clear();
 }
 

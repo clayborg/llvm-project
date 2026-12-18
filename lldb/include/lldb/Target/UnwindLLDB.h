@@ -103,7 +103,7 @@ protected:
 
   uint32_t DoGetFrameCount() override;
 
-  bool DoGetFrameInfoAtIndex(uint32_t frame_idx, lldb::addr_t &cfa,
+  bool DoGetFrameInfoAtIndex(uint32_t frame_idx, ProcessAddress &cfa,
                              lldb::addr_t &start_pc,
                              bool &behaves_like_zeroth_frame) override;
 
@@ -144,8 +144,7 @@ private:
     lldb::addr_t start_pc =
         LLDB_INVALID_ADDRESS; // The start address of the function/symbol for
                               // this frame - current pc if unknown
-    lldb::addr_t cfa = LLDB_INVALID_ADDRESS; // The canonical frame address for
-                                             // this stack frame
+    ProcessAddress cfa; // The canonical frame address for this stack frame
     lldb_private::SymbolContext sctx; // A symbol context we'll contribute to &
                                       // provide to the StackFrame creation
     RegisterContextLLDBSP

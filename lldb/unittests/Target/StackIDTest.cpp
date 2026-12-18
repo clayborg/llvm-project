@@ -90,3 +90,19 @@ TEST_F(StackIDTest, ProcessOrdersCFAs) {
   m_process_sp->m_opinion = CFAComparison::Older;
   EXPECT_FALSE(younger.IsYoungerThan(older, *m_process_sp));
 }
+
+TEST_F(StackIDTest, CFAKeepsItsAddressSpace) {
+  StackID id(0x1000, ProcessAddress(0x7f00, 1), nullptr, m_process_sp.get());
+  EXPECT_EQ(id.GetCallFrameAddressWithoutMetadata(), 0x7f00u);
+  EXPECT_EQ(id.GetCallFrameAddressWithMetadata(), 0x7f00u);
+  EXPECT_EQ(id.GetCallFrameAddressSpace(), 1u);
+
+  // Frames are still compared and ordered by the value of their CFA.
+  StackID same_value(0x1000, 0x7f00, nullptr, m_process_sp.get());
+  EXPECT_EQ(same_value.GetCallFrameAddressSpace(),
+            (lldb::addr_space_t)LLDB_DEFAULT_ADDRESS_SPACE_ID);
+  EXPECT_EQ(id, same_value);
+  StackID older(0x1000, 0x7f10, nullptr, m_process_sp.get());
+  EXPECT_TRUE(id.IsYoungerThan(older, *m_process_sp));
+  EXPECT_FALSE(older.IsYoungerThan(id, *m_process_sp));
+}

@@ -463,7 +463,7 @@ bool StackFrameList::FetchFramesUpTo(uint32_t end_idx,
   do {
     uint32_t idx = m_concrete_frames_fetched++;
     lldb::addr_t pc = LLDB_INVALID_ADDRESS;
-    lldb::addr_t cfa = LLDB_INVALID_ADDRESS;
+    ProcessAddress cfa;
     bool behaves_like_zeroth_frame = (idx == 0);
     if (idx == 0) {
       // We might have already created frame zero, only create it if we need
@@ -490,7 +490,9 @@ bool StackFrameList::FetchFramesUpTo(uint32_t end_idx,
         }
       } else {
         unwind_frame_sp = m_frames.front();
-        cfa = unwind_frame_sp->m_id.GetCallFrameAddressWithoutMetadata();
+        const StackID &id = unwind_frame_sp->m_id;
+        cfa = ProcessAddress(id.GetCallFrameAddressWithoutMetadata(),
+                             id.GetCallFrameAddressSpace());
       }
     } else {
       // Check for interruption when building the frames.

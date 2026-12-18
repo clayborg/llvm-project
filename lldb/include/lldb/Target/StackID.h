@@ -10,6 +10,7 @@
 #define LLDB_TARGET_STACKID_H
 
 #include "lldb/Core/AddressRange.h"
+#include "lldb/Utility/ProcessAddress.h"
 
 namespace lldb_private {
 
@@ -22,7 +23,7 @@ class StackID {
 public:
   StackID() = default;
 
-  explicit StackID(lldb::addr_t pc, lldb::addr_t cfa,
+  explicit StackID(lldb::addr_t pc, const ProcessAddress &cfa,
                    SymbolContextScope *symbol_scope, Process *process);
 
   ~StackID() = default;
@@ -35,6 +36,11 @@ public:
 
   lldb::addr_t GetCallFrameAddressWithoutMetadata() const { return m_cfa; }
 
+  /// The address space that the call frame address is in.
+  lldb::addr_space_t GetCallFrameAddressSpace() const {
+    return m_cfa_address_space;
+  }
+
   SymbolContextScope *GetSymbolContextScope() const { return m_symbol_scope; }
 
   void SetSymbolContextScope(SymbolContextScope *symbol_scope) {
@@ -44,6 +50,7 @@ public:
   void Clear() {
     m_pc = LLDB_INVALID_ADDRESS;
     m_cfa = LLDB_INVALID_ADDRESS;
+    m_cfa_address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
     m_symbol_scope = nullptr;
   }
 
@@ -62,7 +69,7 @@ protected:
   friend class StackFrame;
 
   void SetPC(lldb::addr_t pc, Process *process);
-  void SetCFA(lldb::addr_t cfa, Process *process);
+  void SetCFA(const ProcessAddress &cfa, Process *process);
 
   /// The pc value for the function/symbol for this frame. This will only get
   /// used if the symbol scope is nullptr (the code where we are stopped is not
@@ -76,6 +83,12 @@ protected:
 
   /// The cfa with metadata (i.e. prior to Process::FixAddress).
   lldb::addr_t m_cfa_with_metadata = LLDB_INVALID_ADDRESS;
+
+  /// The address space of the call frame address. Frames are compared and
+  /// ordered by m_cfa alone: a frame unwound with a plan that names no
+  /// address space, such as an ABI's default plan, still orders against
+  /// frames whose call frame information names one.
+  lldb::addr_space_t m_cfa_address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
 
   /// If nullptr, there is no block or symbol for this frame. If not nullptr,
   /// this will either be the scope for the lexical block for the frame, or the
