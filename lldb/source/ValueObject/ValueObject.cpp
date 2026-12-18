@@ -735,8 +735,8 @@ size_t ValueObject::GetPointeeData(DataExtractor &data, uint32_t item_idx,
       ExecutionContext exe_ctx(GetExecutionContextRef());
       if (Target *target = exe_ctx.GetTargetPtr()) {
         heap_buf_ptr->SetByteSize(bytes);
-        // The items are read in their address space, such as AMDGPU private or
-        // local memory, as this value's thread sees it.
+        // The items are read in their address space, as this value's thread
+        // sees it.
         const ProcessAddress items_address = address + offset;
         size_t bytes_read =
             target->ReadMemory(items_address, heap_buf_ptr->GetBytes(), bytes,
