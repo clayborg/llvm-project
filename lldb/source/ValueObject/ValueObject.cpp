@@ -1720,17 +1720,24 @@ ValueObject::AddrAndType ValueObject::GetUnmappedPointerValue() {
   case Value::ValueType::LoadAddress:
   case Value::ValueType::FileAddress: {
     lldb::offset_t data_offset = 0;
-    // A pointer can be narrower than the target's addresses, such as a 32-bit
-    // pointer into AMDGPU local or private memory.
-    const uint64_t pointer_size =
-        GetCompilerType().IsPointerType()
-            ? llvm::expectedToOptional(GetByteSize()).value_or(0)
-            : 0;
-    addr_t address = pointer_size > 0 &&
-                             pointer_size < m_data.GetAddressByteSize() &&
-                             pointer_size <= m_data.GetByteSize()
-                         ? m_data.GetMaxU64(&data_offset, pointer_size)
-                         : m_data.GetAddress(&data_offset);
+    // A pointer or reference can be narrower than the target's addresses, such
+    // as a 32-bit pointer into AMDGPU local or private memory: read it with
+    // its own size.
+    CompilerType compiler_type = GetCompilerType();
+    uint64_t pointer_size = 0;
+    if (compiler_type.IsPointerOrReferenceType()) {
+      ExecutionContext exe_ctx(GetExecutionContextRef());
+      pointer_size =
+          llvm::expectedToOptional(
+              compiler_type.GetByteSize(exe_ctx.GetBestExecutionContextScope()))
+              .value_or(0);
+    }
+    addr_t address;
+    if (pointer_size > 0 && pointer_size < m_data.GetAddressByteSize() &&
+        pointer_size <= m_data.GetByteSize())
+      address = m_data.GetMaxU64(&data_offset, pointer_size);
+    else
+      address = m_data.GetAddress(&data_offset);
     if (auto stripped = GetStrippedPointerValue(address))
       address = *stripped;
     return {address, GetAddressTypeOfChildren()};

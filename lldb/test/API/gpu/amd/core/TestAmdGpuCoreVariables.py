@@ -183,6 +183,24 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
             self.assertEqual(
                 pointee.GetValueAsUnsigned(), expected, f"*(uchar *)&{array}[{index}]"
             )
+            # A reference into x's address space is as narrow as a pointer
+            # there, and reads x.
+            reference_type = address.GetType().GetPointeeType().GetReferenceType()
+            self.assertEqual(reference_type.GetByteSize(), 4, reference_type.GetName())
+            reference = element.CreateValueFromData(
+                "reference",
+                lldb.SBData.CreateDataFromUInt32Array(
+                    lldb.eByteOrderLittle, 8, [element.GetLoadAddress()]
+                ),
+                reference_type,
+            )
+            referent = reference.Dereference()
+            self.assertSuccess(referent.GetError(), f"reference to {array}[{index}]")
+            self.assertEqual(
+                referent.GetValueAsSigned(),
+                expected,
+                f"reference to {array}[{index}]",
+            )
 
     @skipIfRemote
     def test_wave0_shared_struct(self):
