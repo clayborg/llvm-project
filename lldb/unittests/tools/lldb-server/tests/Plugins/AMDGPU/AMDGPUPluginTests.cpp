@@ -105,6 +105,15 @@ TEST_F(GpuModuleManagerTest, TestEmptyUpdate) {
   ASSERT_EQ(CodeObjectList(), GetChangedCodeObjects());
 }
 
+TEST_F(GpuModuleManagerTest, InterruptedUpdate) {
+  m_gmm.BeginCodeObjectListUpdate();
+  m_gmm.CodeObjectIsLoaded(uri_1, 1000);
+  // A failed enumeration never calls EndCodeObjectListUpdate.
+  EXPECT_TRUE(GetLoadedCodeObjects().empty());
+  UpdateCodeObjectList(m_objs);
+  EXPECT_EQ(m_changed, ConsumeChangedCodeObjects());
+}
+
 TEST_F(GpuModuleManagerTest, TestBasicUpdate) {
   UpdateCodeObjectList(m_objs);
 

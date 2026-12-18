@@ -83,34 +83,35 @@ class GpuCpuSyncTestCase(AmdGpuTestCaseBase):
         self.assertEqual(self.gpu_process.GetExitStatus(), 0)
 
     def test_detach_at_gpu_library_unload(self):
-        """Detaching at a loader stop must release the waiting host."""
+        """Detaching the GPU must leave the requested host stop intact."""
         self.build()
         threads = self.run_to_gpu_breakpoint("gpu_cpu_sync.hip", "// GPU BREAKPOINT")
         self.assertTrue(threads)
         self.gpu_target.DeleteAllBreakpoints()
         listener = self.dbg.GetListener()
 
-        # The last wave exits before the host unloads the code object. The
-        # shadow thread should report the loader stop even with no live waves.
+        # No live waves remain when the host unloads this code object.
         setting = "target.process.stop-on-sharedlibrary-events"
         self.runCmd(f"settings set {setting} true")
         try:
             self.assertSuccess(self.gpu_process.Continue())
             lldbutil.expect_state_changes(
-                self,
-                listener,
-                self.gpu_process,
-                [lldb.eStateRunning, lldb.eStateStopped],
+                self, listener, self.gpu_process, [lldb.eStateRunning]
+            )
+            lldbutil.expect_state_changes(
+                self, listener, self.cpu_process, [lldb.eStateStopped]
             )
             self.assertEqual(
-                self.gpu_process.GetSelectedThread().GetStopReason(),
+                self.cpu_process.GetSelectedThread().GetStopReason(),
                 lldb.eStopReasonDynamicLoader,
             )
         finally:
             self.runCmd(f"settings set {setting} false")
 
         self.assertSuccess(self.gpu_process.Detach())
+        self.assertEqual(self.cpu_process.GetState(), lldb.eStateStopped)
+        self.assertSuccess(self.cpu_process.Continue())
         lldbutil.expect_state_changes(
-            self, listener, self.cpu_process, [lldb.eStateExited]
+            self, listener, self.cpu_process, [lldb.eStateRunning, lldb.eStateExited]
         )
         self.assertEqual(self.cpu_process.GetExitStatus(), 0)

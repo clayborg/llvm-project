@@ -99,12 +99,11 @@ public:
   /// Called when the native process exits to exit the GPU process
   void HandleNativeProcessExit(const WaitStatus &exit_status);
 
-  bool handleWaveStop(amd_dbgapi_event_id_t eventId);
+  llvm::Error handleWaveStop(amd_dbgapi_event_id_t eventId);
 
-  /// Handle one event. The caller owns the acknowledgment. Return true to
-  /// start an all-stop.
-  bool handleDebugEvent(amd_dbgapi_event_id_t eventId,
-                        amd_dbgapi_event_kind_t eventKind);
+  /// Handle one event. The caller owns the acknowledgment.
+  llvm::Error handleDebugEvent(amd_dbgapi_event_id_t eventId,
+                               amd_dbgapi_event_kind_t eventKind);
 
   /// Advance the asynchronous all-stop operation. Each call reconciles the
   /// live wave list, requests any running waves to stop, and checks whether

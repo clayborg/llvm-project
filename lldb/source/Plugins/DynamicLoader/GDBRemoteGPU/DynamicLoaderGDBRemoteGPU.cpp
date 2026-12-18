@@ -6,6 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "lldb/Breakpoint/BreakpointList.h"
+#include "lldb/Breakpoint/BreakpointLocation.h"
+#include "lldb/Core/Debugger.h"
 #include "lldb/Core/Module.h"
 #include "lldb/Core/PluginManager.h"
 #include "lldb/Core/Section.h"
@@ -46,19 +49,21 @@ DynamicLoaderGDBRemoteGPU::DynamicLoaderGDBRemoteGPU(Process *process)
 ///
 /// Allow DynamicLoader plug-ins to execute some code after
 /// attaching to a process.
-void DynamicLoaderGDBRemoteGPU::DidAttach() { LoadModulesFromGDBServer(true); }
-
-/// Called after attaching a process.
-///
-/// Allow DynamicLoader plug-ins to execute some code after
-/// attaching to a process.
-void DynamicLoaderGDBRemoteGPU::DidLaunch() { LoadModulesFromGDBServer(true); }
-
-bool DynamicLoaderGDBRemoteGPU::HandleStopReasonDynamicLoader() {
-  return LoadModulesFromGDBServer(false);
+void DynamicLoaderGDBRemoteGPU::DidAttach() {
+  if (auto err = LoadModulesFromGDBServer())
+    Debugger::ReportError(llvm::toString(std::move(err)));
 }
 
-bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
+void DynamicLoaderGDBRemoteGPU::DidLaunch() { DidAttach(); }
+
+llvm::Expected<bool>
+DynamicLoaderGDBRemoteGPU::HandleStopReasonDynamicLoader() {
+  if (auto err = LoadModulesFromGDBServer())
+    return std::move(err);
+  return true;
+}
+
+llvm::Error DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer() {
   Log *log = GetLog(LLDBLog::DynamicLoader);
 
   TargetSP cpu_target_sp = m_process->GetTarget().GetNativeTargetForGPU();
@@ -71,7 +76,7 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
   /// to.
   ProcessGDBRemote *send_process = gpu_process;
   GPUDynamicLoaderArgs args;
-  args.full = full;
+  args.full = m_need_full_list;
 
   // Read the LLDB settings to see where the GPU plug-in wants the request sent
   // to. This will either go to the GPU GDB connection and ask the 
@@ -79,7 +84,9 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
   // LLDBServerPlugin.
   std::optional<LLDBSettings> process_settings =
       gpu_process->GetGDBRemote().GetLLDBSettings();
-  if (process_settings && !process_settings->send_dyld_packet_to_gpu) {
+  const bool host_loader =
+      process_settings && !process_settings->send_dyld_packet_to_gpu;
+  if (host_loader) {
     // We need to send the GPU dyld packet through the CPU GDB remote
     // connection.
     send_process = static_cast<ProcessGDBRemote *>(cpu_process_sp.get());
@@ -90,40 +97,29 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
 
   ModuleList loaded_module_list;
   Target &target = m_process->GetTarget();
-  if (send_process == nullptr)
-    return false;
+  if (!send_process)
+    return llvm::createStringError("Missing GPU loader connection");
   std::optional<GPUDynamicLoaderResponse> response =
       send_process->GetGDBRemote().GetGPUDynamicLoaderLibraryInfos(args);
-  if (!response) {
-    LLDB_LOG(log, "Failed to get dynamic loading info from GDB server");
-    return false;
-  }
+  if (!response)
+    return llvm::createStringError("Failed to query GPU modules");
   for (const GPUDynamicLoaderLibraryInfo &info : response->library_infos) {
     std::shared_ptr<DataBufferHeap> data_sp;
     // Read the object file from memory if requested.
     if (info.load && info.native_memory_address && info.native_memory_size) {
       LLDB_LOG(log, "Reading \"{0}\" from memory at {1:x}", info.pathname,
                *info.native_memory_address);
-      if (cpu_target_sp) {
-        if (cpu_process_sp) {
-          data_sp =
-              std::make_shared<DataBufferHeap>(*info.native_memory_size, 0);
-          Status error;
-          const size_t bytes_read = cpu_process_sp->ReadMemory(
+      if (!cpu_process_sp)
+        return llvm::createStringError("Missing host process for GPU module");
+      data_sp = std::make_shared<DataBufferHeap>(*info.native_memory_size, 0);
+      Status error;
+      if (cpu_process_sp->ReadMemory(
               *info.native_memory_address, data_sp->GetBytes(),
-              data_sp->GetByteSize(), error);
-          if (bytes_read != *info.native_memory_size) {
-            LLDB_LOG(log, "Failed to read \"{0}\" from memory at {1:x}: {2}",
-                     info.pathname, *info.native_memory_address, error);
-            data_sp.reset();
-          }
-        } else {
-          LLDB_LOG(log, "Invalid CPU process for \"{0}\" from memory at {1:x}",
-                   info.pathname, *info.native_memory_address);
-        }
-      } else {
-        LLDB_LOG(log, "Invalid CPU target for \"{0}\" from memory at {1:x}",
-                 info.pathname, *info.native_memory_address);
+              data_sp->GetByteSize(), error) != *info.native_memory_size) {
+        if (host_loader)
+          return llvm::createStringError("Failed to read GPU module %s",
+                                         info.pathname.c_str());
+        data_sp.reset();
       }
     }
     // Extract the UUID if available.
@@ -151,6 +147,9 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
     // Get or create the module from the module spec.
     ModuleSP module_sp = target.GetOrCreateModule(module_spec,
                                                   /*notify=*/true);
+    if (!module_sp && host_loader)
+      return llvm::createStringError("Failed to load GPU module %s",
+                                     info.pathname.c_str());
     if (module_sp) {
       LLDB_LOG(log, "Created module for \"{0}\": {1:x}", info.pathname,
                module_sp.get());
@@ -188,8 +187,8 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
             changed = target.SetSectionLoadAddress(
                 section_sp, sect.load_address, warn_multiple);
           } else {
-            LLDB_LOG(log, "Failed to find section \"{0}\"",
-                     section_sp->GetName());
+            return llvm::createStringError("Failed to find GPU section %s",
+                                           sect.names.back().c_str());
           }
         }
       } else {
@@ -197,7 +196,8 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
         // this binary at the file addresses with no offset.
         module_sp->SetLoadAddress(target, 0, true /*value_is_offset*/, changed);
       }
-      if (changed) {
+      // A retry can have the same load address after a failed site write.
+      if (changed || host_loader) {
         LLDB_LOG(log, "Module \"{0}\" was loaded, notifying target",
                  info.pathname);
         loaded_module_list.AppendIfNeeded(module_sp);
@@ -205,7 +205,22 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
     }
   }
   target.ModulesDidLoad(loaded_module_list);
-  return true; // Handled the request.
+  // ModulesDidLoad logs site insertion failures without returning them.
+  // Only locations in this update need a site before the host can run.
+  if (host_loader && loaded_module_list.GetSize()) {
+    for (const auto &bp : target.GetBreakpointList().Breakpoints()) {
+      for (size_t i = 0; i < bp->GetNumLocations(false); ++i) {
+        auto loc = bp->GetLocationAtIndex(i, false);
+        if (loc && loc->IsEnabled() && !loc->IsResolved() &&
+            loaded_module_list.FindModule(loc->GetAddress().GetModule().get()))
+          return llvm::createStringError(
+              "Failed to install GPU breakpoint %d.%d", bp->GetID(),
+              loc->GetID());
+      }
+    }
+  }
+  m_need_full_list = false;
+  return llvm::Error::success();
 }
 
 ThreadPlanSP

@@ -1108,12 +1108,6 @@ GDBRemoteCommunicationServerLLGS::PrepareStopReplyPacketForThread(
   if (interrupt_stop && !m_interrupt_plugin_name.empty())
     response.Format("sync-plugin:{0};", m_interrupt_plugin_name);
 
-  // A breakpoint or exception can win the race with a loader interrupt.
-  // Preserve that reason and still ask the client to refresh the modules.
-  if (!interrupt_stop &&
-      process.GetInterruptStopReason() == eStopReasonDynamicLoader)
-    response.PutCString("library:1;");
-
   if (!description.empty()) {
     // Description may contains special chars, send as hex bytes.
     response.PutCString("description:");
@@ -1771,10 +1765,23 @@ GDBRemoteCommunicationServerLLGS::ResumeProcess(
     return SendErrorResponse(0x37);
   }
 
-  for (auto &plugin : m_plugins)
+  for (auto &plugin : m_plugins) {
     if (Status error = plugin->NativeProcessWillResume(process.GetID());
-        error.Fail())
-      return SendErrorResponse(error);
+        error.Fail()) {
+      // An E reply to a continue ends the client session. The inferior is
+      // still stopped, so return a stop with the plug-in diagnostic.
+      StreamGDBRemote response;
+      response.PutCString("T00thread:");
+      AppendThreadIDToResponse(response, process.GetID(),
+                               process.GetCurrentThreadID());
+      response.Printf(";stop_id:%" PRIu32 ";reason:exception;description:",
+                      process.GetStopID());
+      response.PutStringAsRawHex8(
+          llvm::formatv("Cannot resume: {0}", error).str());
+      response.PutChar(';');
+      return SendPacketNoLock(response.GetString());
+    }
+  }
 
   Status error = process.Resume(actions);
   if (error.Fail()) {

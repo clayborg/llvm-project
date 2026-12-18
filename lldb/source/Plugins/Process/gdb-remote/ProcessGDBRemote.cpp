@@ -914,28 +914,44 @@ bool ProcessGDBRemote::GPUBreakpointHit(void *baton,
   // to notifying lldb-server.
   GPUPluginBreakpointHitArgs args = *callback_data;
   Target &target = GetTarget();
-  args.stop_on_shared_library_events = GetStopOnSharedLibraryEvents();
   LookupSymbols(target.GetImages(), args.breakpoint.symbol_names,
                 args.symbol_values);
   std::optional<GPUPluginBreakpointHitResponse> response =
       m_gdb_comm.GPUBreakpointHit(args);
-  bool should_stop = false;
-  if (response) {
-    // Disable the breakpoint if requested, but leave it around so we can see
-    // the hit count and other stats on the breakpoint.
-    if (response->disable_bp) {
-      BreakpointSP bp_sp = target.GetBreakpointByID(break_id);
-      if (bp_sp)
-        bp_sp->SetEnabled(false);
-    }
-    should_stop = !response->auto_resume_native;
-    if (Status err = HandleGPUActions(response->actions); err.Fail()) {
-      Debugger::ReportError(
-          llvm::formatv("HandleGPUActions failed. Error: {0}\nActions:\n{1}\n",
-                        err.AsCString(), toJSON(response->actions)));
-    }
+  if (!response) {
+    m_failed_gpu_load = FailedGPULoad{args.plugin_name, /*retry=*/false};
+    return true;
   }
-  return should_stop;
+
+  if (response->disable_bp) {
+    if (BreakpointSP bp = target.GetBreakpointByID(break_id))
+      bp->SetEnabled(false);
+  }
+
+  const GPUActions &actions = response->actions;
+  if (Status err = HandleGPUActions(actions); err.Fail()) {
+    Debugger::ReportError(err.AsCString());
+    if (actions.load_libraries)
+      m_failed_gpu_load = FailedGPULoad{args.plugin_name, /*retry=*/true};
+    return actions.load_libraries || !response->auto_resume_native;
+  }
+
+  // The host owns the loader breakpoint. Leave an independent GPU running
+  // and preserve a user breakpoint sharing the host site.
+  if (!response->auto_resume_native)
+    return true;
+  if (!actions.load_libraries || !GetStopOnSharedLibraryEvents())
+    return false;
+  if (ThreadSP thread = context->exe_ctx_ref.GetThreadSP()) {
+    auto info = thread->GetStopInfo();
+    if (!info || info->GetStopReason() != eStopReasonBreakpoint)
+      return true;
+    auto site = GetBreakpointSiteList().FindByID(info->GetValue());
+    if (site && site->IsInternal())
+      thread->SetStopInfo(
+          StopInfo::CreateStopReasonDyld(*thread, "GPU dynamic loader"));
+  }
+  return true;
 }
 
 void ProcessGDBRemote::DeliverPendingGPUSymbols(const ModuleList &modules) {
@@ -1048,13 +1064,15 @@ Status ProcessGDBRemote::HandleGPUActions(const GPUActions &gpu_action) {
     return error;
   lldb::TargetSP gpu_target_sp =
       GetTarget().GetGPUPluginTarget(gpu_action.plugin_name);
-  if (!gpu_target_sp)
-    return error;
-  lldb::ProcessSP gpu_process_sp = gpu_target_sp->GetProcessSP();
+  lldb::ProcessSP gpu_process_sp =
+      gpu_target_sp ? gpu_target_sp->GetProcessSP() : nullptr;
   // A GPU process that lldb detached from, or that has exited, has no GDB
   // server to act on.
-  if (!gpu_process_sp || !gpu_process_sp->IsAlive())
+  if (!gpu_process_sp || !gpu_process_sp->IsAlive()) {
+    if (gpu_action.load_libraries)
+      return Status::FromErrorString("Missing GPU process for module update");
     return error;
+  }
   ProcessGDBRemote *gpu_process = (ProcessGDBRemote *)gpu_process_sp.get();
 
   LLDB_LOG(log, "ProcessGDBRemote::HandleGPUActions(...) process = {}",
@@ -1650,7 +1668,6 @@ ProcessGDBRemote::TraceGetBinaryData(const TraceGetBinaryDataRequest &request) {
 }
 
 void ProcessGDBRemote::DidExit() {
-  m_sync_state.DidEnd(eStateExited);
   // When we exit, disconnect from the GDB server communications
   m_gdb_comm.Disconnect();
 }
@@ -1662,6 +1679,23 @@ void ProcessGDBRemote::DidAttach(ArchSpec &process_arch) {
 }
 
 Status ProcessGDBRemote::WillResume() {
+  if (m_failed_gpu_load) {
+    // Retry only the module refresh, never the connection or the breakpoint
+    // callback. The server retains the delta until the host resumes.
+    auto target = GetTarget().GetGPUPluginTarget(m_failed_gpu_load->plugin);
+    auto gpu = target ? target->GetProcessSP() : nullptr;
+    if (!gpu)
+      return Status::FromErrorString(
+          "GPU connection unavailable after loader failure");
+    if (gpu->IsAlive()) {
+      if (!m_failed_gpu_load->retry)
+        return Status::FromErrorString(
+            "GPU loader failed. Detach the GPU before continuing.");
+      if (auto err = gpu->LoadModules())
+        return Status::FromError(std::move(err));
+    }
+    m_failed_gpu_load.reset();
+  }
   m_continue_c_tids.clear();
   m_continue_C_tids.clear();
   m_continue_s_tids.clear();
@@ -3194,7 +3228,6 @@ Status ProcessGDBRemote::DoDetach(bool keep_stopped) {
   StopAsyncThread();
 
   SetPrivateState(eStateDetached);
-  m_sync_state.DidEnd(eStateDetached);
   ResumePrivateStateThread();
 
   // KillDebugserverProcess ();
@@ -6156,8 +6189,13 @@ llvm::Error ProcessGDBRemote::LoadModules() {
   ///   future if we need this method of shared library load notification.
   /// - The GPU process stop reply packet contains for a GPU thread has the
   ///   "library;" key in the key value pairs.
-  if (m_dyld_up && m_dyld_up->HandleStopReasonDynamicLoader())
-    return llvm::ErrorSuccess();
+  if (m_dyld_up) {
+    auto handled = m_dyld_up->HandleStopReasonDynamicLoader();
+    if (!handled)
+      return handled.takeError();
+    if (*handled)
+      return llvm::Error::success();
+  }
 
   // request a list of loaded libraries from GDBServer
   llvm::Expected<LoadedModuleInfoList> module_list = GetLoadedModuleList();
@@ -7016,12 +7054,8 @@ void ProcessGDBRemote::SyncState::WaitForResume(uint64_t stop_id) {
   Log *log = GetLog(GDBRLog::Plugin);
   std::unique_lock<std::mutex> ulock(m_mutex);
   LOG_HELPER("entering");
-  // Wait until the GPU resumes from this stop or leaves the session.
+  // Wait for this stop to resume or a later stop to arrive.
   m_cv.wait(ulock, [this, stop_id, log] {
-    // The user can detach at a library stop. The native loader must not
-    // wait for a GPU continue that can no longer arrive.
-    if (m_state == eStateDetached || m_state == eStateExited)
-      return true;
     if (m_stop_id.has_value()) {
       // Check if we are already past the stop_id, if so we can return.
       if (m_stop_id.value_or(0) > stop_id) {
@@ -7044,6 +7078,6 @@ void ProcessGDBRemote::SyncState::WaitForResume(uint64_t stop_id) {
     }
     return false; // Keep waiting
   });
-  LOG_HELPER("resume wait finished");
+  LOG_HELPER("process resumed, success");
 }
 #undef LOG_HELPER

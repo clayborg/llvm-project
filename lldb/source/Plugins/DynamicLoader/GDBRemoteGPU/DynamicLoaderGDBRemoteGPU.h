@@ -50,8 +50,8 @@ public:
 
   void DidLaunch() override;
 
-  bool HandleStopReasonDynamicLoader() override;
-  
+  llvm::Expected<bool> HandleStopReasonDynamicLoader() override;
+
   lldb::ThreadPlanSP GetStepThroughTrampolinePlan(lldb_private::Thread &thread,
                                                   bool stop_others) override;
 
@@ -61,15 +61,9 @@ public:
   llvm::StringRef GetPluginName() override { return GetPluginNameStatic(); }
 
 private:
-  /// Load all modules by sending a "jGPUPluginGetDynamicLoaderLibraryInfo"
-  /// packet to the GDB server.
-  ///
-  /// \param[in] full
-  ///     If true, load all modules. If false, load or unload only new modules.
-  ///
-  /// \returns True if the GDB server supports the packet named 
-  ///     "jGPUPluginGetDynamicLoaderLibraryInfo", false otherwise.
-  bool LoadModulesFromGDBServer(bool full);
+  llvm::Error LoadModulesFromGDBServer();
+  // Retry the full attach snapshot if the initial query or load failed.
+  bool m_need_full_list = true;
 };
 
 #endif // LLDB_SOURCE_PLUGINS_DYNAMICLOADER_STATIC_DYNAMICLOADERGDBREMOTEGPU_H

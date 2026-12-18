@@ -72,7 +72,11 @@ public:
 
   /// Called by the GPU process once it has detached from the AMD debug
   /// library, which closes the notifier that the plug-in watches.
-  void GpuProcessDidDetach() { m_gpu_event_read_up.reset(); }
+  void GpuProcessDidDetach() {
+    m_gpu_event_read_up.reset();
+    m_pending_loader.reset();
+    m_amd_dbg_api_state = AmdDbgApiState::Detached;
+  }
 
   NativeProcessProtocol *GetNativeProcess() {
     return m_native_process.GetCurrentProcess();
@@ -120,8 +124,11 @@ private:
   Status HandleAmdDbgApiAttachError(llvm::StringRef error_msg,
                                     amd_dbgapi_status_t status);
 
-  bool HandleGPUInternalBreakpointHit(const GPUInternalBreakpoinInfo &bp);
-  bool ProcessGPUEvents(amd_dbgapi_event_kind_t until_event_kind);
+  llvm::Error
+  HandleGPUInternalBreakpointHit(const GPUInternalBreakpoinInfo &bp);
+  llvm::Error
+  ProcessGPUEvents(amd_dbgapi_event_kind_t until = AMD_DBGAPI_EVENT_KIND_NONE);
+  llvm::Error DrainEvents(amd_dbgapi_event_kind_t until, bool &wave_stopped);
   void HandleNotifierDataReady();
   bool ReadyToAttachDebugLibrary();
   bool ReadyToSetGpuLoaderBreakpointByAddress();
@@ -131,7 +138,8 @@ private:
   // Keep its code object event until the client has installed breakpoints.
   struct PendingLoader {
     lldb::pid_t pid;
-    std::optional<amd_dbgapi_event_id_t> update;
+    // EVENT_NONE after acknowledgment, while waiting for BREAKPOINT_RESUME.
+    amd_dbgapi_event_id_t update;
   };
   std::optional<PendingLoader> m_pending_loader;
 
