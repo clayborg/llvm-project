@@ -215,18 +215,16 @@ bool ArchitectureIntelGT::ParseVendorDWARFOpcode(
   // Extract bit_size bits from a register. Operand: u8 bit_size.
   // Stack: [dwarf_reg, bit_offset] -> [value].
   case DW_OP_INTEL_regval_bits: {
-    if (stack.size() < 2)
+    // Validate everything before consuming the operand or changing the
+    // stack, so a failure leaves the evaluation state untouched.
+    if (stack.size() < 2 || !reg_ctx)
       return false;
 
-    uint8_t bit_size = opcodes.GetU8(&offset);
+    lldb::offset_t operand_offset = offset;
+    uint8_t bit_size = opcodes.GetU8(&operand_offset);
 
     uint64_t bit_offset = stack.back().GetScalar().ULongLong();
-    stack.pop_back();
-    uint32_t dwarf_reg_num = stack.back().GetScalar().UInt();
-    stack.pop_back();
-
-    if (!reg_ctx)
-      return false;
+    uint32_t dwarf_reg_num = stack[stack.size() - 2].GetScalar().UInt();
 
     uint32_t lldb_reg_num =
         reg_ctx->ConvertRegisterKindToRegisterNumber(reg_kind, dwarf_reg_num);
@@ -273,7 +271,10 @@ bool ArchitectureIntelGT::ParseVendorDWARFOpcode(
     uint64_t mask = (bit_size >= 64) ? ~0ULL : ((1ULL << bit_size) - 1);
     extracted &= mask;
 
+    stack.pop_back(); // bit_offset
+    stack.pop_back(); // dwarf_reg
     stack.push_back(Scalar(extracted));
+    offset = operand_offset;
 
     LLDB_LOGF(log,
               "DW_OP_INTEL_regval_bits: reg=%s[%u] bits[%" PRIu64 ":%" PRIu64

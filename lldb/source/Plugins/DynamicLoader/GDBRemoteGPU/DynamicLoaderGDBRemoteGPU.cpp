@@ -101,32 +101,35 @@ bool DynamicLoaderGDBRemoteGPU::LoadModulesFromGDBServer(bool full) {
 
   for (const GPUDynamicLoaderLibraryInfo &info : response->library_infos) {
     std::shared_ptr<DataBufferHeap> data_sp;
-    // Read the object file from memory if requested.
-    if (info.load && info.native_memory_address && info.native_memory_size) {
-      LLDB_LOG(log, "Reading \"{0}\" from memory at {1:x}", info.pathname,
-               *info.native_memory_address);
-      if (cpu_target_sp) {
-        if (send_process) {
-          data_sp =
-              std::make_shared<DataBufferHeap>(*info.native_memory_size, 0);
-          Status error;
-          const size_t bytes_read = send_process->ReadMemory(
-              *info.native_memory_address, data_sp->GetBytes(),
-              data_sp->GetByteSize(), error);
-          if (bytes_read != *info.native_memory_size) {
-            LLDB_LOG(log, "Failed to read \"{0}\" from memory at {1:x}: {2}",
-                     info.pathname, *info.native_memory_address, error);
-            data_sp.reset();
-          }
-        } else {
-          LLDB_LOG(log, "Invalid CPU process for \"{0}\" from memory at {1:x}",
-                   info.pathname, *info.native_memory_address);
-        }
-      } else {
-        LLDB_LOG(log, "Invalid CPU target for \"{0}\" from memory at {1:x}",
-                 info.pathname, *info.native_memory_address);
+    // Read the object file from memory if requested. An image in GPU memory
+    // is read through the GPU process. An image in native memory is read
+    // through the CPU process, which may not be the process the dyld packet
+    // was sent to.
+    auto read_image = [&](Process *process, const char *process_kind,
+                          addr_t addr, addr_t size) {
+      LLDB_LOG(log, "Reading \"{0}\" from {1} memory at {2:x}", info.pathname,
+               process_kind, addr);
+      if (!process) {
+        LLDB_LOG(log, "Invalid {0} process for \"{1}\" from memory at {2:x}",
+                 process_kind, info.pathname, addr);
+        return;
       }
-    }
+      data_sp = std::make_shared<DataBufferHeap>(size, 0);
+      Status error;
+      const size_t bytes_read = process->ReadMemory(
+          addr, data_sp->GetBytes(), data_sp->GetByteSize(), error);
+      if (bytes_read != size) {
+        LLDB_LOG(log, "Failed to read \"{0}\" from {1} memory at {2:x}: {3}",
+                 info.pathname, process_kind, addr, error);
+        data_sp.reset();
+      }
+    };
+    if (info.load && info.gpu_memory_address && info.gpu_memory_size)
+      read_image(gpu_process, "GPU", *info.gpu_memory_address,
+                 *info.gpu_memory_size);
+    else if (info.load && info.native_memory_address && info.native_memory_size)
+      read_image(cpu_process_sp.get(), "CPU", *info.native_memory_address,
+                 *info.native_memory_size);
     // Extract the UUID if available.
     UUID uuid;
     if (info.uuid_str)

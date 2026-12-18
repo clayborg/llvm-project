@@ -314,6 +314,12 @@ struct GPUDynamicLoaderLibraryInfo {
   /// in the native process, then this size of the in memory image that starts
   /// at \a native_memory_address.
   std::optional<lldb::addr_t> native_memory_size;
+  /// If this library is only available as an in memory image of an object file
+  /// in the GPU process's own memory, then this address holds the address from
+  /// which the image can be read through the GPU process.
+  std::optional<lldb::addr_t> gpu_memory_address;
+  /// The size of the in memory image that starts at \a gpu_memory_address.
+  std::optional<lldb::addr_t> gpu_memory_size;
   /// If the library exists inside of a file at an offset, \a file_offset will
   /// have a value that is the offset in bytes from the start of the file
   /// specified by \a pathname.

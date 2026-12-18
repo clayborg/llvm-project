@@ -2293,8 +2293,7 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
         if (dwarf_cu->ParseVendorDWARFOpcode(op, opcodes, offset, exe_ctx,
                                              reg_ctx, reg_kind, stack))
           break;
-      }
-      if (exe_ctx) {
+      } else if (exe_ctx) {
         if (Target *target = exe_ctx->GetTargetPtr()) {
           if (Architecture *arch = target->GetArchitecturePlugin()) {
             if (arch->ParseVendorDWARFOpcode(op, opcodes, offset, exe_ctx,

@@ -2811,7 +2811,7 @@ StateType ProcessGDBRemote::SetThreadStopInfo(StringExtractor &stop_packet) {
         }
       } else if (key.compare("lane") == 0) {
         lldb::tid_t tmp_id = 0;
-        if (!key.getAsInteger(0, tmp_id))
+        if (!value.getAsInteger(0, tmp_id))
           lane_id = tmp_id;
       } else if (key.size() == 2 && ::isxdigit(key[0]) && ::isxdigit(key[1])) {
         uint32_t reg = UINT32_MAX;

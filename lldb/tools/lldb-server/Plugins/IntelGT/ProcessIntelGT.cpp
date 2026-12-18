@@ -855,10 +855,12 @@ ProcessIntelGT::GetGPUDynamicLoaderLibraryInfos(
     uint64_t mem_addr = 0, mem_size = 0;
     if (sscanf(co.uri.c_str(), "memory://0x%" SCNx64 "+0x%" SCNx64, &mem_addr,
                &mem_size) == 2) {
-      info.native_memory_address = static_cast<addr_t>(mem_addr);
-      info.native_memory_size = static_cast<addr_t>(mem_size);
+      // Kernel ELF images live in GPU memory, which only the GPU process can
+      // read.
+      info.gpu_memory_address = static_cast<addr_t>(mem_addr);
+      info.gpu_memory_size = static_cast<addr_t>(mem_size);
     }
-    if (co.load_address != 0 && info.native_memory_address.has_value()) {
+    if (co.load_address != 0 && info.gpu_memory_address.has_value()) {
       addr_t pre_linked_base = LLDB_INVALID_ADDRESS;
       for (const ModuleAddrRange &r : m_module_addr_ranges) {
         if (r.execution_base == static_cast<addr_t>(co.load_address)) {

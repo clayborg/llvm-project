@@ -252,6 +252,8 @@ bool fromJSON(const llvm::json::Value &value, GPUDynamicLoaderLibraryInfo &data,
          o.mapOptional("load_address", data.load_address) &&
          o.mapOptional("native_memory_address", data.native_memory_address) &&
          o.mapOptional("native_memory_size", data.native_memory_size) &&
+         o.mapOptional("gpu_memory_address", data.gpu_memory_address) &&
+         o.mapOptional("gpu_memory_size", data.gpu_memory_size) &&
          o.mapOptional("file_offset", data.file_offset) &&
          o.mapOptional("file_size", data.file_size) &&
          o.map("loaded_sections", data.loaded_sections);
@@ -265,6 +267,8 @@ llvm::json::Value toJSON(const GPUDynamicLoaderLibraryInfo &data) {
              {"load_address", data.load_address},
              {"native_memory_address", data.native_memory_address},
              {"native_memory_size", data.native_memory_size},
+             {"gpu_memory_address", data.gpu_memory_address},
+             {"gpu_memory_size", data.gpu_memory_size},
              {"file_offset", data.file_offset},
              {"file_size", data.file_size},
              {"loaded_sections", data.loaded_sections}});

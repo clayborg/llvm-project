@@ -40,9 +40,10 @@ public:
     NoAsmVariants = true;
     // Data layout mirrors the Intel SPIR-V variant (64-bit pointers, common
     // GPU vector alignments). This matters for Clang's ASTContext type-size
-    // queries; LLDB does not JIT Intel Xe code from this TargetInfo.
+    // queries; LLDB does not JIT Intel Xe code from this TargetInfo. Leave
+    // globals and functions in address space 0.
     resetDataLayout("e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-"
-                    "v256:256-v512:512-v1024:1024-n8:16:32:64-G1-P9-A0");
+                    "v256:256-v512:512-v1024:1024-n8:16:32:64");
   }
 
   void getTargetDefines(const LangOptions &Opts,

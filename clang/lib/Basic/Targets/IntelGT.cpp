@@ -17,6 +17,6 @@ using namespace clang;
 using namespace clang::targets;
 
 void IntelGTTargetInfo::getTargetDefines(const LangOptions &Opts,
-                                        MacroBuilder &Builder) const {
+                                         MacroBuilder &Builder) const {
   DefineStd(Builder, "INTELGT", Opts);
 }
