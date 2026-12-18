@@ -673,14 +673,7 @@ private:
   llvm::StringMap<std::unique_ptr<FieldEnum>> m_registers_enum_types;
 
   SyncState m_sync_state;
-
-  // A failed loader callback must not let a later Continue bypass the load.
-  struct FailedGPULoad {
-    std::string plugin;
-    bool retry;
-  };
-  std::optional<FailedGPULoad> m_failed_gpu_load;
-
+  
   //  Map to track processed GPU actions.
   std::unordered_map<std::string, uint32_t> m_processed_gpu_actions;
 

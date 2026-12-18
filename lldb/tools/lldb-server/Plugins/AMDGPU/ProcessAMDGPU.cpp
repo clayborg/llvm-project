@@ -593,10 +593,7 @@ ProcessAMDGPU::GetGPUDynamicLoaderLibraryInfos(
     }
   }
 
-  // Attach consumes the initial snapshot. Keep later deltas available for
-  // retries until the host resumes from the corresponding loader stop.
-  if (args.full)
-    m_gpu_module_manager.ClearChangedObjectList();
+  m_gpu_module_manager.ClearChangedObjectList();
   return response;
 }
 

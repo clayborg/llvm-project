@@ -101,10 +101,8 @@ class GpuCpuSyncTestCase(AmdGpuTestCaseBase):
             lldbutil.expect_state_changes(
                 self, listener, self.cpu_process, [lldb.eStateStopped]
             )
-            self.assertEqual(
-                self.cpu_process.GetSelectedThread().GetStopReason(),
-                lldb.eStopReasonDynamicLoader,
-            )
+            thread = self.cpu_process.GetSelectedThread()
+            self.assertIn("GPU plug-in breakpoint", thread.GetStopDescription(100))
         finally:
             self.runCmd(f"settings set {setting} false")
 

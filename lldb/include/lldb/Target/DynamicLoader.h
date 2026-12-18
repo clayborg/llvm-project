@@ -96,8 +96,8 @@ public:
   /// set a breakpoint in the process, but rely on being notified by a driver or
   /// debug services that shared libraries are available.
   ///
-  /// \returns False for an unsupported request, or an error if loading failed.
-  virtual llvm::Expected<bool> HandleStopReasonDynamicLoader() { return false; }
+  /// \returns True if handled, false otherwise.
+  virtual bool HandleStopReasonDynamicLoader() { return false; }
 
   /// Get whether the process should stop when images change.
   ///

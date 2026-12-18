@@ -612,7 +612,6 @@ Status LLDBServerPluginAMDGPU::FinishLoaderBreakpoint() {
       SetErrorState();
       return Status::FromError(std::move(err));
     }
-    GetGPUProcess()->m_gpu_module_manager.ClearChangedObjectList();
   }
   return Status::FromError(
       ProcessGPUEvents(AMD_DBGAPI_EVENT_KIND_BREAKPOINT_RESUME));
