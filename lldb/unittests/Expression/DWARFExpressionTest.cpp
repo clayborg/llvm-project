@@ -1534,6 +1534,7 @@ TEST_F(DWARFExpressionMockProcessTest, get_value_as_data) {
 TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_form_aspace_address) {
   TestContext test_ctx;
   MockMemory::Map memory = {
+      {{0x8, 4}, {0x1, 0x2, 0x3, 0x4}},
       {{0x8, 4, 5}, {0xa, 0xb, 0xc, 0xd}},
   };
   ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, memory));
@@ -1554,6 +1555,16 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_form_aspace_address) {
   // The value data should be the bytes at the load address.
   EXPECT_THAT(GetValueAsData(*value, &exe_ctx, 4),
               testing::ContainerEq(memory[{8, 4, 5}]));
+
+  // Address space 0 (DW_ASPACE_LLVM_none) puts the address back in the default
+  // address space.
+  llvm::Expected<Value> default_value = Eval(
+      {DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address,
+       DW_OP_lit0, DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address});
+  ASSERT_THAT_EXPECTED(default_value, ExpectLoadAddress(8));
+  EXPECT_FALSE(default_value->GetAddressSpaceId().has_value());
+  EXPECT_THAT(GetValueAsData(*default_value, &exe_ctx, 4),
+              testing::ContainerEq(memory[{8, 4}]));
 }
 
 TEST_F(DWARFExpressionMockProcessTest, DW_OP_deref_address_space) {
@@ -1590,6 +1601,53 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_deref_address_space) {
       Eval({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
             DW_OP_LLVM_form_aspace_address, DW_OP_deref_size, 2}),
       ExpectLoadAddress(0x0b0a));
+}
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_deref_value_address_space) {
+  TestContext test_ctx;
+  // Address 8 in address space 5, as thread 1 sees it, holds the address 0x10.
+  // Address 0x10 holds different bytes in the default address space and in
+  // address space 5.
+  MockMemory::Map memory = {
+      {{0x8, 4, 5, 1}, {0x10, 0x0, 0x0, 0x0}},
+      {{0x10, 4}, {0x1, 0x2, 0x3, 0x4}},
+      {{0x10, 4, 5, 1}, {0xa, 0xb, 0xc, 0xd}},
+  };
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, memory));
+  ExecutionContext exe_ctx(test_ctx.thread_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  auto Eval = [&](llvm::ArrayRef<uint8_t> expr_data) {
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx);
+  };
+
+  // The address that DW_OP_deref reads from address space 5 is in the default
+  // address space.
+  llvm::Expected<Value> value =
+      Eval({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+            DW_OP_LLVM_form_aspace_address, DW_OP_deref});
+  ASSERT_THAT_EXPECTED(value, ExpectLoadAddress(0x10));
+  EXPECT_FALSE(value->GetAddressSpaceId().has_value());
+  EXPECT_THAT(GetValueAsData(*value, &exe_ctx, 4),
+              testing::ContainerEq(memory[{0x10, 4}]));
+
+  // So is the address that DW_OP_deref_size reads.
+  llvm::Expected<Value> sized_value =
+      Eval({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+            DW_OP_LLVM_form_aspace_address, DW_OP_deref_size, 4});
+  ASSERT_THAT_EXPECTED(sized_value, ExpectLoadAddress(0x10));
+  EXPECT_FALSE(sized_value->GetAddressSpaceId().has_value());
+
+  // DW_OP_LLVM_form_aspace_address can put it in address space 5.
+  llvm::Expected<Value> space_5_value =
+      Eval({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+            DW_OP_LLVM_form_aspace_address, DW_OP_deref, DW_OP_lit5,
+            DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address});
+  ASSERT_THAT_EXPECTED(space_5_value, ExpectLoadAddress(0x10));
+  ASSERT_TRUE(space_5_value->GetAddressSpaceId().has_value());
+  EXPECT_EQ(space_5_value->GetAddressSpaceId().value(), (uint64_t)5);
+  EXPECT_THAT(GetValueAsData(*space_5_value, &exe_ctx, 4),
+              testing::ContainerEq(memory[{0x10, 4, 5, 1}]));
 }
 
 TEST_F(DWARFExpressionMockProcessTest, DW_OP_piece_address_space) {

@@ -1053,6 +1053,9 @@ static llvm::Error Evaluate_DW_OP_deref_size(
     return llvm::createStringError("invalid value for DW_OP_deref_size");
   }
 
+  // What the operation read is a value, whatever address space it was read
+  // from. Used as an address, it is in the default address space.
+  stack.back().ClearAddressSpaceId();
   return llvm::Error::success();
 }
 
@@ -1078,6 +1081,8 @@ static llvm::Error Evaluate_DW_OP_LLVM_user(DWARFExpression::Stack &stack,
     // address space ID.
     if (uint64_t address_space_id = address_space.GetScalar().ULongLong())
       stack.back().SetAddressSpaceId(address_space_id);
+    else
+      stack.back().ClearAddressSpaceId();
     break;
   }
   case DW_OP_LLVM_offset:
