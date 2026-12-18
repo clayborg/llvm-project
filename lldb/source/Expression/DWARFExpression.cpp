@@ -899,6 +899,20 @@ static Scalar DerefSizeExtractDataHelper(uint8_t *addr_bytes,
   return addr_data.GetAddress(&addr_data_offset);
 }
 
+/// \a addr in the address space of \a location, as the thread of \a exe_ctx
+/// sees it: an address space other than the default one, such as AMDGPU
+/// private or local memory, can name different memory in each thread.
+static ProcessAddress MakeProcessAddress(Value &location, lldb::addr_t addr,
+                                         ExecutionContext *exe_ctx) {
+  const lldb::addr_space_t addr_space =
+      location.GetAddressSpaceId().value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID);
+  std::optional<lldb::tid_t> tid;
+  if (addr_space != LLDB_DEFAULT_ADDRESS_SPACE_ID && exe_ctx)
+    if (Thread *thread = exe_ctx->GetThreadPtr())
+      tid = thread->GetID();
+  return ProcessAddress(addr, addr_space, tid);
+}
+
 static llvm::Error Evaluate_DW_OP_deref_size(
     DWARFExpression::Stack &stack, ExecutionContext *exe_ctx,
     lldb::ModuleSP module_sp, Process *process, Target *target, uint8_t size,
@@ -1022,7 +1036,9 @@ static llvm::Error Evaluate_DW_OP_deref_size(
     uint8_t addr_bytes[sizeof(lldb::addr_t)];
     Status error;
 
-    if (process->ReadMemory(pointer_addr, &addr_bytes, size, error) != size)
+    if (process->ReadMemory(
+            MakeProcessAddress(stack.back(), pointer_addr, exe_ctx),
+            &addr_bytes, size, error) != size)
       return llvm::createStringError(
           "failed to dereference pointer from 0x%" PRIx64
           " for DW_OP_deref_size: %s\n",
