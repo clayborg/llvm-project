@@ -24,8 +24,6 @@ namespace lldb_server {
 
 class LLDBServerPluginAMDGPU;
 /// \class ProcessAMDGPU
-/// Abstract class that extends \a NativeProcessProtocol for a mock GPU. This
-/// class is used to unit testing the GPU plugins in lldb-server.
 class ProcessAMDGPU : public NativeProcessProtocol {
   // TODO: change NativeProcessProtocol::GetArchitecture() to return by value
   mutable ArchSpec m_arch;
@@ -48,14 +46,6 @@ public:
   ///     Returns an error object.
   Status Signal(int signo) override;
 
-  /// Tells a process to interrupt all operations as if by a Ctrl-C.
-  ///
-  /// The default implementation will send a local host's equivalent of
-  /// a SIGSTOP to the process via the NativeProcessProtocol::Signal()
-  /// operation.
-  ///
-  /// \return
-  ///     Returns an error object.
   Status Interrupt() override;
 
   Status Kill() override;
@@ -105,12 +95,6 @@ public:
   llvm::Error handleDebugEvent(amd_dbgapi_event_id_t eventId,
                                amd_dbgapi_event_kind_t eventKind);
 
-  /// Advance the asynchronous all-stop operation. Each call reconciles the
-  /// live wave list, requests any running waves to stop, and checks whether
-  /// all requested stop events have been processed. Returns false while the
-  /// operation is still pending and true once every live wave is stopped.
-  llvm::Expected<bool> AdvanceStopAllWaves();
-
   bool IsStoppingAllWaves() const { return m_stopping_all_waves; }
   bool IsInterruptPending() const { return m_interrupt_pending; }
 
@@ -128,15 +112,6 @@ public:
 
   LLDBServerPluginAMDGPU *m_debugger = nullptr;
   GpuModuleManager m_gpu_module_manager;
-
-  enum class State {
-    Initializing,
-    ModuleLoadStopped,
-    Running,
-    GPUStopped,
-  };
-  State m_gpu_state = State::Initializing;
-  std::vector<amd_dbgapi_wave_id_t> m_wave_ids;
 
   ThreadAMDGPU *GetCurrentThreadAMDGPU() {
     return static_cast<ThreadAMDGPU *>(GetCurrentThread());
@@ -173,11 +148,13 @@ private:
 
   WaveAMDGPU &GetOrCreateWave(amd_dbgapi_wave_id_t wave_id);
   llvm::Error SetWaveCreationStopped(bool stopped);
-  void UpdateWaveList();
+  llvm::Expected<bool> AdvanceStopAllWaves();
+  llvm::Error CompleteAllStop();
+  llvm::Error UpdateWaveList();
   llvm::Expected<DbgApiClientMemoryPtr<amd_dbgapi_wave_id_t>>
   GetWaveList(size_t *count, amd_dbgapi_changed_t *changed);
   llvm::Expected<DbgApiWaveInfo> GetWaveInfo(amd_dbgapi_wave_id_t wave_id);
-  void UpdateThreadListFromWaves();
+  llvm::Error UpdateThreadListFromWaves();
   ThreadAMDGPU *FindThread(std::function<bool(ThreadAMDGPU &)> pred);
   lldb::tid_t ChooseCurrentThread();
   void UpdateCurrentThread();

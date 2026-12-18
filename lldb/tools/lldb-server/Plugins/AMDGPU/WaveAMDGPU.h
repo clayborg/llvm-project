@@ -47,7 +47,7 @@ public:
     ClearStopReason();
   }
 
-  void
+  llvm::Error
   AddThreadsToList(ProcessAMDGPU &process,
                    std::vector<std::unique_ptr<NativeThreadProtocol>> &threads);
 

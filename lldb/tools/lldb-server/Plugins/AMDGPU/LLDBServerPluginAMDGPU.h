@@ -99,6 +99,7 @@ public:
   llvm::StringRef GetSessionName();
 
   void GpuRuntimeDidLoad();
+  void StopFailed(const Status &error);
 
   // TODO: make this private
   struct GPUInternalBreakpoinInfo {
@@ -157,6 +158,7 @@ private:
     Initialized,
     Attached,
     RuntimeLoaded,
+    StopFailed,
     Detached,
     Error,
   };

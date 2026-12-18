@@ -329,6 +329,17 @@ Status LLDBServerPluginAMDGPU::DetachAmdDbgApi() {
   return Status();
 }
 
+void LLDBServerPluginAMDGPU::StopFailed(const Status &error) {
+  m_amd_dbg_api_state = AmdDbgApiState::StopFailed;
+  m_gpu_event_read_up.reset();
+  std::string message =
+      llvm::formatv("Failed to stop GPU waves: {0}. Restart the inferior.\n",
+                    error)
+          .str();
+  m_gdb_server->SendONotification(message.data(), message.size());
+  HaltNativeProcessIfNeeded();
+}
+
 void LLDBServerPluginAMDGPU::HandleNotifierDataReady() {
   Log *log = GetLog(GDBRLog::Plugin);
   LLDB_LOG(log, "{}: m_notifier_fd data is ready", __FUNCTION__);
@@ -365,29 +376,9 @@ LLDBServerPluginAMDGPU::ProcessGPUEvents(amd_dbgapi_event_kind_t until) {
   llvm::Error err = DrainEvents(until, start_all_stop);
   ProcessAMDGPU *process = GetGPUProcess();
 
-  // A wave-stop event starts an all-stop operation. Later notifier callbacks
-  // continue it until every asynchronous wave-stop request has completed.
-  const bool continue_all_stop = process->IsStoppingAllWaves();
-  if (start_all_stop || continue_all_stop) {
-    llvm::Expected<bool> all_waves_stopped = process->AdvanceStopAllWaves();
-    bool should_report_stop;
-    if (!all_waves_stopped) {
-      err = llvm::joinErrors(std::move(err), all_waves_stopped.takeError());
+  if (start_all_stop || process->IsStoppingAllWaves())
+    err = llvm::joinErrors(std::move(err), process->Halt().takeError());
 
-      // Preserve the original stop instead of waiting indefinitely after an
-      // error. Some waves may still be running in this fallback case.
-      should_report_stop = true;
-    } else {
-      // A successful false means that asynchronous wave-stop requests are
-      // still pending. Their events will wake the notifier and retry here.
-      should_report_stop = *all_waves_stopped;
-    }
-
-    if (should_report_stop) {
-      process->UpdateThreads();
-      process->Halt();
-    }
-  }
   return llvm::joinErrors(std::move(err), progress(AMD_DBGAPI_PROGRESS_NORMAL));
 }
 
@@ -488,8 +479,8 @@ Status LLDBServerPluginAMDGPU::CreateGpuProcess(
   m_gdb_server->SetLaunchInfo(info);
 
   Status status = m_gdb_server->LaunchProcess();
-  if (status.Success())
-    GetGPUProcess()->UpdateThreads();
+  if (status.Success() && !GetGPUProcess()->UpdateThreads())
+    return Status::FromErrorString("Failed to initialize GPU threads");
 
   return status;
 }
@@ -648,6 +639,8 @@ LLDBServerPluginAMDGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
 
   // If the GPU plugin is in an error state (e.g. version mismatch), don't
   // try to handle breakpoints - just let the CPU process continue.
+  if (m_amd_dbg_api_state == AmdDbgApiState::StopFailed)
+    return llvm::createStringError("GPU stop failed. Restart the inferior.");
   if (m_amd_dbg_api_state == AmdDbgApiState::Error) {
     LLDB_LOGF(log, "%s: GPU plugin in error state, ignoring breakpoint hit",
               __FUNCTION__);
@@ -714,7 +707,9 @@ std::optional<LLDBSettings> LLDBServerPluginAMDGPU::GetLLDBSettings() {
 std::optional<GPUDynamicLoaderResponse>
 LLDBServerPluginAMDGPU::GetGPUDynamicLoaderLibraryInfos(
     const GPUDynamicLoaderArgs &args) {
-  return GetGPUProcess()->GetGPUDynamicLoaderLibraryInfos(args);
+  if (auto *process = GetGPUProcess())
+    return process->GetGPUDynamicLoaderLibraryInfos(args);
+  return std::nullopt;
 }
 
 void LLDBServerPluginAMDGPU::NativeProcessDidExit(
@@ -752,6 +747,8 @@ GPUActions LLDBServerPluginAMDGPU::GetInitializeActions() {
 }
 
 Status LLDBServerPluginAMDGPU::NativeProcessWillResume(lldb::pid_t pid) {
+  if (m_amd_dbg_api_state == AmdDbgApiState::StopFailed)
+    return Status::FromErrorString("GPU stop failed. Restart the inferior.");
   if (m_pending_loader && m_pending_loader->pid == pid)
     return FinishLoaderBreakpoint();
   return Status();
