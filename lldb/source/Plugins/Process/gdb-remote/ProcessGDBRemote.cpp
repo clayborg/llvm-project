@@ -4560,6 +4560,28 @@ void ProcessGDBRemote::SyncState::WaitForResume(uint32_t stop_id) {
   });
 }
 
+/// Copy the user breakpoints of \p native_target to \p accelerator_target.
+static void CopyBreakpointsToTarget(Target &native_target,
+                                    const TargetSP &accelerator_target) {
+  BreakpointList &bp_list = native_target.GetBreakpointList();
+  std::unique_lock<std::recursive_mutex> lock;
+  bp_list.GetListMutex(lock);
+  for (size_t i = 0; i < bp_list.GetSize(); i++) {
+    BreakpointSP bp_sp = bp_list.GetBreakpointAtIndex(i);
+    StructuredData::ObjectSP data_sp = bp_sp->SerializeToStructuredData();
+    if (!data_sp)
+      continue;
+    StructuredData::ObjectSP bp_data_sp =
+        data_sp->GetObjectForDotSeparatedPath("Breakpoint");
+    Status error;
+    Breakpoint::CreateFromStructuredData(accelerator_target, bp_data_sp, error);
+    if (error.Fail())
+      LLDB_LOG(GetLog(GDBRLog::Process),
+               "failed to copy breakpoint {0} to the accelerator target: {1}",
+               bp_sp->GetID(), error);
+  }
+}
+
 llvm::Error ProcessGDBRemote::HandleAcceleratorConnection(
     const AcceleratorActions &actions) {
   const AcceleratorConnectionInfo &connect_info = *actions.connect_info;
@@ -4615,6 +4637,9 @@ llvm::Error ProcessGDBRemote::HandleAcceleratorConnection(
   if (llvm::Error membership_error = group_sp->AddTarget(
           accelerator_target_sp, TargetGroup::Role::Accelerator))
     return membership_error;
+
+  if (connect_info.copy_native_breakpoints)
+    CopyBreakpointsToTarget(GetTarget(), accelerator_target_sp);
 
   ProcessSP process_sp =
       connect_info.synchronous

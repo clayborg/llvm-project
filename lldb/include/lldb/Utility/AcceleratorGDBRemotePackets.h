@@ -106,6 +106,11 @@ struct AcceleratorConnectionInfo {
   /// process is connected and stopped before continuing. If false, the
   /// connection is made asynchronously.
   bool synchronous = false;
+  /// If true, copy the user breakpoints of the native target to the new
+  /// accelerator target before connecting, so breakpoints set before the
+  /// accelerator existed (for example on a GPU kernel's source line) also
+  /// resolve in accelerator code.
+  bool copy_native_breakpoints = false;
 };
 
 bool fromJSON(const llvm::json::Value &value, AcceleratorConnectionInfo &data,
@@ -227,6 +232,11 @@ struct AcceleratorDynamicLoaderLibraryInfo {
   /// library that only exists in memory.
   std::optional<uint64_t> native_memory_address;
   std::optional<uint64_t> native_memory_size;
+  /// Where the image can be read in the accelerator process, for a library
+  /// that only exists in accelerator memory (for example GPU kernel images in
+  /// device memory). Takes precedence over \a native_memory_address.
+  std::optional<uint64_t> accelerator_memory_address;
+  std::optional<uint64_t> accelerator_memory_size;
   /// Slice of \a pathname holding the object file, when embedded in a
   /// container.
   std::optional<uint64_t> file_offset;

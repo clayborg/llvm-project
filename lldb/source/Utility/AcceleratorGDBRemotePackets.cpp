@@ -92,7 +92,9 @@ bool fromJSON(const Value &value, AcceleratorConnectionInfo &data, Path path) {
          o.map("platform_name", data.platform_name) &&
          o.map("triple", data.triple) &&
          o.mapOptional("exe_path", data.exe_path) &&
-         o.map("synchronous", data.synchronous);
+         o.map("synchronous", data.synchronous) &&
+         o.mapOptional("copy_native_breakpoints",
+                       data.copy_native_breakpoints);
 }
 
 json::Value toJSON(const AcceleratorConnectionInfo &data) {
@@ -100,6 +102,7 @@ json::Value toJSON(const AcceleratorConnectionInfo &data) {
       {"connect_url", data.connect_url}, {"platform_name", data.platform_name},
       {"triple", data.triple},           {"exe_path", data.exe_path},
       {"synchronous", data.synchronous},
+      {"copy_native_breakpoints", data.copy_native_breakpoints},
   };
 }
 
@@ -193,6 +196,10 @@ bool fromJSON(const Value &value, AcceleratorDynamicLoaderLibraryInfo &data,
          o.mapOptional("loaded_sections", data.loaded_sections) &&
          o.mapOptional("native_memory_address", data.native_memory_address) &&
          o.mapOptional("native_memory_size", data.native_memory_size) &&
+         o.mapOptional("accelerator_memory_address",
+                       data.accelerator_memory_address) &&
+         o.mapOptional("accelerator_memory_size",
+                       data.accelerator_memory_size) &&
          o.mapOptional("file_offset", data.file_offset) &&
          o.mapOptional("file_size", data.file_size);
 }
@@ -206,6 +213,8 @@ json::Value toJSON(const AcceleratorDynamicLoaderLibraryInfo &data) {
       {"loaded_sections", data.loaded_sections},
       {"native_memory_address", data.native_memory_address},
       {"native_memory_size", data.native_memory_size},
+      {"accelerator_memory_address", data.accelerator_memory_address},
+      {"accelerator_memory_size", data.accelerator_memory_size},
       {"file_offset", data.file_offset},
       {"file_size", data.file_size},
   };

@@ -243,6 +243,7 @@ TEST(AcceleratorGDBRemotePacketsTest, AcceleratorConnectionInfo) {
   conn.triple = "amdgcn-amd-amdhsa";
   conn.exe_path = "/path/to/accel.elf";
   conn.synchronous = true;
+  conn.copy_native_breakpoints = true;
 
   Expected<AcceleratorConnectionInfo> deserialized = roundtripJSON(conn);
   ASSERT_THAT_EXPECTED(deserialized, Succeeded());
@@ -251,6 +252,7 @@ TEST(AcceleratorGDBRemotePacketsTest, AcceleratorConnectionInfo) {
   EXPECT_EQ(conn.triple, deserialized->triple);
   EXPECT_EQ(conn.exe_path, deserialized->exe_path);
   EXPECT_EQ(conn.synchronous, deserialized->synchronous);
+  EXPECT_TRUE(deserialized->copy_native_breakpoints);
 }
 
 TEST(AcceleratorGDBRemotePacketsTest, AcceleratorConnectionInfoMinimal) {
@@ -268,6 +270,7 @@ TEST(AcceleratorGDBRemotePacketsTest, AcceleratorConnectionInfoMinimal) {
   EXPECT_EQ(conn.triple, deserialized->triple);
   EXPECT_EQ(std::nullopt, deserialized->exe_path);
   EXPECT_FALSE(deserialized->synchronous);
+  EXPECT_FALSE(deserialized->copy_native_breakpoints);
 }
 
 TEST(AcceleratorGDBRemotePacketsTest, AcceleratorActionsWithConnectInfo) {
@@ -312,6 +315,8 @@ TEST(AcceleratorGDBRemotePacketsTest, AcceleratorDynamicLoaderLibraryInfo) {
   lib.load_address = 0x7f000000;
   lib.native_memory_address = 0x1000;
   lib.native_memory_size = 0x2000;
+  lib.accelerator_memory_address = 0x3000;
+  lib.accelerator_memory_size = 0x4000;
   lib.file_offset = 4096;
   lib.file_size = 8192;
 
@@ -329,6 +334,10 @@ TEST(AcceleratorGDBRemotePacketsTest, AcceleratorDynamicLoaderLibraryInfo) {
   EXPECT_EQ(lib.load_address, deserialized->load_address);
   EXPECT_EQ(lib.native_memory_address, deserialized->native_memory_address);
   EXPECT_EQ(lib.native_memory_size, deserialized->native_memory_size);
+  EXPECT_EQ(lib.accelerator_memory_address,
+            deserialized->accelerator_memory_address);
+  EXPECT_EQ(lib.accelerator_memory_size,
+            deserialized->accelerator_memory_size);
   EXPECT_EQ(lib.file_offset, deserialized->file_offset);
   EXPECT_EQ(lib.file_size, deserialized->file_size);
   ASSERT_EQ(1u, deserialized->loaded_sections.size());
@@ -372,4 +381,6 @@ TEST(AcceleratorGDBRemotePacketsTest, DynamicLoaderLibraryInfoOptionalFields) {
   EXPECT_TRUE(deserialized->load);
   EXPECT_TRUE(deserialized->loaded_sections.empty());
   EXPECT_FALSE(deserialized->load_address.has_value());
+  EXPECT_FALSE(deserialized->accelerator_memory_address.has_value());
+  EXPECT_FALSE(deserialized->accelerator_memory_size.has_value());
 }

@@ -3015,6 +3015,7 @@ following fields:
 | `triple`        | string | Target triple for the accelerator target, used to ensure the architecture is compatible with `platform_name`. |
 | `exe_path`      | string | Optional path to the executable to use when creating the accelerator target. If omitted, an empty target is created. |
 | `synchronous`   | bool   | If true, connect synchronously: the client blocks until the accelerator process is connected and stopped before continuing. If false, the connection is made asynchronously. |
+| `copy_native_breakpoints` | bool | (optional) If true, the client copies the user breakpoints of the native target to the accelerator target before connecting. |
 
 **Priority To Implement:** Required for hardware accelerator debugging
 support. Not needed for non-hardware-accelerator debugging.
@@ -3097,6 +3098,8 @@ array of library info objects:
 | `uuid`                  | string | (optional) UUID of the object file, if the plugin knows it. |
 | `native_memory_address` | int    | (optional) Address **in the native (host) process** where the object file image can be read, for a library that only exists in memory. |
 | `native_memory_size`    | int    | (optional) Size of that in-memory image. |
+| `accelerator_memory_address` | int | (optional) Address **in the accelerator process** where the object file image can be read, for a library that only exists in accelerator memory. Takes precedence over `native_memory_address`. |
+| `accelerator_memory_size`    | int | (optional) Size of that in-memory image. |
 | `file_offset`           | int    | (optional) Byte offset of the object file within `pathname`, for a library embedded in a containing file. |
 | `file_size`             | int    | (optional) Size of the object file within that containing file. |
 
