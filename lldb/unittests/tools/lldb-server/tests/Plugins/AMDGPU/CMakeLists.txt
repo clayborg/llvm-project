@@ -17,6 +17,7 @@ add_lldb_unittest(LLDBServerAMDGPUPluginTests
   )
 
 target_include_directories(LLDBServerAMDGPUPluginTests PRIVATE
+  ${LLDB_SOURCE_DIR}/tools/lldb-server
   ${LLDB_SOURCE_DIR}/tools/lldb-server/Plugins/AMDGPU)
 
   add_dependencies(LLDBServerAMDGPUPluginTests lldb-server ${ALL_LLDB_TEST_EXECUTABLES})

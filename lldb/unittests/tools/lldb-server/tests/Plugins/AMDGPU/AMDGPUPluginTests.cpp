@@ -7,14 +7,87 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "GpuModuleManager.h"
+#include "AmdDbgApiHelpers.h"
+#include "LLDBServerPluginAMDGPU.h"
+#include "TestingSupport/Host/NativeProcessTestUtils.h"
 #include "WaveAMDGPU.h"
 #include "lldb/Utility/AmdGpuStopReason.h"
+#include "llvm/Testing/Support/Error.h"
 #include "gtest/gtest.h"
 
 using namespace lldb_private;
 using namespace lldb_server;
 using namespace llvm;
+
+TEST(ProcessAMDGPUTest, FailedStopCannotPublishOrResume) {
+  MainLoop loop;
+  ProcessManagerAMDGPU manager(loop);
+  process_gdb_remote::GDBRemoteCommunicationServerLLGS host(loop, manager,
+                                                            "host");
+  LLDBServerPluginAMDGPU plugin(host, loop);
+  auto cleanup = llvm::make_scope_exit([] { amd_dbgapi_finalize(); });
+
+  // No process is attached to ROCdbgapi. Freezing wave creation must fail.
+  struct TestProcess : ProcessAMDGPU {
+    using NativeProcessProtocol::SetState;
+    using ProcessAMDGPU::ProcessAMDGPU;
+  };
+  testing::NiceMock<MockDelegate> delegate;
+  TestProcess process(AMD_DBGAPI_PROCESS_NONE.handle, delegate, &plugin,
+                      AMD_DBGAPI_ARCHITECTURE_NONE);
+  process.SetState(lldb::eStateRunning, false);
+  EXPECT_CALL(delegate, ProcessStateChanged(&process, lldb::eStateStopped))
+      .Times(0);
+  EXPECT_CALL(delegate, ProcessStateChanged(&process, lldb::eStateExited))
+      .Times(1);
+  EXPECT_TRUE(process.Halt().Fail());
+  EXPECT_FALSE(process.CanResume());
+  EXPECT_TRUE(plugin.NativeProcessWillResume(1).Fail());
+}
+
+TEST(PendingLoaderTest, DelayedResume) {
+  int cookie;
+  auto owner = reinterpret_cast<amd_dbgapi_client_thread_id_t>(&cookie);
+  PendingLoader loader{42, {1}, owner};
+  EXPECT_FALSE(loader.Defer({2}, AMD_DBGAPI_EVENT_KIND_WAVE_STOP));
+  ASSERT_TRUE(
+      loader.Defer({3}, AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED));
+  EXPECT_FALSE(loader.Defer({4}, AMD_DBGAPI_EVENT_KIND_WAVE_STOP));
+  EXPECT_FALSE(
+      loader.Defer({5}, AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED));
+  EXPECT_FALSE(loader.Matches({1}, owner));
+
+  unsigned count = 0;
+  auto ack = [&](amd_dbgapi_event_id_t id) -> Error {
+    EXPECT_EQ(id.handle, 3u);
+    ++count;
+    return Error::success();
+  };
+  // A second continue can arrive before the resume event.
+  EXPECT_THAT_ERROR(loader.AcknowledgeUpdate(ack), Succeeded());
+  EXPECT_THAT_ERROR(loader.AcknowledgeUpdate(ack), Succeeded());
+  EXPECT_EQ(count, 1u);
+  EXPECT_FALSE(
+      loader.Defer({6}, AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED));
+  EXPECT_FALSE(loader.Matches({1}, nullptr));
+  EXPECT_FALSE(loader.Matches({2}, owner));
+  EXPECT_TRUE(loader.Matches({1}, owner));
+}
+
+TEST(PendingLoaderTest, FailedAcknowledgmentIsNotRetriedOnExit) {
+  PendingLoader loader{42, {1}, nullptr};
+  ASSERT_TRUE(
+      loader.Defer({3}, AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED));
+  unsigned count = 0;
+  auto fail = [&](amd_dbgapi_event_id_t) {
+    ++count;
+    return createStringError("invalid event");
+  };
+  EXPECT_EQ(toString(loader.AcknowledgeUpdate(fail)), "invalid event");
+  EXPECT_THAT_ERROR(loader.AcknowledgeUpdate(fail), Succeeded());
+  EXPECT_EQ(count, 1u);
+  EXPECT_FALSE(loader.Matches({1}, nullptr));
+}
 
 class GpuModuleManagerTest : public ::testing::Test {
 protected:
