@@ -1,0 +1,138 @@
+--- !ELF
+FileHeader:
+  Class:   ELFCLASS64
+  Data:    ELFDATA2LSB
+  Type:    ET_EXEC
+  Machine: EM_X86_64
+Sections:
+  - Name:         .data
+    Type:         SHT_PROGBITS
+    Flags:        [ SHF_ALLOC, SHF_WRITE ]
+    Address:      0x1000
+    AddressAlign: 0x8
+    Size:         0x2000
+DWARF:
+  debug_abbrev:
+    - Table:
+        - Code:            0x1
+          Tag:             DW_TAG_compile_unit
+          Children:        DW_CHILDREN_yes
+          Attributes:
+            - Attribute:       DW_AT_language
+              Form:            DW_FORM_data2
+        - Code:            0x2
+          Tag:             DW_TAG_base_type
+          Children:        DW_CHILDREN_no
+          Attributes:
+            - Attribute:       DW_AT_name
+              Form:            DW_FORM_string
+            - Attribute:       DW_AT_encoding
+              Form:            DW_FORM_data1
+            - Attribute:       DW_AT_byte_size
+              Form:            DW_FORM_data1
+        - Code:            0x3
+          Tag:             DW_TAG_variable
+          Children:        DW_CHILDREN_no
+          Attributes:
+            - Attribute:       DW_AT_name
+              Form:            DW_FORM_string
+            - Attribute:       DW_AT_type
+              Form:            DW_FORM_ref4
+            - Attribute:       DW_AT_external
+              Form:            DW_FORM_flag
+            - Attribute:       DW_AT_location
+              Form:            DW_FORM_exprloc
+            - Attribute:       DW_AT_address_class
+              Form:            DW_FORM_data1
+        - Code:            0x4
+          Tag:             DW_TAG_variable
+          Children:        DW_CHILDREN_no
+          Attributes:
+            - Attribute:       DW_AT_name
+              Form:            DW_FORM_string
+            - Attribute:       DW_AT_type
+              Form:            DW_FORM_ref4
+            - Attribute:       DW_AT_external
+              Form:            DW_FORM_flag
+            - Attribute:       DW_AT_location
+              Form:            DW_FORM_exprloc
+  debug_info:
+    - Version:  5
+      UnitType: DW_UT_compile
+      AddrSize: 8
+      Entries:
+        # DW_TAG_compile_unit (DW_LANG_C99)
+        - AbbrCode: 0x1
+          Values:
+            - Value: 0x0c
+        # 0x0f: DW_TAG_base_type int
+        - AbbrCode: 0x2
+          Values:
+            - CStr:  int
+            - Value: 0x05
+            - Value: 0x04
+        # shared_var: DW_OP_addr 0x1000, address class 3
+        - AbbrCode: 0x3
+          Values:
+            - CStr:  shared_var
+            - Value: 0x0f
+            - Value: 0x01
+            - Value: 0x09
+              BlockData: [ 0x03, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 ]
+            - Value: 0x03
+        # private_var: DW_OP_addr 0x1000, address class 5
+        - AbbrCode: 0x3
+          Values:
+            - CStr:  private_var
+            - Value: 0x0f
+            - Value: 0x01
+            - Value: 0x09
+              BlockData: [ 0x03, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 ]
+            - Value: 0x05
+        # global_var: DW_OP_addr 0x20, address class 1
+        - AbbrCode: 0x3
+          Values:
+            - CStr:  global_var
+            - Value: 0x0f
+            - Value: 0x01
+            - Value: 0x09
+              BlockData: [ 0x03, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 ]
+            - Value: 0x01
+        # named_var: DW_OP_constu 0x1000, DW_OP_lit5, DW_OP_LLVM_user
+        # DW_OP_LLVM_form_aspace_address, address class 3
+        - AbbrCode: 0x3
+          Values:
+            - CStr:  named_var
+            - Value: 0x0f
+            - Value: 0x01
+            - Value: 0x06
+              BlockData: [ 0x10, 0x80, 0x20, 0x35, 0xe9, 0x02 ]
+            - Value: 0x03
+        # value_var: DW_OP_lit7, DW_OP_stack_value, address class 3
+        - AbbrCode: 0x3
+          Values:
+            - CStr:  value_var
+            - Value: 0x0f
+            - Value: 0x01
+            - Value: 0x02
+              BlockData: [ 0x37, 0x9f ]
+            - Value: 0x03
+        # unknown_var: DW_OP_addr 0x1000, address class 9
+        - AbbrCode: 0x3
+          Values:
+            - CStr:  unknown_var
+            - Value: 0x0f
+            - Value: 0x01
+            - Value: 0x09
+              BlockData: [ 0x03, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 ]
+            - Value: 0x09
+        # plain_var: DW_OP_addr 0x2000, no address class
+        - AbbrCode: 0x4
+          Values:
+            - CStr:  plain_var
+            - Value: 0x0f
+            - Value: 0x01
+            - Value: 0x09
+              BlockData: [ 0x03, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 ]
+        - AbbrCode: 0x0
+...
