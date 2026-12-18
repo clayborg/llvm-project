@@ -1578,7 +1578,7 @@ GDBRemoteCommunicationServerLLGS::Handle_qProcessInfo(
     return SendErrorResponse(1);
 
   ProcessInstanceInfo proc_info;
-  if (!Host::GetProcessInfo(pid, proc_info))
+  if (!m_current_process->GetProcessInfo(proc_info))
     return SendErrorResponse(1);
 
   StreamString response;
