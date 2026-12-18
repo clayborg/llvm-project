@@ -40,6 +40,9 @@
 #include "llvm/Support/FormatAdapters.h"
 #include "llvm/Support/WithColor.h"
 
+#if defined(LLDB_ENABLE_INTELGT_PLUGIN)
+#include "Plugins/Accelerator/IntelGT/LLDBServerPluginIntelGT.h"
+#endif
 #if defined(LLDB_ENABLE_MOCK_ACCELERATOR_PLUGIN)
 #include "Plugins/Accelerator/Mock/LLDBServerMockAcceleratorPlugin.h"
 #endif
@@ -459,6 +462,13 @@ int main_gdbserver(int argc, char *argv[]) {
   gdb_server.InstallPlugin(
       std::make_unique<lldb_server::LLDBServerMockAcceleratorPlugin>(gdb_server,
                                                                      mainloop));
+#endif
+#if defined(LLDB_ENABLE_INTELGT_PLUGIN)
+  // Level Zero must be called from the same thread as ptrace, so the plugin
+  // shares the native main loop.
+  gdb_server.InstallPlugin(
+      std::make_unique<lldb_server::LLDBServerPluginIntelGT>(gdb_server,
+                                                             mainloop));
 #endif
 
   llvm::StringRef host_and_port;

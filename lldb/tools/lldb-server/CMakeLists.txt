@@ -39,12 +39,20 @@ option(LLDB_ENABLE_MOCK_ACCELERATOR_PLUGIN
 into the lldb-server binary and enables the associated tests. When enabled, \
 lldb-server will advertise accelerator-plugins+ in qSupported." OFF)
 
+option(LLDB_ENABLE_INTELGT_PLUGIN
+  "Enable the Intel GT GPU accelerator plugin in lldb-server. Requires the \
+Level Zero loader (libze_loader) development files." OFF)
+
 add_subdirectory(Plugins)
 
 set(LLDB_SERVER_PLUGINS)
 
 if(LLDB_ENABLE_MOCK_ACCELERATOR_PLUGIN)
   list(APPEND LLDB_SERVER_PLUGINS lldbServerPluginMockAccelerator)
+endif()
+
+if(LLDB_ENABLE_INTELGT_PLUGIN)
+  list(APPEND LLDB_SERVER_PLUGINS lldbServerPluginIntelGT)
 endif()
 
 if(APPLE_EMBEDDED)
@@ -94,4 +102,9 @@ target_link_libraries(lldb-server PRIVATE ${LLDB_SYSTEM_LIBS})
 if(LLDB_ENABLE_MOCK_ACCELERATOR_PLUGIN)
   target_compile_definitions(lldb-server
     PRIVATE LLDB_ENABLE_MOCK_ACCELERATOR_PLUGIN)
+endif()
+
+if(LLDB_ENABLE_INTELGT_PLUGIN)
+  target_compile_definitions(lldb-server
+    PRIVATE LLDB_ENABLE_INTELGT_PLUGIN)
 endif()
