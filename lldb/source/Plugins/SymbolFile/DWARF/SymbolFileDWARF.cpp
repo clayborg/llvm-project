@@ -49,6 +49,7 @@
 
 #include "Plugins/ExpressionParser/Clang/ClangUtil.h"
 #include "Plugins/SymbolFile/DWARF/DWARFDebugInfoEntry.h"
+#include "Plugins/SymbolFile/DWARF/SymbolFileIntelGT.h"
 #include "Plugins/SymbolFile/DWARF/SymbolFileWasm.h"
 #include "Plugins/TypeSystem/Clang/TypeSystemClang.h"
 #include "lldb/Symbol/Block.h"
@@ -571,9 +572,13 @@ llvm::StringRef SymbolFileDWARF::GetDwoDiagnosticSuffix() {
 }
 
 SymbolFile *SymbolFileDWARF::CreateInstance(ObjectFileSP objfile_sp) {
-  if (objfile_sp->GetArchitecture().GetTriple().isWasm())
+  const llvm::Triple &triple = objfile_sp->GetArchitecture().GetTriple();
+  if (triple.isWasm())
     return new SymbolFileWasm(std::move(objfile_sp),
                               /*dwo_section_list*/ nullptr);
+  if (triple.isIntelGPU())
+    return new SymbolFileIntelGT(std::move(objfile_sp),
+                                 /*dwo_section_list*/ nullptr);
   return new SymbolFileDWARF(std::move(objfile_sp),
                              /*dwo_section_list*/ nullptr);
 }
