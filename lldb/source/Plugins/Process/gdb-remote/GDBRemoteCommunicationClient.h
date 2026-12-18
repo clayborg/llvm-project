@@ -223,6 +223,12 @@ public:
   /// Whether the server advertised address-space support ("address-spaces+").
   bool GetAddressSpacesSupported() const { return m_supports_address_spaces; }
 
+  /// Whether the server takes the address space suffix on memory writes
+  /// ("address-space-writes+").
+  bool GetAddressSpaceWritesSupported() const {
+    return m_supports_address_space_writes;
+  }
+
   void GetRemoteQSupported();
 
   bool GetVContSupported(char flavor);
@@ -635,7 +641,8 @@ protected:
       m_supports_qModuleInfo : 1, m_supports_jThreadsInfo : 1,
       m_supports_jModulesInfo : 1, m_supports_vFileSize : 1,
       m_supports_vFileMode : 1, m_supports_vFileExists : 1, m_supports_vRun : 1,
-      m_supports_address_spaces : 1, m_supports_jGPUGetKernelInfos : 1;
+      m_supports_address_spaces : 1, m_supports_address_space_writes : 1,
+      m_supports_jGPUGetKernelInfos : 1;
 
   /// Current gdb remote protocol process identifier for all other operations
   lldb::pid_t m_curr_pid = LLDB_INVALID_PROCESS_ID;

@@ -11,8 +11,10 @@
 
 #include "lldb/Host/common/NativeProcessProtocol.h"
 #include "lldb/Utility/ProcessInfo.h"
+#include <map>
 #include <memory>
 #include <optional>
+#include <tuple>
 
 namespace lldb_private {
 namespace lldb_server {
@@ -33,6 +35,25 @@ class ProcessMockGPU : public NativeProcessProtocol {
   // Guarded by m_state_mutex.
   std::shared_ptr<ResumeStop> m_pending_resume_stop;
   bool m_detach_failed = false;
+  /// The bytes written to the address spaces, by address space, thread and
+  /// address. The thread is 0 in "Global" memory, which every thread shares.
+  std::map<std::tuple<lldb::addr_space_t, lldb::tid_t, lldb::addr_t>, uint8_t>
+      m_written_memory;
+
+  /// Get the thread whose memory \a process_addr is in, or 0 for memory that
+  /// every thread shares.
+  ///
+  /// \param[in] process_addr
+  ///     An address in an address space other than the default one.
+  ///
+  /// \param[in] access
+  ///     "reading from" or "writing to", for the error message.
+  ///
+  /// \return
+  ///     The thread, or an error for an address space or a thread that the
+  ///     process doesn't have, or for "Thread" memory with no thread.
+  llvm::Expected<lldb::tid_t>
+  GetMemoryThread(const ProcessAddress &process_addr, llvm::StringRef access);
 
 public:
 
@@ -86,6 +107,9 @@ class Manager : public NativeProcessProtocol::Manager {
 
   Status WriteMemory(lldb::addr_t addr, const void *buf, size_t size,
                      size_t &bytes_written) override;
+
+  Status WriteMemory(const ProcessAddress &process_addr, const void *buf,
+                     size_t size, size_t &bytes_written) override;
 
   lldb::addr_t GetSharedLibraryInfoAddress() override;
 

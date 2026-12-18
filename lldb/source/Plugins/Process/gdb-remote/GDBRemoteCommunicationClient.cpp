@@ -74,7 +74,8 @@ GDBRemoteCommunicationClient::GDBRemoteCommunicationClient()
       m_supports_jThreadsInfo(true), m_supports_jModulesInfo(true),
       m_supports_vFileSize(true), m_supports_vFileMode(true),
       m_supports_vFileExists(true), m_supports_vRun(true),
-      m_supports_address_spaces(false), m_supports_jGPUGetKernelInfos(true),
+      m_supports_address_spaces(false), m_supports_address_space_writes(false),
+      m_supports_jGPUGetKernelInfos(true),
 
       m_host_arch(), m_host_distribution_id(), m_process_arch(), m_os_build(),
       m_os_kernel(), m_hostname(), m_gdb_server_name(),
@@ -326,6 +327,7 @@ void GDBRemoteCommunicationClient::ResetDiscoverableSettings(bool did_exec) {
     m_supports_gpu_plugins = eLazyBoolCalculate;
     m_supports_lldb_settings = eLazyBoolCalculate;
     m_supports_address_spaces = false;
+    m_supports_address_space_writes = false;
     m_supports_jGPUGetKernelInfos = true;
     m_supports_qProcessInfoPID = true;
     m_supports_qfProcessInfo = true;
@@ -388,6 +390,7 @@ void GDBRemoteCommunicationClient::GetRemoteQSupported() {
   m_supports_gpu_plugins = eLazyBoolNo;
   m_supports_lldb_settings = eLazyBoolNo;
   m_supports_address_spaces = false;
+  m_supports_address_space_writes = false;
   m_max_packet_size = UINT64_MAX; // It's supposed to always be there, but if
                                   // not, we assume no limit
 
@@ -450,6 +453,8 @@ void GDBRemoteCommunicationClient::GetRemoteQSupported() {
         m_supports_lldb_settings = eLazyBoolYes;
       else if (x == "address-spaces+")
         m_supports_address_spaces = true;
+      else if (x == "address-space-writes+")
+        m_supports_address_space_writes = true;
       else if (x == "ReverseContinue+")
         m_supports_reverse_continue = eLazyBoolYes;
       else if (x == "ReverseStep+")

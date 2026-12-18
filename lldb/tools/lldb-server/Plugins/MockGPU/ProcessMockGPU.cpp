@@ -175,45 +175,82 @@ std::vector<AddressSpaceInfo> ProcessMockGPU::GetAddressSpaces() {
   return result;
 }
 
+llvm::Expected<lldb::tid_t>
+ProcessMockGPU::GetMemoryThread(const ProcessAddress &process_addr,
+                                llvm::StringRef access) {
+  NativeThreadProtocol *thread = nullptr;
+  if (std::optional<lldb::tid_t> tid = process_addr.GetThreadID()) {
+    thread = GetThreadByID(*tid);
+    if (!thread)
+      return llvm::createStringErrorV("invalid thread ID {0:x}", *tid);
+  }
+
+  switch (process_addr.GetAddressSpace()) {
+  case ADDR_SPACE_1:
+    return 0;
+
+  case ADDR_SPACE_2:
+    // Address space 2 requires a thread.
+    if (thread == nullptr)
+      return llvm::createStringErrorV(
+          "{0} address space \"Thread\" requires a thread", access);
+    return thread->GetID();
+
+  default:
+    return llvm::createStringErrorV("invalid address space {0}",
+                                    process_addr.GetAddressSpace());
+  }
+}
+
 Status ProcessMockGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
                                   size_t size, size_t &bytes_read) {
   if (process_addr.IsInDefaultAddressSpace())
     return Status::FromErrorString("unimplemented");
 
-  const lldb::addr_space_t addr_space = process_addr.GetAddressSpace();
-  NativeThreadProtocol *thread = nullptr;
-  if (std::optional<lldb::tid_t> tid = process_addr.GetThreadID()) {
-    thread = GetThreadByID(*tid);
-    if (!thread)
-      return Status::FromErrorStringWithFormat("invalid thread ID 0x%" PRIx64,
-                                               *tid);
-  }
-
   bytes_read = 0;
-  switch (addr_space) {
-  case ADDR_SPACE_1:
-    ::memset(buf, '1', size);
-    bytes_read = size;
-    return Status();
+  const lldb::addr_space_t addr_space = process_addr.GetAddressSpace();
+  llvm::Expected<lldb::tid_t> thread =
+      GetMemoryThread(process_addr, "reading from");
+  if (!thread)
+    return Status::FromError(thread.takeError());
 
-  case ADDR_SPACE_2:
-    // Address space 2 requires a thread.
-    if (thread == nullptr)
-      return Status::FromErrorString("reading from address space \"Thread\" "
-                                     "requires a thread");
-    ::memset(buf, '2', size);
-    bytes_read = size;
-    return Status();
-
-  default:
-    return Status::FromErrorStringWithFormat("invalid address space %" PRIu64, 
-                                             addr_space);
+  // A byte that was never written reads as the number of its address space,
+  // in ASCII.
+  const uint8_t unwritten = addr_space == ADDR_SPACE_1 ? '1' : '2';
+  uint8_t *bytes = static_cast<uint8_t *>(buf);
+  for (size_t i = 0; i < size; ++i) {
+    auto pos = m_written_memory.find(
+        {addr_space, *thread, process_addr.GetValue() + i});
+    bytes[i] = pos == m_written_memory.end() ? unwritten : pos->second;
   }
+  bytes_read = size;
+  return Status();
 }
 
 Status ProcessMockGPU::WriteMemory(lldb::addr_t addr, const void *buf,
                                    size_t size, size_t &bytes_written) {
   return Status::FromErrorString("unimplemented");
+}
+
+Status ProcessMockGPU::WriteMemory(const ProcessAddress &process_addr,
+                                   const void *buf, size_t size,
+                                   size_t &bytes_written) {
+  if (process_addr.IsInDefaultAddressSpace())
+    return WriteMemory(process_addr.GetValue(), buf, size, bytes_written);
+
+  bytes_written = 0;
+  const lldb::addr_space_t addr_space = process_addr.GetAddressSpace();
+  llvm::Expected<lldb::tid_t> thread =
+      GetMemoryThread(process_addr, "writing to");
+  if (!thread)
+    return Status::FromError(thread.takeError());
+
+  const uint8_t *bytes = static_cast<const uint8_t *>(buf);
+  for (size_t i = 0; i < size; ++i)
+    m_written_memory[{addr_space, *thread, process_addr.GetValue() + i}] =
+        bytes[i];
+  bytes_written = size;
+  return Status();
 }
 
 lldb::addr_t ProcessMockGPU::GetSharedLibraryInfoAddress() {

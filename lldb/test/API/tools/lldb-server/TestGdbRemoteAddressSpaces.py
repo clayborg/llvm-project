@@ -10,8 +10,10 @@ class TestGdbRemoteAddressSpaces(gdbremote_testcase.GdbRemoteTestCaseBase):
         self.prep_debug_monitor_and_inferior()
         self.add_qSupported_packets()
         features = self.parse_qSupported_response(self.expect_gdbremote_sequence())
-        # A process with no address spaces does not advertise "address-spaces+".
+        # A process with no address spaces does not advertise "address-spaces+"
+        # or "address-space-writes+".
         self.assertNotIn("address-spaces", features)
+        self.assertNotIn("address-space-writes", features)
 
     def test_jAddressSpacesInfo_empty_by_default(self):
         self.build()
