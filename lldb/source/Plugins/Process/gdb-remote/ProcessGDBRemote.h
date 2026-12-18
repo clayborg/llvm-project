@@ -466,6 +466,7 @@ protected:
                     lldb::QueueKind queue_kind, uint64_t queue_serial,
                     std::vector<lldb::addr_t> &added_binaries,
                     StructuredData::ObjectSP &detailed_binaries_info,
+                    std::optional<lldb::tid_t> lane_id,
                     lldb::ThreadSP thread_sp = nullptr);
 
   void ClearThreadIDList();

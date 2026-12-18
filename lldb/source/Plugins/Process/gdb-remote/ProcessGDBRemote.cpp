@@ -1932,7 +1932,8 @@ ThreadSP ProcessGDBRemote::SetThreadStopInfo(
     LazyBool associated_with_dispatch_queue, addr_t dispatch_queue_t,
     std::string &queue_name, QueueKind queue_kind, uint64_t queue_serial,
     std::vector<lldb::addr_t> &added_binaries,
-    StructuredData::ObjectSP &detailed_binaries_info, ThreadSP thread_sp) {
+    StructuredData::ObjectSP &detailed_binaries_info,
+    std::optional<lldb::tid_t> lane_id, ThreadSP thread_sp) {
 
   if (tid == LLDB_INVALID_THREAD_ID)
     return nullptr;
@@ -1955,6 +1956,8 @@ ThreadSP ProcessGDBRemote::SetThreadStopInfo(
 
   ThreadGDBRemote *gdb_thread = static_cast<ThreadGDBRemote *>(thread_sp.get());
   RegisterContextSP reg_ctx_sp(gdb_thread->GetRegisterContext());
+
+  thread_sp->SetLaneID(lane_id);
 
   reg_ctx_sp->InvalidateIfNeeded(true);
 
@@ -2294,6 +2297,7 @@ ProcessGDBRemote::SetThreadStopInfo(StructuredData::Dictionary *thread_dict,
   static constexpr llvm::StringLiteral g_key_memory("memory");
   static constexpr llvm::StringLiteral g_key_description("description");
   static constexpr llvm::StringLiteral g_key_signal("signal");
+  static constexpr llvm::StringLiteral g_key_lane("lane");
   static constexpr llvm::StringLiteral g_key_added_binaries("added-binaries");
   static constexpr llvm::StringLiteral g_key_detailed_binaries_info(
       "detailed-binaries-info");
@@ -2316,6 +2320,7 @@ ProcessGDBRemote::SetThreadStopInfo(StructuredData::Dictionary *thread_dict,
   uint64_t queue_serial_number = 0;
   std::vector<addr_t> added_binaries;
   StructuredData::ObjectSP detailed_binaries_info;
+  std::optional<lldb::tid_t> lane_id;
   // Iterate through all of the thread dictionary key/value pairs from the
   // structured data dictionary
 
@@ -2325,7 +2330,8 @@ ProcessGDBRemote::SetThreadStopInfo(StructuredData::Dictionary *thread_dict,
                         &thread_dispatch_qaddr, &queue_vars_valid,
                         &associated_with_dispatch_queue, &dispatch_queue_t,
                         &queue_name, &queue_kind, &queue_serial_number,
-                        &added_binaries, &detailed_binaries_info](
+                        &added_binaries, &detailed_binaries_info,
+                        &lane_id](
                            llvm::StringRef key,
                            StructuredData::Object *object) -> bool {
     if (key == g_key_tid) {
@@ -2425,6 +2431,11 @@ ProcessGDBRemote::SetThreadStopInfo(StructuredData::Dictionary *thread_dict,
       }
     } else if (key == g_key_signal)
       signo = object->GetUnsignedIntegerValue(LLDB_INVALID_SIGNAL_NUMBER);
+    else if (key == g_key_lane) {
+      lldb::tid_t lane = object->GetUnsignedIntegerValue(LLDB_INVALID_THREAD_ID);
+      if (lane != LLDB_INVALID_THREAD_ID)
+        lane_id = lane;
+    }
     else if (key == g_key_added_binaries) {
       StructuredData::Array *array = object->GetAsArray();
       if (array) {
@@ -2459,7 +2470,7 @@ ProcessGDBRemote::SetThreadStopInfo(StructuredData::Dictionary *thread_dict,
       tid, expedited_register_map, signo, thread_name, reason, description,
       exc_type, exc_data, thread_dispatch_qaddr, queue_vars_valid,
       associated_with_dispatch_queue, dispatch_queue_t, queue_name, queue_kind,
-      queue_serial_number, added_binaries, detailed_binaries_info,
+      queue_serial_number, added_binaries, detailed_binaries_info, lane_id,
       std::move(thread_sp));
 }
 
@@ -2494,6 +2505,7 @@ StateType ProcessGDBRemote::SetThreadStopInfo(StringExtractor &stop_packet) {
     std::string description;
     std::vector<addr_t> added_binaries;
     StructuredData::ObjectSP detailed_binaries_info;
+    std::optional<lldb::tid_t> lane_id;
     uint32_t exc_type = 0;
     std::vector<addr_t> exc_data;
     addr_t thread_dispatch_qaddr = LLDB_INVALID_ADDRESS;
@@ -2675,6 +2687,10 @@ StateType ProcessGDBRemote::SetThreadStopInfo(StringExtractor &stop_packet) {
             pc = LLDB_INVALID_ADDRESS;
           added_binaries.push_back(pc);
         }
+      } else if (key == "lane") {
+        lldb::tid_t lane = 0;
+        if (!value.getAsInteger(0, lane))
+          lane_id = lane;
       } else if (key == "stop_id") {
         // The lldb-server stop ID, used to synchronize the native and
         // accelerator processes (see AcceleratorActions::stop_id).
@@ -2746,7 +2762,7 @@ StateType ProcessGDBRemote::SetThreadStopInfo(StringExtractor &stop_packet) {
         exc_type, exc_data, thread_dispatch_qaddr, queue_vars_valid,
         associated_with_dispatch_queue, dispatch_queue_t, queue_name,
         queue_kind, queue_serial_number, added_binaries,
-        detailed_binaries_info);
+        detailed_binaries_info, lane_id);
 
     return eStateStopped;
   } break;

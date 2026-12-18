@@ -1165,6 +1165,10 @@ public:
   // the actual system thread ID.
   uint32_t GetIndexID() const;
 
+  /// The accelerator (e.g. GPU) SIMD lane this thread represents, if any.
+  std::optional<lldb::tid_t> GetLaneID() const { return m_lane_id; }
+  void SetLaneID(std::optional<lldb::tid_t> lane_id) { m_lane_id = lane_id; }
+
   // Get the originating thread's index ID.
   // In the case of an "extended" thread -- a thread which represents the stack
   // that enqueued/spawned work that is currently executing -- we need to
@@ -1516,6 +1520,9 @@ protected:
   /// Map from frame list identifier to frame list weak pointer.
   mutable llvm::DenseMap<lldb::frame_list_id_t, lldb::StackFrameListWP>
       m_frame_lists_by_id;
+
+  /// The accelerator SIMD lane this thread represents, if any.
+  std::optional<lldb::tid_t> m_lane_id;
 
 private:
   bool m_extended_info_fetched; // Have we tried to retrieve the m_extended_info

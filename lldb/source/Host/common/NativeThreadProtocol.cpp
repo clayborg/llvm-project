@@ -17,3 +17,7 @@ using namespace lldb_private;
 NativeThreadProtocol::NativeThreadProtocol(NativeProcessProtocol &process,
                                            lldb::tid_t tid)
     : m_process(process), m_tid(tid) {}
+
+NativeThreadProtocol::NativeThreadProtocol(NativeProcessProtocol &process,
+                                           lldb::tid_t tid, lldb::tid_t lane_id)
+    : m_process(process), m_tid(tid), m_lane_id(lane_id) {}
