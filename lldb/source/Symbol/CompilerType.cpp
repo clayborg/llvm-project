@@ -706,6 +706,15 @@ CompilerType::AddAddressSpaceModifier(lldb::addr_space_t address_space) const {
   return llvm::createStringError(std::errc::invalid_argument, "invalid type");
 }
 
+llvm::Expected<CompilerType> CompilerType::GetPointerTypeInAddressSpace(
+    lldb::addr_space_t address_space) const {
+  llvm::Expected<CompilerType> qualified_or_err =
+      AddAddressSpaceModifier(address_space);
+  if (!qualified_or_err)
+    return qualified_or_err.takeError();
+  return qualified_or_err->GetPointerType();
+}
+
 CompilerType CompilerType::GetLValueReferenceType() const {
   if (IsValid())
     if (auto type_system_sp = GetTypeSystem())

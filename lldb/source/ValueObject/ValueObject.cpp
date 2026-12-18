@@ -3044,14 +3044,14 @@ static CompilerType GetPointerTypeTo(CompilerType pointer_type,
       address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
   // Removes the pointee's address space for the default one, and keeps a
   // pointee already in the address space as it is.
-  llvm::Expected<CompilerType> qualified_or_err =
-      pointee_type.AddAddressSpaceModifier(address_space);
-  if (!qualified_or_err) {
-    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), qualified_or_err.takeError(),
+  llvm::Expected<CompilerType> pointer_or_err =
+      pointee_type.GetPointerTypeInAddressSpace(address_space);
+  if (!pointer_or_err) {
+    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), pointer_or_err.takeError(),
                    "Unable to add address space modifier: {0}");
     return pointer_type;
   }
-  return qualified_or_err->GetPointerType();
+  return *pointer_or_err;
 }
 
 ValueObjectSP ValueObject::AddressOf(Status &error) {
@@ -3150,16 +3150,16 @@ static CompilerType KeepPointeeAddressSpace(const CompilerType &from,
       type.GetPointeeType().GetTargetAddressSpace().value_or(
           LLDB_DEFAULT_ADDRESS_SPACE_ID) != LLDB_DEFAULT_ADDRESS_SPACE_ID)
     return type;
-  // The type's pointee in that address space: `unsigned char` becomes
-  // `__attribute__((address_space(5))) unsigned char`.
-  llvm::Expected<CompilerType> qualified_or_err =
-      type.GetPointeeType().AddAddressSpaceModifier(address_space);
-  if (!qualified_or_err) {
-    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), qualified_or_err.takeError(),
+  // A pointer to the type's pointee in that address space: `unsigned char *`
+  // becomes `__attribute__((address_space(5))) unsigned char *`.
+  llvm::Expected<CompilerType> pointer_or_err =
+      type.GetPointeeType().GetPointerTypeInAddressSpace(address_space);
+  if (!pointer_or_err) {
+    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), pointer_or_err.takeError(),
                    "Unable to add address space modifier: {0}");
     return type;
   }
-  return qualified_or_err->GetPointerType();
+  return *pointer_or_err;
 }
 
 ValueObjectSP ValueObject::Cast(const CompilerType &compiler_type) {

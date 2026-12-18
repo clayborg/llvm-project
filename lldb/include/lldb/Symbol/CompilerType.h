@@ -403,6 +403,12 @@ public:
   /// space qualifier.
   llvm::Expected<CompilerType>
   AddAddressSpaceModifier(lldb::addr_space_t address_space) const;
+
+  /// Return a pointer to this type qualified with target address space ID
+  /// \p address_space. Passing LLDB_DEFAULT_ADDRESS_SPACE_ID gives a pointer
+  /// to this type without a target address space qualifier.
+  llvm::Expected<CompilerType>
+  GetPointerTypeInAddressSpace(lldb::addr_space_t address_space) const;
   /// \}
 
   /// Exploring the type.

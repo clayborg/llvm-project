@@ -348,6 +348,32 @@ TEST_F(TestTypeSystemClang, TestIsPointerOrReferenceTypePointee) {
   }
 }
 
+TEST_F(TestTypeSystemClang, TestGetPointerTypeInAddressSpace) {
+  CompilerType int_type = m_ast->GetBasicType(eBasicTypeInt);
+  llvm::Expected<CompilerType> int_in_5 = int_type.AddAddressSpaceModifier(5);
+  ASSERT_THAT_EXPECTED(int_in_5, llvm::Succeeded());
+
+  // A pointer to the type in the address space, whether or not the type
+  // already names one.
+  for (CompilerType type : {int_type, *int_in_5}) {
+    llvm::Expected<CompilerType> pointer = type.GetPointerTypeInAddressSpace(5);
+    ASSERT_THAT_EXPECTED(pointer, llvm::Succeeded());
+    EXPECT_EQ(*pointer, int_in_5->GetPointerType());
+  }
+
+  // The default address space gives a pointer to the unqualified type.
+  for (CompilerType type : {int_type, *int_in_5}) {
+    llvm::Expected<CompilerType> pointer =
+        type.GetPointerTypeInAddressSpace(LLDB_DEFAULT_ADDRESS_SPACE_ID);
+    ASSERT_THAT_EXPECTED(pointer, llvm::Succeeded());
+    EXPECT_EQ(*pointer, int_type.GetPointerType());
+  }
+
+  // An invalid type has no pointer.
+  EXPECT_THAT_EXPECTED(CompilerType().GetPointerTypeInAddressSpace(5),
+                       llvm::Failed());
+}
+
 TEST_F(TestTypeSystemClang, TestBuiltinTypeForEmptyTriple) {
   // Test that we can access type-info of builtin Clang AST
   // types without crashing even when the target triple is
