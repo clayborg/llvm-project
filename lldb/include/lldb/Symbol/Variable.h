@@ -34,7 +34,8 @@ public:
            SymbolContextScope *owner_scope, const RangeList &scope_range,
            Declaration *decl, const DWARFExpressionList &location,
            bool external, bool artificial, bool location_is_constant_data,
-           bool static_member = false);
+           bool static_member = false,
+           lldb::addr_space_t addr_space = LLDB_DEFAULT_ADDRESS_SPACE_ID);
 
   virtual ~Variable();
 
@@ -100,6 +101,12 @@ public:
 
   void SetLocationIsConstantValueData(bool b) { m_loc_is_const_data = b; }
 
+  /// The address space that the debug information puts this variable in
+  /// (DWARF's DW_AT_address_class), or LLDB_DEFAULT_ADDRESS_SPACE_ID. It
+  /// applies to a location in memory whose location expression names no
+  /// address space.
+  lldb::addr_space_t GetAddressSpace() const { return m_addr_space; }
+
   typedef size_t (*GetVariableCallback)(void *baton, const char *name,
                                         VariableList &var_list);
 
@@ -143,6 +150,9 @@ protected:
   unsigned m_loc_is_const_data : 1;
   /// Non-zero if variable is static member of a class or struct.
   unsigned m_static_member : 1;
+  /// The address space of the variable's location in memory, unless its
+  /// location expression names one.
+  lldb::addr_space_t m_addr_space;
 
 private:
   Variable(const Variable &rhs) = delete;

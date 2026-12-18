@@ -2316,7 +2316,11 @@ SymbolFileDWARF::GlobalVariableMap &SymbolFileDWARF::GetGlobalAranges() {
             const size_t num_globals = globals_sp->GetSize();
             for (size_t g = 0; g < num_globals; ++g) {
               VariableSP var_sp = globals_sp->GetVariableAtIndex(g);
-              if (var_sp && !var_sp->GetLocationIsConstantValueData()) {
+              // The address of a variable in another address space is an
+              // address in that address space, not a file address in this
+              // module.
+              if (var_sp && !var_sp->GetLocationIsConstantValueData() &&
+                  var_sp->GetAddressSpace() == LLDB_DEFAULT_ADDRESS_SPACE_ID) {
                 const DWARFExpressionList &location =
                     var_sp->LocationExpressionList();
                 ExecutionContext exe_ctx;
@@ -3827,6 +3831,7 @@ VariableSP SymbolFileDWARF::ParseVariableDIE(const SymbolContext &sc,
   bool is_artificial = false;
   DWARFFormValue const_value_form, location_form;
   Variable::RangeList scope_ranges;
+  lldb::addr_space_t addr_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
 
   for (size_t i = 0; i < attributes.Size(); ++i) {
     dw_attr_t attr = attributes.AttributeAtIndex(i);
@@ -3872,6 +3877,9 @@ VariableSP SymbolFileDWARF::ParseVariableDIE(const SymbolContext &sc,
       break;
     case DW_AT_artificial:
       is_artificial = form_value.Boolean();
+      break;
+    case DW_AT_address_class:
+      addr_space = form_value.Unsigned();
       break;
     case DW_AT_declaration:
     case DW_AT_description:
@@ -4075,7 +4083,7 @@ VariableSP SymbolFileDWARF::ParseVariableDIE(const SymbolContext &sc,
   return std::make_shared<Variable>(
       die.GetID(), name, mangled, type_sp, scope, symbol_context_scope,
       scope_ranges, &decl, location_list, is_external, is_artificial,
-      location_is_const_value_data, is_static_member);
+      location_is_const_value_data, is_static_member, addr_space);
 }
 
 DWARFDIE

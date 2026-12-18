@@ -25,6 +25,7 @@
 #include "lldb/Target/RegisterContext.h"
 #include "lldb/Target/Target.h"
 #include "lldb/Utility/DataExtractor.h"
+#include "lldb/Utility/ProcessAddress.h"
 #include "lldb/Utility/RegisterValue.h"
 #include "lldb/Utility/Scalar.h"
 #include "lldb/Utility/Status.h"
@@ -123,6 +124,43 @@ lldb::ValueType ValueObjectVariable::GetValueType() const {
   return lldb::eValueTypeInvalid;
 }
 
+/// Return \p location, the result of \p variable's location expression, in
+/// the address space that the debug information puts the variable in (see
+/// Variable::GetAddressSpace()).
+///
+/// An address space other than the default one that the location expression
+/// names itself, with DW_OP_LLVM_form_aspace_address, takes precedence. Only a
+/// location in memory is in an address space: a value, such as a variable held
+/// in a register, stays as it is. So does every location in a process that
+/// describes no address spaces.
+///
+/// Otherwise the location is an address in that address space, not a file
+/// address in the variable's module. In an address space with a flat aperture,
+/// the address maps onto the default address space, as a pointer into that
+/// address space does.
+static llvm::Expected<Value>
+ApplyAddressSpace(Value location, const Variable &variable, Process *process) {
+  const lldb::addr_space_t addr_space = variable.GetAddressSpace();
+  if (addr_space == LLDB_DEFAULT_ADDRESS_SPACE_ID ||
+      location.GetAddressSpaceId() || !process ||
+      process->GetAddressSpaces().empty())
+    return location;
+  const Value::ValueType value_type = location.GetValueType();
+  if (value_type != Value::ValueType::LoadAddress &&
+      value_type != Value::ValueType::FileAddress)
+    return location;
+
+  llvm::Expected<ProcessAddress> address = process->PointerToLoadAddress(
+      location.GetScalar().ULongLong(LLDB_INVALID_ADDRESS), addr_space);
+  if (!address)
+    return address.takeError();
+  location.SetValueType(Value::ValueType::LoadAddress);
+  location.GetScalar() = address->GetValue();
+  if (!address->IsInDefaultAddressSpace())
+    location.SetAddressSpaceId(address->GetAddressSpace());
+  return location;
+}
+
 bool ValueObjectVariable::UpdateValue() {
   SetValueIsValid(false);
   m_error.Clear();
@@ -161,6 +199,9 @@ bool ValueObjectVariable::UpdateValue() {
     Value old_value(m_value);
     llvm::Expected<Value> maybe_value = expr_list.Evaluate(
         &exe_ctx, nullptr, loclist_base_load_addr, nullptr, nullptr);
+    if (maybe_value)
+      maybe_value = ApplyAddressSpace(std::move(*maybe_value), *variable,
+                                      exe_ctx.GetProcessPtr());
 
     if (maybe_value) {
       m_value = *maybe_value;
