@@ -410,10 +410,9 @@ public:
   llvm::Expected<CompilerType>
   GetPointerTypeInAddressSpace(lldb::addr_space_t address_space) const;
 
-  /// Return this pointer type with its pointee in the address space \p from's
-  /// pointee is in, as a pointer cast from \p from keeps the address. This type
-  /// is returned unchanged if either type isn't a pointer, \p from's pointee
-  /// names no address space, or this type's pointee already names one.
+  /// Inherit the pointee address space of \p from if both types are pointers
+  /// and this pointer's pointee is in the default address space. Otherwise,
+  /// return this type unchanged.
   llvm::Expected<CompilerType>
   KeepPointeeAddressSpaceOf(const CompilerType &from) const;
   /// \}
