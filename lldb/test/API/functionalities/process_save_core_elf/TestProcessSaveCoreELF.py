@@ -251,6 +251,12 @@ class ProcessSaveCoreELFTestCase(TestBase):
         self.assertTrue(region.IsMapped())
         self.assertTrue(region.IsWritable())
 
+        # The loader must also find the module list when the only source
+        # of memory is a stack-only core.
+        self.assertSuccess(process.Kill())
+        copy = self.save_core(core, "stack-copy.core", lldb.eSaveCoreStackOnly)
+        self.check_modules(self.load_core(copy), core.GetTarget())
+
     def test_save_default(self):
         """The default ELF style saves modified memory. Minidump remains selectable."""
         target, process, _, _ = self.run_to_breakpoint()

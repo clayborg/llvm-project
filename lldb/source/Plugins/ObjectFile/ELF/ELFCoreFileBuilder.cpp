@@ -10,20 +10,18 @@
 #include "ELFHeader.h"
 
 #include "Plugins/Process/Utility/AuxVector.h"
-#include "Plugins/Process/Utility/ELFLinkMap.h"
 #include "Plugins/Process/Utility/ELFLinuxCoreNotes.h"
 #include "Plugins/Process/Utility/LinuxProcMaps.h"
 #include "Plugins/Process/Utility/RegisterContextLinux_x86_64.h"
 #include "Plugins/Process/Utility/RegisterContext_x86.h"
 #include "Plugins/Process/Utility/lldb-x86-register-enums.h"
 
-#include "lldb/Core/Address.h"
 #include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleSpec.h"
 #include "lldb/Core/Progress.h"
 #include "lldb/Core/Section.h"
 #include "lldb/Host/File.h"
-#include "lldb/Symbol/ObjectFile.h"
+#include "lldb/Target/DynamicLoader.h"
 #include "lldb/Target/MemoryRegionInfo.h"
 #include "lldb/Target/Platform.h"
 #include "lldb/Target/Process.h"
@@ -39,7 +37,6 @@
 #include "lldb/Utility/ProcessInfo.h"
 #include "lldb/Utility/RegisterValue.h"
 
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/BinaryFormat/ELF.h"
@@ -527,52 +524,10 @@ void ELFCoreFileBuilder::AddModuleMemoryRanges(MemoryRanges &ranges) {
           region.GetMapped() == MemoryRegionInfo::eYes)
         ranges.Append(region.GetRange());
   }
-  AddDynamicLoaderMemoryRanges(ranges);
-}
 
-void ELFCoreFileBuilder::AddDynamicLoaderMemoryRanges(MemoryRanges &ranges) {
-  // The POSIX dynamic loader already includes the executable's DT_DEBUG
-  // entry in the save ranges. ELF readers also need the data it points to.
-  Target &target = m_process_sp->GetTarget();
-  addr_t location = m_process_sp->GetImageInfoAddress();
-  if (location == LLDB_INVALID_ADDRESS) {
-    ModuleSP exe = target.GetExecutableModule();
-    if (!exe || !exe->GetObjectFile())
-      return;
-    location =
-        exe->GetObjectFile()->GetImageInfoAddress(&target).GetLoadAddress(
-            &target);
-    if (location == LLDB_INVALID_ADDRESS)
-      return;
-  }
-
-  // r_debug starts with a version word padded to pointer size, followed
-  // by r_map, r_brk, r_state, and r_ldbase.
-  Status error;
-  constexpr size_t ptr_size = sizeof(ELFT::Addr);
-  addr_t debug =
-      m_process_sp->ReadUnsignedIntegerFromMemory(location, ptr_size, 0, error);
-  if (!debug)
-    return;
-  AddPages(ranges, debug, 5 * ptr_size);
-  addr_t addr = m_process_sp->ReadUnsignedIntegerFromMemory(debug + ptr_size,
-                                                            ptr_size, 0, error);
-
-  // Corrupt link maps can contain cycles or an unterminated chain.
-  llvm::DenseSet<addr_t> seen;
-  while (addr && seen.size() < 65536 && seen.insert(addr).second) {
-    ELFLinkMap<ELFT::Addr> map;
-    if (m_process_sp->ReadMemory(addr, &map, sizeof(map), error) != sizeof(map))
-      break;
-    AddPages(ranges, addr, sizeof(map));
-    if (map.l_name) {
-      std::string path;
-      m_process_sp->ReadCStringFromMemory(map.l_name, path, error);
-      if (error.Success())
-        AddPages(ranges, map.l_name, path.size() + 1);
-    }
-    addr = map.l_next;
-  }
+  if (DynamicLoader *loader = m_process_sp->GetDynamicLoader())
+    loader->GetModuleListMemoryRanges(
+        [&](addr_t addr, uint64_t size) { AddPages(ranges, addr, size); });
 }
 
 Status ELFCoreFileBuilder::AddMemoryList() {

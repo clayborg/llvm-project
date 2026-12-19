@@ -358,6 +358,12 @@ public:
       llvm::function_ref<bool(const lldb_private::Thread &)>
           save_thread_predicate) {};
 
+  /// Report the target address and byte size of each range needed to
+  /// enumerate loaded modules. Core formats that store their own module
+  /// list can skip these ranges.
+  virtual void GetModuleListMemoryRanges(
+      llvm::function_ref<void(lldb::addr_t, uint64_t)> add_range) {}
+
 protected:
   // Utility methods for derived classes
 

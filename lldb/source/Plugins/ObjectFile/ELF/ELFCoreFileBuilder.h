@@ -66,9 +66,6 @@ private:
   /// Add the memory that is needed to find and identify the modules of the
   /// process to \a ranges.
   void AddModuleMemoryRanges(MemoryRanges &ranges);
-  /// Add the memory the dynamic loader keeps its list of modules in to
-  /// \a ranges.
-  void AddDynamicLoaderMemoryRanges(MemoryRanges &ranges);
 
   void WriteMemory(llvm::raw_fd_ostream &os, ELFT::Phdr &segment,
                    DataBufferHeap &buffer);
