@@ -1720,7 +1720,29 @@ ValueObject::AddrAndType ValueObject::GetUnmappedPointerValue() {
   case Value::ValueType::LoadAddress:
   case Value::ValueType::FileAddress: {
     lldb::offset_t data_offset = 0;
-    addr_t address = m_data.GetAddress(&data_offset);
+    // A pointer or reference can be narrower than the target's addresses, such
+    // as a 32-bit pointer into a 32-bit address space: read it with its own
+    // size.
+    CompilerType compiler_type = GetCompilerType();
+    uint64_t pointer_size = 0;
+    // Only a pointer or reference has a pointer size of its own; an array
+    // reaching here keeps reading a full address.
+    if (compiler_type.IsPointerOrReferenceType()) {
+      ExecutionContext exe_ctx(GetExecutionContextRef());
+      pointer_size =
+          llvm::expectedToOptional(
+              compiler_type.GetByteSize(exe_ctx.GetBestExecutionContextScope()))
+              .value_or(0);
+    }
+    addr_t address;
+    // Read just the pointer's own bytes when its size is known, smaller than
+    // the target's addresses (4 < 8), and all in the data, as in a 4-byte
+    // cast of &x; otherwise read a full address as before.
+    if (pointer_size > 0 && pointer_size < m_data.GetAddressByteSize() &&
+        pointer_size <= m_data.GetByteSize())
+      address = m_data.GetMaxU64(&data_offset, pointer_size);
+    else
+      address = m_data.GetAddress(&data_offset);
     if (auto stripped = GetStrippedPointerValue(address))
       address = *stripped;
     return {address, GetAddressTypeOfChildren()};
@@ -2997,13 +3019,49 @@ ValueObjectSP ValueObject::Dereference(Status &error) {
   }
 }
 
+/// \a pointer_type, a pointer to a value at \a address, with its pointee type
+/// naming \a address's address space, or naming none in the address space
+/// pointers whose type names none point into. For an address in the default
+/// address space, \a pointer_type stays as it is: a value there whose type
+/// names an address space with a flat aperture gets that address space's
+/// pointer to it.
+static CompilerType GetPointerTypeTo(CompilerType pointer_type,
+                                     const ProcessAddress &address,
+                                     const ExecutionContext &exe_ctx) {
+  // A value in the default address space keeps its type's pointer, which
+  // names an address space only for #232588's flat-aperture case.
+  if (address.IsInDefaultAddressSpace())
+    return pointer_type;
+  CompilerType pointee_type = pointer_type.GetPointeeType();
+  // Not a pointer type, so there is no pointee to qualify.
+  if (!pointee_type)
+    return pointer_type;
+  lldb::addr_space_t address_space = address.GetAddressSpace();
+  // Pointers whose type names no address space already point into the
+  // process's default pointee address space, so name none.
+  if (Process *process = exe_ctx.GetProcessPtr())
+    if (process->GetDefaultPointeeAddressSpace() == address_space)
+      address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID;
+  // Removes the pointee's address space for the default one, and keeps a
+  // pointee already in the address space as it is.
+  llvm::Expected<CompilerType> pointer_or_err =
+      pointee_type.GetPointerTypeInAddressSpace(address_space);
+  if (!pointer_or_err) {
+    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), pointer_or_err.takeError(),
+                   "Unable to add address space modifier: {0}");
+    return pointer_type;
+  }
+  return *pointer_or_err;
+}
+
 ValueObjectSP ValueObject::AddressOf(Status &error) {
   if (m_addr_of_valobj_sp)
     return m_addr_of_valobj_sp;
 
-  auto [addr, address_type] = GetAddressOf(/*scalar_is_load_address=*/false);
+  auto [address, address_type] =
+      GetProcessAddressOf(/*scalar_is_load_address=*/false);
   error.Clear();
-  if (addr != LLDB_INVALID_ADDRESS && address_type != eAddressTypeHost) {
+  if (address.IsValid() && address_type != eAddressTypeHost) {
     switch (address_type) {
     case eAddressTypeInvalid: {
       StreamString expr_path_strm;
@@ -3020,8 +3078,18 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
         name.append(m_name.AsCString(""));
         ExecutionContext exe_ctx(GetExecutionContextRef());
 
+        // &x points into the address space x is in: its pointee type names
+        // that address space, and it holds x's address there.
+        CompilerType pointer_type =
+            GetPointerTypeTo(compiler_type.GetPointerType(), address, exe_ctx);
+
         // The resulting pointer holds the target's pointer encoding of addr.
-        if (address_type == eAddressTypeLoad) {
+        // Only x in the default address space can need converting: its type
+        // can name an address space whose pointers reach the default address
+        // space through a flat aperture.
+        lldb::addr_t addr = address.GetValue();
+        if (address_type == eAddressTypeLoad &&
+            address.IsInDefaultAddressSpace()) {
           if (Process *process = exe_ctx.GetProcessPtr()) {
             llvm::Expected<ProcessAddress> ptr_addr =
                 process->LoadAddressToPointer(
@@ -3039,9 +3107,9 @@ ValueObjectSP ValueObject::AddressOf(Status &error) {
         lldb::DataBufferSP buffer(
             new lldb_private::DataBufferHeap(&addr, sizeof(lldb::addr_t)));
         m_addr_of_valobj_sp = ValueObjectConstResult::Create(
-            exe_ctx.GetBestExecutionContextScope(),
-            compiler_type.GetPointerType(), ConstString(name.c_str()), buffer,
-            endian::InlHostByteOrder(), exe_ctx.GetAddressByteSize());
+            exe_ctx.GetBestExecutionContextScope(), pointer_type,
+            ConstString(name.c_str()), buffer, endian::InlHostByteOrder(),
+            exe_ctx.GetAddressByteSize());
       }
     } break;
     default:
@@ -3062,6 +3130,16 @@ ValueObjectSP ValueObject::DoCast(const CompilerType &compiler_type) {
 }
 
 ValueObjectSP ValueObject::Cast(const CompilerType &compiler_type) {
+  // A pointer cast keeps the address, so it keeps the address space it points
+  // into; the type it casts to then names that address space.
+  llvm::Expected<CompilerType> kept =
+      compiler_type.KeepPointeeAddressSpaceOf(GetCompilerType());
+  if (!kept)
+    LLDB_LOG_ERROR(GetLog(LLDBLog::Types), kept.takeError(),
+                   "Unable to add address space modifier: {0}");
+  else if (*kept != compiler_type)
+    return Cast(*kept);
+
   // Only allow casts if the original type is equal or larger than the cast
   // type, unless we know this is a load address.  Getting the size wrong for
   // a host side storage could leak lldb memory, so we absolutely want to

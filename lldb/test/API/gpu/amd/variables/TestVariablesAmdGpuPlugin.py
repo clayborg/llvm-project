@@ -165,6 +165,86 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
             address = frame.FindVariable(pointer).GetValueAsUnsigned()
             self.expect(f"memory read -s 4 -c 1 {address:#x}", error=True)
 
+        # &x points into the address space x is in, at x's address there, and
+        # a cast of it still points to x.
+        error = lldb.SBError()
+        uchar_ptr = self.gpu_target.GetBasicType(
+            lldb.eBasicTypeUnsignedChar
+        ).GetPointerType()
+        for array, index, space_name, expected in [
+            ("thread_array", 2, "private_lane", 3),
+            ("shared_array", 5, "local", 5),
+        ]:
+            space = self.gpu_process.GetAddressSpaceID(space_name, error)
+            self.assertSuccess(error, f"{space_name} address space")
+            element = frame.FindVariable(array).GetChildAtIndex(index)
+            address = element.AddressOf()
+            self.assertSuccess(address.GetError(), f"&{array}[{index}]")
+            self.assertEqual(
+                address.GetTypeName(),
+                f"__attribute__((address_space({space}))) int *",
+                f"&{array}[{index}]",
+            )
+            self.assertEqual(
+                address.GetValueAsUnsigned(),
+                element.GetLoadAddress(),
+                f"&{array}[{index}]",
+            )
+            self.assertEqual(
+                address.Dereference().GetValueAsSigned(),
+                expected,
+                f"*&{array}[{index}]",
+            )
+            # *&x's type already names x's address space; &*&x is &x.
+            address_again = address.Dereference().AddressOf()
+            self.assertSuccess(address_again.GetError(), f"&*&{array}[{index}]")
+            self.assertEqual(
+                address_again.GetTypeName(),
+                address.GetTypeName(),
+                f"&*&{array}[{index}]",
+            )
+            self.assertEqual(
+                address_again.GetValueAsUnsigned(),
+                address.GetValueAsUnsigned(),
+                f"&*&{array}[{index}]",
+            )
+            cast = address.Cast(uchar_ptr)
+            self.assertEqual(
+                cast.GetTypeName(),
+                f"__attribute__((address_space({space}))) unsigned char *",
+                f"(uchar *)&{array}[{index}]",
+            )
+            pointee = cast.Dereference()
+            self.assertSuccess(pointee.GetError(), f"*(uchar *)&{array}[{index}]")
+            self.assertEqual(
+                pointee.GetValueAsUnsigned(), expected, f"*(uchar *)&{array}[{index}]"
+            )
+            # A reference into x's address space is as narrow as a pointer
+            # there, and reads x.
+            reference_type = address.GetType().GetPointeeType().GetReferenceType()
+            self.assertEqual(reference_type.GetByteSize(), 4, reference_type.GetName())
+            reference = element.CreateValueFromData(
+                "reference",
+                lldb.SBData.CreateDataFromUInt32Array(
+                    lldb.eByteOrderLittle, 8, [element.GetLoadAddress()]
+                ),
+                reference_type,
+            )
+            referent = reference.Dereference()
+            self.assertSuccess(referent.GetError(), f"reference to {array}[{index}]")
+            self.assertEqual(
+                referent.GetValueAsSigned(),
+                expected,
+                f"reference to {array}[{index}]",
+            )
+
+        # Dereferencing &x reads x.
+        self.check_variable(lane_1, "*&thread_array[2]", "*(&[2]) = 3")
+        self.check_variable(lane_1, "*&shared_array[5]", "*(&[5]) = 5")
+        self.check_variable(lane_1, "(&thread_struct)->y", "&thread_struct->y = 20")
+        # output is stored in private memory and points to global memory.
+        self.check_variable(lane_1, "**&output", "*(*(&output)) = 5000")
+
         # Dereferencing a null pointer is an error, not a read of address 0.
         self.check_variable(lane_1, "*null_ptr", "*(null_ptr) = <parent is NULL>")
         self.check_variable(
