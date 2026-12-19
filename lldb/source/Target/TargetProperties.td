@@ -9,6 +9,27 @@ let Definition = "target_experimental" in {
     Desc<"If true, use the DIL implementation for frame variable evaluation.">;
 }
 
+let Definition = "target_group" in {
+  def SyncEnabled
+      : Property<"sync-enabled", "Enum">,
+        DefaultEnumValue<"eSyncAuto">,
+        EnumValues<"OptionEnumValues(g_sync_modes)">,
+        Desc<
+            "Stop and resume a CPU and its accelerators together on the next "
+            "asynchronous Continue or Step. Auto uses the GPU server plug-in's "
+            "preference, which defaults to off.">;
+  def StopTimeout
+      : Property<"stop-timeout", "UInt64">,
+        DefaultUnsignedValue<0>,
+        Desc<"Seconds after the last interrupt to allow for peer stop events. "
+             "Zero uses the longest interrupt timeout among outstanding peers. "
+             "Expiry alone does nothing. If a stop is still missing, Continue "
+             "or Step identifies the late target and refuses to resume the "
+             "group. "
+             "Wait for the stop or disable synchronization to resume "
+             "independently.">;
+}
+
 let Definition = "target" in {
   def DefaultArch: Property<"default-arch", "Arch">,
     Global,

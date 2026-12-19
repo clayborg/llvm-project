@@ -139,6 +139,10 @@ public:
 
   void DidStop();
 
+  /// Label a group interrupt only if no thread that ran has its own reason
+  /// to stop. A breakpoint or completed step takes precedence.
+  void SetTargetSyncStopInfo(const lldb::TargetSP &sync_target_sp);
+
   void DiscardThreadPlans();
 
   uint32_t GetStopID() const;

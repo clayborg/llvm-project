@@ -185,13 +185,18 @@ public:
   }
 };
 
-std::chrono::seconds ResumeTimeout() { return std::chrono::seconds(5); }
-
 } // namespace
 
 static PluginProperties &GetGlobalPluginProperties() {
   static PluginProperties g_settings;
   return g_settings;
+}
+
+static std::chrono::seconds ResumeTimeout() {
+  const uint32_t idx = ePropertyResumeTimeout;
+  return std::chrono::seconds(
+      GetGlobalPluginProperties().GetPropertyAtIndexAs<uint64_t>(
+          idx, g_processgdbremote_properties[idx].default_uint_value));
 }
 
 // TODO Randomly assigning a port is unsafe.  We should get an unused
@@ -1224,15 +1229,17 @@ Status ProcessGDBRemote::HandleConnectionRequest(const GPUActions &gpu_action) {
   gpu_target_sp->SetTargetSessionName(gpu_action.session_name);
   // Tell the new GPU process its plug-in's name. ConnectProcess() made it with
   // this plug-in, so it is a ProcessGDBRemote.
-  std::static_pointer_cast<ProcessGDBRemote>(process_sp)
-      ->SetGPUPluginName(gpu_action.plugin_name);
-  // A kill detaches from the GPU process, unless its GPU plug-in can kill it.
-  // Only the GPU process's connection has the plug-in's settings.
+  auto gpu_process_sp = std::static_pointer_cast<ProcessGDBRemote>(process_sp);
+  gpu_process_sp->SetGPUPluginName(gpu_action.plugin_name);
+
+  // The GPU plug-in supplies the group's default. Leave any explicit
+  // user setting in place so clearing it restores the plug-in's choice.
   if (std::optional<LLDBSettings> settings =
-          static_cast<ProcessGDBRemote &>(*process_sp)
-              .GetGDBRemote()
-              .GetLLDBSettings())
+          gpu_process_sp->GetGDBRemote().GetLLDBSettings()) {
     process_sp->SetKillShouldDetach(settings->kill_should_detach);
+    group_sp->SetDefaultSyncEnabled(
+        settings->target_group_sync.value_or(false));
+  }
   // Broadcast the target creation event so DAP can create a child session
   auto event_sp = std::make_shared<Event>(
       Target::eBroadcastBitNewTargetCreated,
