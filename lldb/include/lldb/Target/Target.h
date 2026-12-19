@@ -1227,10 +1227,12 @@ public:
                             bool *did_read_live_memory = nullptr);
 
   /// Read memory at \a addr, in its address space and as its thread sees it.
-  /// An address in the default address space is read as an Address above,
-  /// with or without a process. An address in another address space needs a
-  /// process: in a section loaded there it is read as that section's Address,
-  /// file cache included, and anywhere else from the process.
+  /// With \a force_live_memory, read directly from the process without
+  /// falling back to the file cache. Otherwise, use the Address overload for
+  /// the default address space (including unloaded files) and for sections
+  /// that resolve without a thread in other address spaces. All other reads
+  /// go to the process with the original address and thread ID.
+  /// If a process is required but unavailable, return zero and set \a error.
   size_t ReadMemory(const ProcessAddress &addr, void *dst, size_t dst_len,
                     Status &error, bool force_live_memory = false);
 

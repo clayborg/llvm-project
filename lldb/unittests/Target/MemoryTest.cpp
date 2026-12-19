@@ -1795,12 +1795,6 @@ TEST_F(MemoryTest, TestReadMemoryClearsStaleError) {
   TargetSP target_sp = CreateTarget(debugger_sp, arch);
   ASSERT_TRUE(target_sp);
 
-  ProcessSP process_sp = CreateProcess(target_sp);
-  ASSERT_TRUE(process_sp);
-
-  // The process can't produce a single byte, so the read must fail.
-  static_cast<DummyProcess *>(process_sp.get())->SetMaxReadSize(0);
-
   auto expected_file = TestFile::fromYaml(R"(
 --- !mach-o
 FileHeader:
@@ -1851,7 +1845,34 @@ LoadCommands:
   ASSERT_TRUE(sections);
   SectionSP section_sp = sections->FindSectionByName(ConstString("__data"));
   ASSERT_TRUE(section_sp);
+  // Only unforced ProcessAddress reads may use the file, whether the process
+  // is absent or fails to supply any bytes.
+  auto check_file_fallback = [&](ProcessAddress addr) {
+    SCOPED_TRACE(addr.GetAddressSpace());
+    char buf[5] = {};
+    Status error;
+    EXPECT_EQ(target_sp->ReadMemory(addr, buf, sizeof(buf), error),
+              sizeof(buf));
+    EXPECT_TRUE(error.Success()) << error.AsCString();
+    EXPECT_EQ(llvm::StringRef(buf, sizeof(buf)), "hello");
+    EXPECT_EQ(target_sp->ReadMemory(addr, buf, sizeof(buf), error,
+                                    /*force_live_memory=*/true),
+              0u);
+    EXPECT_TRUE(error.Fail());
+  };
+  check_file_fallback(section_sp->GetFileAddress());
+  const ProcessAddress other(0x1000, /*addr_space=*/1);
+  target_sp->SetSectionLoadAddress(section_sp, other);
+  check_file_fallback(other);
+
+  auto process_sp = CreateProcess(target_sp);
+  ASSERT_TRUE(process_sp);
+  process_sp->SetMaxReadSize(0);
+  process_sp->SetAddressSpaces({{"other", other.GetAddressSpace()}});
+  check_file_fallback(other);
   target_sp->SetSectionLoadAddress(section_sp, section_sp->GetFileAddress());
+  // The ABI must strip the tag before resolving the section.
+  check_file_fallback(section_sp->GetFileAddress() | 0x0f00000000000000);
 
   // force_live_memory = true skips the read-only file-cache fast path near the
   // top of ReadMemory, and the section is writable so that path would reject
@@ -2339,19 +2360,17 @@ TEST_F(MemoryTest, TestResolveLoadAddressThreadSpecificAddressSpace) {
   EXPECT_EQ(so_addr.GetOffset(), 0x10u);
 }
 
-// Test that Target::ReadMemory() reads an address in the default address space
-// as an Address, an address in a section loaded in another address space
-// through that section, and any other address from the process, which another
-// address space needs.
+// Forced reads pass the original process address even in a loaded section.
 TEST_F(MemoryTest, TestReadMemoryAtProcessAddress) {
   AddressSpaceTestTarget test;
   ASSERT_TRUE(test.process_sp);
 
+  const ProcessAddress mapped(test.load_addr.GetValue() + 0x10,
+                              test.load_addr.GetAddressSpace(), /*tid=*/7);
   char buf[4] = {};
   Status error;
   for (const ProcessAddress &addr :
-       {test.load_addr + 0x10,
-        ProcessAddress(0x9000, AddressSpaceProcess::g_addr_space),
+       {mapped, ProcessAddress(0x9000, AddressSpaceProcess::g_addr_space),
         ProcessAddress(0x1010)}) {
     EXPECT_EQ(test.target_sp->ReadMemory(addr, buf, sizeof(buf), error,
                                          /*force_live_memory=*/true),
@@ -2359,20 +2378,59 @@ TEST_F(MemoryTest, TestReadMemoryAtProcessAddress) {
     EXPECT_TRUE(error.Success()) << error.AsCString();
   }
   ASSERT_EQ(test.process_sp->m_reads.size(), 3u);
-  EXPECT_EQ(test.process_sp->m_reads[0], test.load_addr + 0x10);
+  EXPECT_EQ(test.process_sp->m_reads[0], mapped);
   EXPECT_EQ(test.process_sp->m_reads[1],
             ProcessAddress(0x9000, AddressSpaceProcess::g_addr_space));
   EXPECT_EQ(test.process_sp->m_reads[2], ProcessAddress(0x1010));
 
-  // Without a process, another address space can't be read.
+  // Without a process or a backing section, both modes report failure.
   ArchSpec arch("x86_64-apple-macosx-");
   TargetSP target_sp = CreateTarget(test.debugger_sp, arch);
   ASSERT_TRUE(target_sp);
-  EXPECT_EQ(target_sp->ReadMemory(
-                ProcessAddress(0x10, AddressSpaceProcess::g_addr_space), buf,
-                sizeof(buf), error),
-            0u);
-  EXPECT_TRUE(error.Fail());
+  for (ProcessAddress addr : {ProcessAddress(0x10), test.load_addr}) {
+    for (bool force : {false, true}) {
+      Status read_error;
+      EXPECT_EQ(
+          target_sp->ReadMemory(addr, buf, sizeof(buf), read_error, force), 0u);
+      EXPECT_TRUE(read_error.Fail());
+    }
+  }
+}
+
+// A section address cannot carry the thread that selects the memory to read.
+TEST_F(MemoryTest, TestProcessAddressThreadInSection) {
+  AddressSpaceTestTarget test;
+  ASSERT_TRUE(test.process_sp);
+  const ProcessAddress base(0x2000, AddressSpaceProcess::g_thread_addr_space);
+  test.target_sp->SetSectionLoadAddress(test.section_sp, base);
+  const ProcessAddress addr(0x2010, base.GetAddressSpace(), /*tid=*/7);
+  for (bool force : {false, true}) {
+    char byte;
+    Status error;
+    ASSERT_EQ(test.target_sp->ReadMemory(addr, &byte, 1, error, force), 1u);
+    EXPECT_TRUE(error.Success()) << error.AsCString();
+    ASSERT_FALSE(test.process_sp->m_reads.empty());
+    EXPECT_EQ(test.process_sp->m_reads.back(), addr);
+  }
+}
+
+// Preserve the bytes a process supplied even if it reported no error.
+TEST_F(MemoryTest, TestProcessAddressShortRead) {
+  CacheTestProcess test;
+  DummyProcess *process = test.GetProcess();
+  ASSERT_TRUE(process);
+  process->SetAddressSpaces({{"other", AddressSpaceProcess::g_addr_space}});
+  const ProcessAddress addr(0x1000, AddressSpaceProcess::g_addr_space);
+  for (bool force : {false, true}) {
+    process->SetMaxReadSize(2);
+    char buf[4] = {};
+    Status error;
+    EXPECT_EQ(
+        process->GetTarget().ReadMemory(addr, buf, sizeof(buf), error, force),
+        2u);
+    EXPECT_EQ(llvm::StringRef(buf, 2), "BB");
+    EXPECT_TRUE(error.Fail());
+  }
 }
 
 TEST_F(MemoryTest, TestPointerToLoadAddressApertures) {

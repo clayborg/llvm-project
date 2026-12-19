@@ -2172,26 +2172,40 @@ size_t Target::ReadMemory(const Address &addr, void *dst, size_t dst_len,
   return 0;
 }
 
+// Use a section only when it can represent the requested memory.
 size_t Target::ReadMemory(const ProcessAddress &addr, void *dst, size_t dst_len,
                           Status &error, bool force_live_memory) {
-  // An address in the default address space is an Address: reading it
-  // resolves loaded sections and file addresses, with or without a process.
-  if (addr.IsInDefaultAddressSpace())
-    return ReadMemory(Address(addr.GetValue()), dst, dst_len, error,
-                      force_live_memory);
-  // Any other address space is the process's.
+  if (!force_live_memory) {
+    // Preserve file address resolution and ABI normalization.
+    if (addr.IsInDefaultAddressSpace()) {
+      const size_t bytes_read =
+          ReadMemory(Address(addr.GetValue()), dst, dst_len, error);
+      if (bytes_read == 0 && dst_len != 0 && error.Success())
+        error = Status::FromErrorStringWithFormatv(
+            "address {0:x} is not mapped", addr.GetValue());
+      return bytes_read;
+    }
+
+    // A section address cannot carry a thread ID. Only use it if the address
+    // resolves without a thread; otherwise pass the original address on.
+    Address so_addr;
+    if (ResolveLoadAddress({addr.GetValue(), addr.GetAddressSpace()}, so_addr))
+      return ReadMemory(so_addr, dst, dst_len, error);
+  }
+
   if (!ProcessIsValid()) {
     error = Status::FromErrorStringWithFormatv(
         "can't read memory at {0:x} in address space {1} without a process",
         addr.GetValue(), addr.GetAddressSpace());
     return 0;
   }
-  // In a section loaded in addr's address space: read it as that Address,
-  // file cache included.
-  Address so_addr;
-  if (ResolveLoadAddress(addr, so_addr))
-    return ReadMemory(so_addr, dst, dst_len, error, force_live_memory);
-  return m_process_sp->ReadMemory(addr, dst, dst_len, error);
+
+  const size_t bytes_read = m_process_sp->ReadMemory(addr, dst, dst_len, error);
+  if (bytes_read < dst_len && error.Success())
+    error = Status::FromErrorStringWithFormatv(
+        "read {0} of {1} bytes at {2:x} in address space {3}", bytes_read,
+        dst_len, addr.GetValue(), addr.GetAddressSpace());
+  return bytes_read;
 }
 
 size_t Target::ReadCStringFromMemory(const Address &addr, std::string &out_str,
