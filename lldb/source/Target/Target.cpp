@@ -2172,6 +2172,42 @@ size_t Target::ReadMemory(const Address &addr, void *dst, size_t dst_len,
   return 0;
 }
 
+// Use a section only when it can represent the requested memory.
+size_t Target::ReadMemory(const ProcessAddress &addr, void *dst, size_t dst_len,
+                          Status &error, bool force_live_memory) {
+  if (!force_live_memory) {
+    // Preserve file address resolution and ABI normalization.
+    if (addr.IsInDefaultAddressSpace()) {
+      const size_t bytes_read =
+          ReadMemory(Address(addr.GetValue()), dst, dst_len, error);
+      if (bytes_read == 0 && dst_len != 0 && error.Success())
+        error = Status::FromErrorStringWithFormatv(
+            "address {0:x} is not mapped", addr.GetValue());
+      return bytes_read;
+    }
+
+    // A section address cannot carry a thread ID. Only use it if the address
+    // resolves without a thread; otherwise pass the original address on.
+    Address so_addr;
+    if (ResolveLoadAddress({addr.GetValue(), addr.GetAddressSpace()}, so_addr))
+      return ReadMemory(so_addr, dst, dst_len, error);
+  }
+
+  if (!ProcessIsValid()) {
+    error = Status::FromErrorStringWithFormatv(
+        "can't read memory at {0:x} in address space {1} without a process",
+        addr.GetValue(), addr.GetAddressSpace());
+    return 0;
+  }
+
+  const size_t bytes_read = m_process_sp->ReadMemory(addr, dst, dst_len, error);
+  if (bytes_read < dst_len && error.Success())
+    error = Status::FromErrorStringWithFormatv(
+        "read {0} of {1} bytes at {2:x} in address space {3}", bytes_read,
+        dst_len, addr.GetValue(), addr.GetAddressSpace());
+  return bytes_read;
+}
+
 size_t Target::ReadCStringFromMemory(const Address &addr, std::string &out_str,
                                      Status &error, bool force_live_memory) {
   char buf[256];
@@ -3366,6 +3402,20 @@ Status Target::Install(ProcessLaunchInfo *launch_info) {
 bool Target::ResolveLoadAddress(const ProcessAddress &load_addr,
                                 Address &so_addr, uint32_t stop_id,
                                 bool allow_section_end) {
+  // An address in a thread specific address space names memory only as a
+  // thread sees it, so it resolves only with a thread. Any other address space
+  // ignores the thread.
+  if (!load_addr.IsInDefaultAddressSpace() && !load_addr.GetThreadID() &&
+      m_process_sp) {
+    llvm::Expected<AddressSpaceInfo> info =
+        m_process_sp->GetAddressSpaceInfo(load_addr.GetAddressSpace());
+    if (!info) {
+      llvm::consumeError(info.takeError());
+    } else if (info->is_thread_specific) {
+      so_addr.Clear();
+      return false;
+    }
+  }
   return m_section_load_history.ResolveLoadAddress(stop_id, load_addr, so_addr,
                                                    allow_section_end);
 }
