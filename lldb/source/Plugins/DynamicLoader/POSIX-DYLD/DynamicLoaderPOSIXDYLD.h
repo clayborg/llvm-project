@@ -66,6 +66,9 @@ public:
       llvm::function_ref<bool(const lldb_private::Thread &)>
           save_thread_predicate) override;
 
+  void GetModuleListMemoryRanges(
+      llvm::function_ref<void(lldb::addr_t, uint64_t)> add_range) override;
+
 protected:
   /// Runtime linker rendezvous structure.
   DYLDRendezvous m_rendezvous;

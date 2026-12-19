@@ -205,6 +205,10 @@ Changes to the LLVM tools
 Changes to LLDB
 ---------------------------------
 
+* On x86-64 Linux targets, `process save-core` and `SBProcess::SaveCore` now
+  default to ELF core files. Use `process save-core --plugin-name=minidump`
+  or `SBSaveCoreOptions::SetPluginName("minidump")` to select Minidump.
+  Other architectures retain their previous default.
 * LLDB can now set breakpoints, show backtraces, and display variables when
   debugging Wasm with supported runtimes (WAMR and V8).
 * LLDB no longer stops processes by default when receiving SIGWINCH signals 

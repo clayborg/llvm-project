@@ -1027,3 +1027,44 @@ void DynamicLoaderPOSIXDYLD::CalculateDynamicSaveCoreRanges(
 
   AddLinkMapSections(process, ranges);
 }
+
+void DynamicLoaderPOSIXDYLD::GetModuleListMemoryRanges(
+    llvm::function_ref<void(addr_t, uint64_t)> add_range) {
+  if (!m_rendezvous.IsValid())
+    return;
+
+  const size_t ptr_size = m_process->GetAddressByteSize();
+  // The five fields of r_debug each occupy one target pointer-sized slot,
+  // including the padding after r_version and r_state.
+  const size_t r_debug_size = 5 * ptr_size;
+  // The public SVR4 link_map fields are l_addr, l_name, l_ld, l_next and
+  // l_prev.
+  const size_t link_map_size = 5 * ptr_size;
+  const size_t link_map_name_offset = ptr_size;
+
+  add_range(m_rendezvous.GetRendezvousAddress(), r_debug_size);
+
+  auto add_link_map = [&](addr_t link_addr, addr_t path_addr) {
+    if (!link_addr || link_addr == LLDB_INVALID_ADDRESS)
+      return;
+
+    // Save the public fields of link_map and the string referenced by l_name.
+    add_range(link_addr, link_map_size);
+    // Remote module lists can omit the address of the name.
+    if (!path_addr)
+      path_addr = ReadPointer(link_addr + link_map_name_offset);
+    if (!path_addr || path_addr == LLDB_INVALID_ADDRESS)
+      return;
+
+    Status error;
+    std::string path;
+    m_process->ReadCStringFromMemory(path_addr, path, error);
+    if (error.Success())
+      add_range(path_addr, path.size() + 1);
+  };
+
+  // The rendezvous iterator excludes the main executable.
+  add_link_map(m_rendezvous.GetLinkMapAddress(), 0);
+  for (const auto &entry : m_rendezvous)
+    add_link_map(entry.link_addr, entry.path_addr);
+}

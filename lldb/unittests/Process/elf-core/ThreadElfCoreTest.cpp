@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 #include "Plugins/Process/elf-core/ThreadElfCore.h"
 #include "Plugins/Platform/Linux/PlatformLinux.h"
+#include "Plugins/Process/Utility/ELFLinuxCoreNotes.h"
 #include "TestingSupport/TestUtilities.h"
 #include "lldb/Core/Debugger.h"
 #include "lldb/Host/FileSystem.h"
@@ -138,11 +139,15 @@ TEST_F(ElfCoreTest, PopulatePrpsInfoTest) {
   ASSERT_EQ(prpsinfo_opt->pr_pgrp, getpgrp());
   ASSERT_EQ(prpsinfo_opt->pr_sid, getsid(getpid()));
   ASSERT_EQ(std::string{prpsinfo_opt->pr_fname}, "ProcessElfCoreT");
-  ASSERT_TRUE(std::string{prpsinfo_opt->pr_psargs}.empty());
   lldb_private::ProcessInstanceInfo info;
   ASSERT_TRUE(process_sp->GetProcessInfo(info));
-  const char *args[] = {"a.out", "--foo=bar", "--baz=boo", nullptr};
-  info.SetArguments(args, true);
+  ASSERT_TRUE(llvm::StringRef(prpsinfo_opt->pr_psargs)
+                  .starts_with(info.GetArg0().take_front(
+                      sizeof(prpsinfo_opt->pr_psargs) - 1)));
+  info.SetArg0("a.out");
+  const char *args[] = {"--foo=bar", "--baz=boo", nullptr};
+  info.SetArguments(args, false);
+  info.GetExecutableFile().SetFile("a.out", FileSpec::Style::native);
   prpsinfo_opt =
       ELFLinuxPrPsInfo::Populate(info, lldb::StateType::eStateStopped);
   ASSERT_TRUE(prpsinfo_opt.has_value());
@@ -152,6 +157,38 @@ TEST_F(ElfCoreTest, PopulatePrpsInfoTest) {
   ASSERT_EQ(std::string{prpsinfo_opt->pr_fname}, "a.out");
   ASSERT_FALSE(std::string{prpsinfo_opt->pr_psargs}.empty());
   ASSERT_EQ(std::string{prpsinfo_opt->pr_psargs}, "a.out --foo=bar --baz=boo");
+}
+
+TEST_F(ElfCoreTest, PrPsInfoRealIDs) {
+  // A remote stub may provide only the real IDs or only the effective IDs.
+  ProcessInstanceInfo info;
+  info.SetUserID(123);
+  info.SetGroupID(456);
+  auto note = ELFLinuxPrPsInfo::Populate(info, lldb::eStateStopped);
+  ASSERT_TRUE(note);
+  EXPECT_EQ(note->pr_uid, 123u);
+  EXPECT_EQ(note->pr_gid, 456u);
+
+  ProcessInstanceInfo effective_only;
+  effective_only.SetEffectiveUserID(123);
+  effective_only.SetEffectiveGroupID(456);
+  note = ELFLinuxPrPsInfo::Populate(effective_only, lldb::eStateStopped);
+  ASSERT_TRUE(note);
+  EXPECT_EQ(note->pr_uid, 0u);
+  EXPECT_EQ(note->pr_gid, 0u);
+}
+
+TEST_F(ElfCoreTest, PrPsInfoCommandLine) {
+  ProcessInstanceInfo info;
+  auto note = ELFLinuxPrPsInfo::Populate(info, lldb::eStateStopped);
+  ASSERT_TRUE(note);
+  EXPECT_STREQ(note->pr_psargs, "");
+
+  info.SetArg0(std::string(100, 'x'));
+  note = ELFLinuxPrPsInfo::Populate(info, lldb::eStateStopped);
+  ASSERT_TRUE(note);
+  EXPECT_EQ(note->pr_psargs[sizeof(note->pr_psargs) - 1], '\0');
+  EXPECT_EQ(llvm::StringRef(note->pr_psargs), std::string(79, 'x'));
 }
 
 TEST_F(ElfCoreTest, PopulatePrStatusTest) {
