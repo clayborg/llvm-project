@@ -15,9 +15,11 @@
 #include "WaveAMDGPU.h"
 #include "lldb/Host/common/NativeProcessProtocol.h"
 #include "lldb/Utility/ProcessInfo.h"
+#include "llvm/ADT/SmallVector.h"
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace lldb_private {
@@ -110,11 +112,18 @@ public:
   /// Called when the native process exits to exit the GPU process
   void HandleNativeProcessExit(const WaitStatus &exit_status);
 
-  bool handleWaveStop(amd_dbgapi_event_id_t eventId);
+  /// Collect actions until the entire batch of events has been acknowledged.
+  /// A new stop takes precedence over any deferred resumes in the same batch.
+  struct WaveEvents {
+    bool should_stop = false;
+    llvm::SmallVector<std::pair<amd_dbgapi_wave_id_t, lldb::StateType>, 0>
+        resumes;
+  };
 
   /// The caller owns the event and decides when to acknowledge it.
-  bool handleDebugEvent(amd_dbgapi_event_id_t eventId,
-                        amd_dbgapi_event_kind_t eventKind);
+  void handleDebugEvent(amd_dbgapi_event_id_t eventId,
+                        amd_dbgapi_event_kind_t eventKind, WaveEvents &waves);
+  void FinishWaveEvents(const WaveEvents &waves);
 
   /// Read the code object list. Returns false if it can't be read.
   bool UpdateCodeObjectList();
@@ -130,6 +139,7 @@ public:
 
   bool IsStoppingAllWaves() const { return m_stopping_all_waves; }
   bool IsInterruptPending() const { return m_interrupt_pending; }
+  bool DidSteppingWaveExit() const { return m_stepping_wave_exited; }
 
   bool HasDyldChangesToReport() const {
     return m_gpu_module_manager.HasChangedCodeObjects();
@@ -190,8 +200,14 @@ private:
   // selection after its logical lane threads are refreshed.
   std::optional<amd_dbgapi_wave_id_t> m_pending_notification_wave_id;
 
-  // Waves with an outstanding amd_dbgapi_wave_stop request.
-  WaveIdSet m_waves_pending_stop;
+  // A stop request can outlive a partial stop. Keep the action requested
+  // by the latest resume until the wave actually stops or terminates.
+  WaveIdMap<lldb::StateType> m_waves_pending_stop;
+
+  // A step ends with either WAVE_STOP or WAVE_COMMAND_TERMINATED. The
+  // wave may already have disappeared from m_waves when the latter arrives.
+  WaveIdSet m_stepping_waves;
+  bool m_stepping_wave_exited = false;
 
   // True while waiting for every live wave to stop.
   bool m_stopping_all_waves = false;
@@ -204,6 +220,8 @@ private:
   bool m_wave_creation_stopped = false;
 
   WaveAMDGPU &GetOrCreateWave(amd_dbgapi_wave_id_t wave_id);
+  Status ResumeWave(WaveAMDGPU &wave, bool single_step);
+  bool handleWaveStop(amd_dbgapi_event_id_t eventId, WaveEvents &waves);
   llvm::Error SetWaveCreationStopped(bool stopped);
   void UpdateWaveList();
   llvm::Expected<DbgApiClientMemoryPtr<amd_dbgapi_wave_id_t>>

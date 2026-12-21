@@ -81,6 +81,40 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             gpu_threads[0], line_number(source, "// GPU STEP OVER")
         )
 
+    def test_step_off_end_of_wave(self):
+        """Stepping s_endpgm stops the GPU even though the wave disappears."""
+        self.build()
+        threads = self.run_to_gpu_breakpoint("hello_world.hip", "// GPU BREAKPOINT")
+        self.assertTrue(threads)
+        # Keep the host stopped so it cannot exit during the step.
+        listener = self.prepare_for_gpu_step()
+        target = self.gpu_target
+        target.DeleteAllBreakpoints()
+        function = threads[0].GetFrameAtIndex(0).GetFunction()
+        ends = [
+            insn.GetAddress()
+            for insn in function.GetInstructions(target)
+            if insn.GetMnemonic(target) == "s_endpgm"
+        ]
+        self.assertEqual(len(ends), 1)
+        bp = target.BreakpointCreateBySBAddress(ends[0])
+        self.assertTrue(self.continue_gpu_to_breakpoint(bp.GetID()))
+        self.assertTrue(target.BreakpointDelete(bp.GetID()))
+
+        process = self.gpu_process
+        error = lldb.SBError()
+        thread = process.GetSelectedThread()
+        tid = thread.GetThreadID()
+        thread.StepInstruction(False, error)
+        self.assertSuccess(error)
+        lldbutil.expect_state_changes(
+            self, listener, process, [lldb.eStateRunning, lldb.eStateStopped]
+        )
+        self.assertFalse(process.GetThreadByID(tid).IsValid())
+        self.assertEqual(
+            process.GetSelectedThread().GetStopDescription(256), "stepped wave exited"
+        )
+
     def test_gpu_step_over_while_cpu_running(self):
         """Test that a GPU thread can step while the CPU process is running."""
         self.build()

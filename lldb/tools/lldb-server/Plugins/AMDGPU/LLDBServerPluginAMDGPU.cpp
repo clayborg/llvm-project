@@ -630,6 +630,8 @@ AmdDbgApiEventSet LLDBServerPluginAMDGPU::process_event_queue(
     EventBoundaryType event_boundary) {
   LLDB_LOGF(GetLog(GDBRLog::Plugin), "Processing event queue");
   AmdDbgApiEventSet events;
+  ProcessAMDGPU *process = GetGPUProcess();
+  ProcessAMDGPU::WaveEvents waves;
   while (true) {
     amd_dbgapi_event_id_t event_id;
     amd_dbgapi_event_kind_t event_kind;
@@ -651,8 +653,14 @@ AmdDbgApiEventSet LLDBServerPluginAMDGPU::process_event_queue(
                                    event_boundary == ProcessEventInclusive;
     events.SetLastEvent(event_id, event_kind);
     if (handle_this_event) {
-      GetGPUProcess()->handleDebugEvent(event_id, event_kind);
-      amd_dbgapi_event_processed(event_id);
+      process->handleDebugEvent(event_id, event_kind, waves);
+      status = amd_dbgapi_event_processed(event_id);
+      if (status != AMD_DBGAPI_STATUS_SUCCESS &&
+          event_kind == AMD_DBGAPI_EVENT_KIND_WAVE_STOP) {
+        LLDB_LOGF(GetLog(GDBRLog::Plugin),
+                  "Failed to acknowledge wave stop: %d", status);
+        waves.should_stop = true;
+      }
     }
 
     if (event_kind == until_event_kind)
@@ -661,9 +669,7 @@ AmdDbgApiEventSet LLDBServerPluginAMDGPU::process_event_queue(
 
   // The loader and notifier drain the same queue. Either can receive
   // the only stop event for a wave.
-  ProcessAMDGPU *process = GetGPUProcess();
-  if (events.HasWaveStopEvent() || process->IsStoppingAllWaves())
-    process->Halt();
+  process->FinishWaveEvents(waves);
 
   LLDB_LOGF(GetLog(GDBRLog::Plugin), "Processed events: %s",
             events.ToString().c_str());

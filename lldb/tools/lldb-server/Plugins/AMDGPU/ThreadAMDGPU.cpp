@@ -59,6 +59,17 @@ bool ThreadAMDGPU::GetStopReason(ThreadStopInfo &stop_info,
   }
 
   ProcessAMDGPU &process = GetProcess();
+  // The stepping lane is gone. Without a reason on a remaining lane (or the
+  // shadow thread), LLDB would immediately continue past the end of the step.
+  if (process.DidSteppingWaveExit() &&
+      process.GetCurrentThreadID() == GetID() &&
+      (IsShadowThread() || stop_info.reason == lldb::eStopReasonNone)) {
+    stop_info.reason = lldb::eStopReasonSignal;
+    stop_info.signo = SIGTRAP;
+    description = "stepped wave exited";
+    return true;
+  }
+
   // amd_dbgapi reports no stop reason for waves stopped by a debugger request.
   // During an interrupt, we synthesize SIGSTOP for only the selected
   // representative thread, while preserving real stop reasons and leaving
