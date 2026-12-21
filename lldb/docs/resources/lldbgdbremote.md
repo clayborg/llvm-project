@@ -1532,13 +1532,17 @@ tuples to return are:
                           the start address of the range that contains `<addr>`
 * `size:<size>;` - `<size>` is a big endian hex byte size of the address
                    of the range that contains `<addr>`
-* `permissions:<permissions>;` - `<permissions>` is a string that contains one
-                                 or more of the characters from `rwx`
+* `permissions:<permissions>;` - `<permissions>` contains zero or more
+  characters from `rwx`. An empty field describes a mapped region with no
+  permissions. Omit the field for an unmapped range.
 * `name:<name>;` - `<name>` is a hex encoded string that contains the name of
                    the memory region mapped at the given address. In case of
                    regions backed by a file it have to be the absolute path of
                    the file while for anonymous regions it have to be the name
                    associated to the region if that is available.
+* `offset:<offset>;` - Hexadecimal byte offset in the backing file at
+  `start`. A zero offset is meaningful. Omit this key when the offset is
+  unknown or the mapping has no backing file.
 * `flags:<flags-string>;` - where `<flags-string>` is a space separated string
                             of flag names. Currently the only supported flag
                             is `mt` for AArch64 memory tagging. lldb will

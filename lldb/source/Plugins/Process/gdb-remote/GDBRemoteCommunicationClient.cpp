@@ -1891,6 +1891,10 @@ Status GDBRemoteCommunicationClient::GetMemoryRegionInfo(
             region_info.SetExecutable(MemoryRegionInfo::eNo);
             region_info.SetMapped(MemoryRegionInfo::eNo);
           }
+        } else if (name == "offset") {
+          lldb::offset_t offset;
+          if (!value.getAsInteger(16, offset))
+            region_info.SetFileOffset(offset);
         } else if (name == "name") {
           StringExtractorGDBRemote name_extractor(value);
           std::string name;

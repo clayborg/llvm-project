@@ -3061,8 +3061,9 @@ GDBRemoteCommunicationServerLLGS::Handle_qMemoryRegionInfo(
                     region_info.GetRange().GetRangeBase(),
                     region_info.GetRange().GetByteSize());
 
-    // Permissions.
-    if (region_info.GetReadable() || region_info.GetWritable() ||
+    // An empty permissions field distinguishes PROT_NONE from a hole.
+    if (region_info.GetMapped() == MemoryRegionInfo::eYes ||
+        region_info.GetReadable() || region_info.GetWritable() ||
         region_info.GetExecutable()) {
       // Write permissions info.
       response.PutCString("permissions:");
@@ -3094,6 +3095,9 @@ GDBRemoteCommunicationServerLLGS::Handle_qMemoryRegionInfo(
 
       response.PutChar(';');
     }
+
+    if (auto offset = region_info.GetFileOffset())
+      response.Printf("offset:%" PRIx64 ";", *offset);
 
     // Name
     ConstString name = region_info.GetName();
