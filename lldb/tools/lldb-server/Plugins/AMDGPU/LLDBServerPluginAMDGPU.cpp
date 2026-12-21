@@ -521,6 +521,7 @@ GPUActions LLDBServerPluginAMDGPU::SetGpuLoaderBreakpointByAddress() {
 
   GPUBreakpointInfo bp;
   bp.identifier = kGpuLoaderBreakpointIdentifier;
+  bp.is_loader_breakpoint = true;
   bp.addr_info.emplace(bp_addr);
 
   std::vector<GPUBreakpointInfo> breakpoints;
@@ -838,6 +839,7 @@ GPUActions LLDBServerPluginAMDGPU::GetInitializeActions() {
 
     GPUBreakpointInfo bp;
     bp.identifier = kGpuLoaderBreakpointIdentifier;
+    bp.is_loader_breakpoint = true;
     bp.name_info = std::move(bp_name);
     bp.symbol_names = {kSetDbgApiBreakpointByName};
     init_actions.breakpoints.emplace_back(std::move(bp));

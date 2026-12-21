@@ -926,7 +926,7 @@ bool ProcessGDBRemote::GPUBreakpointHit(void *baton,
   std::optional<GPUPluginBreakpointHitResponse> response =
       m_gdb_comm.GPUBreakpointHit(args);
   if (!response)
-    return true;
+    return args.breakpoint.is_loader_breakpoint;
 
   // Disable the breakpoint if requested, but leave it around so we can see
   // the hit count and other stats on the breakpoint.
@@ -935,14 +935,15 @@ bool ProcessGDBRemote::GPUBreakpointHit(void *baton,
       bp_sp->SetEnabled(false);
   }
 
-  const bool should_stop =
-      !response->auto_resume_native ||
-      (response->actions.load_libraries && GetStopOnSharedLibraryEvents());
+  const bool loader_event =
+      args.breakpoint.is_loader_breakpoint && response->actions.load_libraries;
+  const bool should_stop = !response->auto_resume_native ||
+                           (loader_event && GetStopOnSharedLibraryEvents());
   if (Status error = HandleGPUActions(response->actions); error.Fail()) {
     Debugger::ReportError(
         llvm::formatv("HandleGPUActions failed. Error: {0}\nActions:\n{1}\n",
                       error.AsCString(), toJSON(response->actions)));
-    if (response->actions.load_libraries)
+    if (loader_event)
       return true;
   }
   return should_stop;

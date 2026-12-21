@@ -224,6 +224,8 @@ LLDBServerPluginMockGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
   NativeProcessProtocol *gpu_process = m_gdb_server->GetCurrentProcess();
   GPUPluginBreakpointHitResponse response(GetNewGPUAction());
   if (bp_identifier == BreakpointIDInitialize) {
+    if (std::getenv("LLDB_MOCK_GPU_FAIL_INITIALIZATION"))
+      return llvm::createStringError("Mock GPU initialization failed");
     response.disable_bp = true;
     LLDB_LOGF(log, "LLDBServerPluginMockGPU::BreakpointWasHit(%u) disabling breakpoint", 
               bp_identifier);

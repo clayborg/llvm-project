@@ -124,6 +124,28 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
         self.assertTrue(self.dbg.DeleteTarget(cpu_target))
         self.expect("target groups list", substrs=["No target groups."])
 
+    def test_initialization_error_resumes_host(self):
+        """A failed initialization breakpoint reports the error and lets the host run."""
+        self.set_plugin_env("LLDB_MOCK_GPU_FAIL_INITIALIZATION", "1")
+        self.build()
+        target = self.createTestTarget()
+        broadcaster = self.dbg.GetBroadcaster()
+        listener = lldbutil.start_listening_from(
+            broadcaster, lldb.SBDebugger.eBroadcastBitError
+        )
+
+        process = target.LaunchSimple(None, None, self.get_process_working_directory())
+        self.assertState(process.GetState(), lldb.eStateExited)
+        self.assertEqual(process.GetExitStatus(), 0)
+        self.assertIsNone(self.gpu_target)
+
+        event = lldbutil.fetch_next_event(self, listener, broadcaster)
+        diagnostic = lldb.SBDebugger.GetDiagnosticFromEvent(event)
+        self.assertIn(
+            "Mock GPU initialization failed",
+            diagnostic.GetValueForKey("message").GetStringValue(1024),
+        )
+
     def test_mock_gpu_connection_failure_removes_target_group(self):
         """
         Verify that when lldb can't connect to the GPU, the target group it

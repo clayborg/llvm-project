@@ -70,16 +70,20 @@ bool fromJSON(const llvm::json::Value &value, GPUBreakpointInfo &data,
   return o && o.map("identifier", data.identifier) &&
          o.mapOptional("name_info", data.name_info) &&
          o.mapOptional("addr_info", data.addr_info) &&
-         o.map("symbol_names", data.symbol_names);
+         o.map("symbol_names", data.symbol_names) &&
+         o.mapOptional("is_loader_breakpoint", data.is_loader_breakpoint);
 }
 
 llvm::json::Value toJSON(const GPUBreakpointInfo &data) {
-  return json::Value(Object{
+  Object breakpoint{
       {"identifier", data.identifier},
       {"name_info", data.name_info},
       {"addr_info", data.addr_info},
       {"symbol_names", data.symbol_names},
-  });
+  };
+  if (data.is_loader_breakpoint)
+    breakpoint["is_loader_breakpoint"] = true;
+  return breakpoint;
 }
 
 
