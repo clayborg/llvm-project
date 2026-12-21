@@ -144,42 +144,10 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
         )
 
     def test_null_pointers(self):
-        """Test that each address space has its own null pointer."""
-        gpu_threads = self.run_to_first_gpu_breakpoint()
-        frame = gpu_threads[1].GetFrameAtIndex(0)
-        # Expressions in the CPU target need it stopped.
-        self.stop_cpu_if_running(self.dbg.GetListener())
-        cpu_target = self.cpu_target
-
-        # The GPU target's types can't name an address space, so make the
-        # pointer types in the CPU target.
-        def read_pointee(qualifier, address):
-            pointer_type = cpu_target.EvaluateExpression(f"({qualifier} int *)0")
-            self.assertSuccess(pointer_type.GetError(), f"({qualifier} int *)0")
-            data = lldb.SBData.CreateDataFromUInt64Array(
-                lldb.eByteOrderLittle, 8, [address]
-            )
-            # Any value in the GPU frame gives the pointer its thread.
-            pointer = frame.FindVariable("tid").CreateValueFromData(
-                "pointer", data, pointer_type.GetType()
-            )
-            return pointer.Dereference()
-
-        local = "__attribute__((address_space(3)))"
-        private = "__attribute__((address_space(5)))"
-        # A null pointer is 0 in generic memory and 0xFFFFFFFF in local and
-        # private memory.
-        for qualifier, address in [("", 0), (local, 0xFFFFFFFF), (private, 0xFFFFFFFF)]:
-            self.assertIn(
-                "parent is NULL",
-                str(read_pointee(qualifier, address).GetError()),
-                f"*({qualifier} int *){address:#x}",
-            )
-        # 0 is a valid offset in local and private memory.
-        for qualifier in [local, private]:
-            self.assertSuccess(
-                read_pointee(qualifier, 0).GetError(), f"*({qualifier} int *)0"
-            )
+        """Check qualified pointers and nulls on a nonzero lane."""
+        thread = self.run_to_first_gpu_breakpoint()[1]
+        self.gpu_process.SetSelectedThread(thread)
+        check_null_pointers(self, thread.GetFrameAtIndex(0), lane=1)
 
     def test_pointers(self):
         """Test reading memory through pointers into each address space."""

@@ -5,6 +5,56 @@ from lldbsuite.test.lldbtest import line_number
 from typing import List
 
 
+def check_null_pointers(test, frame, lane):
+    """Check generic null and 32-bit local/private pointers in a GPU frame."""
+    thread = frame.GetThread()
+    process = thread.GetProcess()
+    target = process.GetTarget()
+    test.assertEqual(target.GetAddressByteSize(), 8)
+    error = lldb.SBError()
+    generic = frame.FindVariable("tid").CreateValueFromData(
+        "null_pointer",
+        lldb.SBData.CreateDataFromUInt64Array(target.GetByteOrder(), 8, [0]),
+        target.GetBasicType(lldb.eBasicTypeInt).GetPointerType(),
+    )
+    test.assertIn("parent is NULL", str(generic.Dereference().GetError()))
+
+    for array, index, space, expected in [
+        ("thread_array", 2, "private_lane", lane + 2),
+        ("shared_array", 5, "local", 5),
+    ]:
+        element = frame.FindVariable(array).GetChildAtIndex(index)
+        pointer_type = element.AddressOf().GetType()
+        space_id = process.GetAddressSpaceID(space, error)
+        test.assertSuccess(error, space)
+        test.assertEqual(pointer_type.GetByteSize(), 4, space)
+        test.assertIn(f"address_space({space_id})", pointer_type.GetName())
+        offset = element.GetLoadAddress()
+        test.assertGreater(offset, 0)
+        test.assertLess(offset, 0xFFFFFFFF)
+
+        # Offset zero is valid, but its contents depend on the stack layout.
+        zero = process.ReadMemory(lldb.SBProcessAddress(0, space_id, thread), 4, error)
+        test.assertSuccess(error, space)
+        test.assertEqual(len(zero), 4)
+        for address in (0, offset, 0xFFFFFFFF):
+            data = lldb.SBData.CreateDataFromUInt32Array(
+                target.GetByteOrder(), target.GetAddressByteSize(), [address]
+            )
+            pointer = element.CreateValueFromData("pointer", data, pointer_type)
+            test.assertSuccess(pointer.GetError(), space)
+            pointee = pointer.Dereference()
+            if address == 0xFFFFFFFF:
+                test.assertIn("parent is NULL", str(pointee.GetError()), space)
+            else:
+                test.assertSuccess(pointee.GetError(), f"{space} offset {address:#x}")
+                if address == 0:
+                    test.assertEqual(pointee.GetData().ReadRawData(error, 0, 4), zero)
+                    test.assertSuccess(error, space)
+                else:
+                    test.assertEqual(pointee.GetValueAsSigned(), expected, space)
+
+
 class AmdGpuTestCaseBase(GpuTestCaseBase):
     """
     Class that should be used by all python AMDGPU tests.

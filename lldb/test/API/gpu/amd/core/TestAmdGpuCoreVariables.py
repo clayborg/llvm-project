@@ -21,6 +21,7 @@ Wave 0, default lane values (threadIdx.x = 0, blockIdx.x = 0):
 import lldb
 from lldbsuite.test.decorators import *
 from lldbsuite.test.tools.gpu.amdgpu_core_testbase import AmdGpuCoreTestBase
+from lldbsuite.test.tools.gpu.amdgpu_testcase import check_null_pointers
 
 SHARED_ARRAY_SIZE = 32
 
@@ -44,41 +45,11 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
 
     @skipIfRemote
     def test_wave0_null_pointers(self):
-        """Each address space has its own null pointer."""
-        gpu_target, gpu_process = self.load_core()
-        frame = self.get_wave(gpu_process, 0).GetFrameAtIndex(0)
-        cpu_target = self.dbg.GetTargetAtIndex(0)
-        self.assertNotEqual(cpu_target, gpu_target)
-
-        # The GPU target's types can't name an address space, so make the
-        # pointer types in the CPU target.
-        def read_pointee(qualifier, address):
-            pointer_type = cpu_target.EvaluateExpression(f"({qualifier} int *)0")
-            self.assertSuccess(pointer_type.GetError(), f"({qualifier} int *)0")
-            data = lldb.SBData.CreateDataFromUInt64Array(
-                lldb.eByteOrderLittle, 8, [address]
-            )
-            # Any value in the GPU frame gives the pointer its thread.
-            pointer = frame.FindVariable("tid").CreateValueFromData(
-                "pointer", data, pointer_type.GetType()
-            )
-            return pointer.Dereference()
-
-        local = "__attribute__((address_space(3)))"
-        private = "__attribute__((address_space(5)))"
-        # A null pointer is 0 in generic memory and 0xFFFFFFFF in local and
-        # private memory.
-        for qualifier, address in [("", 0), (local, 0xFFFFFFFF), (private, 0xFFFFFFFF)]:
-            self.assertIn(
-                "parent is NULL",
-                str(read_pointee(qualifier, address).GetError()),
-                f"*({qualifier} int *){address:#x}",
-            )
-        # 0 is a valid offset in local and private memory.
-        for qualifier in [local, private]:
-            self.assertSuccess(
-                read_pointee(qualifier, 0).GetError(), f"*({qualifier} int *)0"
-            )
+        """Check qualified pointers and nulls on the core's default lane."""
+        _, gpu_process = self.load_core()
+        wave = self.get_wave(gpu_process, 0)
+        gpu_process.SetSelectedThread(wave)
+        check_null_pointers(self, wave.GetFrameAtIndex(0), lane=0)
 
     @skipIfRemote
     def test_read_variable_smoke(self):
