@@ -1227,7 +1227,7 @@ void GDBRemoteCommunicationServerLLGS::HandleInferiorState_Exited(
     m_continue_process = nullptr;
 
   lldb::pid_t pid = process->GetID();
-  m_mainloop.AddPendingCallback([this, pid](MainLoopBase &loop) {
+  m_mainloop.AddPendingCallback([this, pid](MainLoopBase &) {
     auto find_it = m_debugged_processes.find(pid);
     assert(find_it != m_debugged_processes.end());
     bool vkilled = bool(find_it->second.flags & DebuggedProcess::Flag::vkilled);
@@ -1241,9 +1241,10 @@ void GDBRemoteCommunicationServerLLGS::HandleInferiorState_Exited(
       // one up.
       MaybeCloseInferiorTerminalConnection();
 
-      // We are ready to exit the debug monitor.
+      // We are ready to exit the debug monitor. The main loop ends once no
+      // other client, such as a plug-in's, needs it.
       m_exit_now = true;
-      loop.RequestTermination();
+      m_client_up.reset();
     }
   });
 }
@@ -1342,27 +1343,25 @@ void GDBRemoteCommunicationServerLLGS::DataAvailableCallback() {
                 "GDBRemoteCommunicationServerLLGS::%s processing a packet "
                 "failed: %s",
                 __FUNCTION__, error.AsCString());
-      // A GPU plug-in's server can share its main loop with the native
-      // process's server, which has to keep running, so it only closes the
-      // connection and leaves the loop to the plug-in. Closing unregisters
-      // this callback, so it waits until the callback has returned.
-      if (m_plugin_instance) {
-        m_mainloop.AddPendingCallback(
-            [this](MainLoopBase &) { HandlePluginClientDisconnect(); });
-      } else {
-        m_mainloop.RequestTermination();
-      }
+      // Closing the connection unregisters this callback, so wait until the
+      // callback has returned.
+      m_mainloop.AddPendingCallback(
+          [this](MainLoopBase &) { HandleClientDisconnect(); });
       break;
     }
   }
 }
 
-void GDBRemoteCommunicationServerLLGS::HandlePluginClientDisconnect() {
+void GDBRemoteCommunicationServerLLGS::HandleClientDisconnect() {
   if (!m_network_handle_up)
     return;
   m_network_handle_up.reset();
   Disconnect();
-  m_plugin_instance->ClientDidDisconnect();
+  if (m_plugin_instance)
+    m_plugin_instance->ClientDidDisconnect();
+  // The main loop can serve other clients, such as the native process's server
+  // and a plug-in's, and ends once none of them needs it.
+  m_client_up.reset();
 }
 
 Status GDBRemoteCommunicationServerLLGS::InitializeConnection(
@@ -1374,6 +1373,8 @@ Status GDBRemoteCommunicationServerLLGS::InitializeConnection(
   m_network_handle_up = m_mainloop.RegisterReadObject(
       read_object_sp, [this](MainLoopBase &) { DataAvailableCallback(); },
       error);
+  if (error.Success())
+    m_client_up = m_mainloop.RegisterClient();
   return error;
 }
 
@@ -4543,7 +4544,7 @@ GDBRemoteCommunicationServerLLGS::Handle_vStopped(
   // terminate the server.
   if (m_stop_notification_queue.empty() && m_debugged_processes.empty()) {
     m_exit_now = true;
-    m_mainloop.RequestTermination();
+    m_client_up.reset();
   }
   return ret;
 }

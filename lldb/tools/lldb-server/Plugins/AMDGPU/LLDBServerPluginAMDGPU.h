@@ -118,6 +118,8 @@ private:
   std::optional<GPUPluginConnectionInfo> CreateConnection();
   GPUActions SetGpuLoaderBreakpointByAddress();
   GPUActions SetConnectionInfo();
+  /// Stop the waves of a program that ran before the attach, and wait for them.
+  void StopWavesAfterAttach();
   Status HandleAmdDbgApiAttachError(llvm::StringRef error_msg,
                                     amd_dbgapi_status_t status);
 
@@ -150,6 +152,8 @@ private:
   std::vector<MainLoopBase::ReadHandleUP> m_read_handles;
   std::unique_ptr<TCPSocket> m_listen_socket; // Keep socket alive for main_loop
   std::shared_ptr<GPUIOObject> m_gpu_event_io_obj_sp;
+  /// Set at the attach stop, so that the waves stop when lldb connects.
+  bool m_stop_waves_on_connect = false;
 
   amd_dbgapi_process_id_t m_gpu_pid = AMD_DBGAPI_PROCESS_NONE;
   static constexpr int INVALID_NOTIFIER_ID = -1;

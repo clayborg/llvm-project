@@ -15,7 +15,7 @@ ThreadMockGPU::ThreadMockGPU(ProcessMockGPU &process, lldb::tid_t tid,
                              lldb::tid_t lane_id, lldb::tid_t simd_id)
     : NativeThreadProtocol(process, tid, lane_id, simd_id),
       m_reg_context(*this) {
-  m_stop_info.reason = lldb::eStopReasonTrace;
+  SetStopReason(lldb::eStopReasonTrace);
 }
 
 // NativeThreadProtocol Interface
@@ -26,8 +26,21 @@ lldb::StateType ThreadMockGPU::GetState() { return lldb::eStateStopped; }
 bool ThreadMockGPU::GetStopReason(ThreadStopInfo &stop_info,
                                   std::string &description) {
   stop_info = m_stop_info;
-  description = "Mock GPU Thread Stop Reason";
+  description = m_stop_description;
   return true;
+}
+
+void ThreadMockGPU::SetStopReason(lldb::StopReason reason, uint32_t signo,
+                                  llvm::StringRef description) {
+  m_stop_info = {};
+  m_stop_info.reason = reason;
+  m_stop_info.signo = signo;
+  // A thread without a reason has no description either: the client takes a
+  // description alone for an exception.
+  if (!description.empty() || reason == lldb::eStopReasonNone)
+    m_stop_description = description.str();
+  else
+    m_stop_description = "Mock GPU Thread Stop Reason";
 }
 
 std::optional<llvm::json::Value>

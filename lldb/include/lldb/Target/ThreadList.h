@@ -90,6 +90,12 @@ public:
   // index assigned
   lldb::ThreadSP GetThreadAtIndex(uint32_t idx, bool can_update = true);
 
+  // Adding a thread can shift other threads' indexes, so these also clear
+  // m_tid_to_index. FindThreadByID rebuilds it.
+  void AddThread(const lldb::ThreadSP &thread_sp) override;
+  void AddThreadSortedByIndexID(const lldb::ThreadSP &thread_sp) override;
+  void InsertThread(const lldb::ThreadSP &thread_sp, uint32_t idx) override;
+
   lldb::ThreadSP FindThreadByID(lldb::tid_t tid, bool can_update = true);
 
   lldb::ThreadSP FindThreadByProtocolID(lldb::tid_t tid,
@@ -132,6 +138,10 @@ public:
   void DidResume();
 
   void DidStop();
+
+  /// Label a group interrupt only if no thread that ran has its own reason
+  /// to stop. A breakpoint or completed step takes precedence.
+  void SetTargetSyncStopInfo(const lldb::TargetSP &sync_target_sp);
 
   void DiscardThreadPlans();
 
@@ -179,6 +189,11 @@ protected:
 
 private:
   ThreadList() = delete;
+
+  /// Maps each thread ID to the index of the first thread with that ID in
+  /// m_threads. Cleared whenever m_threads changes, and rebuilt by the next
+  /// FindThreadByID.
+  llvm::DenseMap<lldb::tid_t, uint32_t> m_tid_to_index;
 };
 
 } // namespace lldb_private

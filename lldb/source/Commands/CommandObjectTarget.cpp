@@ -643,6 +643,10 @@ protected:
       strm.Format("group #{0}", group_index);
       if (!group_sp->GetDescription().empty())
         strm.Format(": {0}", group_sp->GetDescription());
+      if (auto *group =
+              llvm::dyn_cast<TargetGroupWithRunControl>(group_sp.get()))
+        strm.Format(" (synchronization {0})",
+                    group->IsRunControlEnabled() ? "on" : "off");
       strm.EOL();
 
       for (const TargetSP &target_sp : group_sp->GetTargets()) {

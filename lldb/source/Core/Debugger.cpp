@@ -43,6 +43,7 @@
 #include "lldb/Target/Process.h"
 #include "lldb/Target/StructuredDataPlugin.h"
 #include "lldb/Target/Target.h"
+#include "lldb/Target/TargetGroup.h"
 #include "lldb/Target/TargetList.h"
 #include "lldb/Target/Thread.h"
 #include "lldb/Target/ThreadList.h"
@@ -996,6 +997,9 @@ Debugger::Debugger(lldb::LogOutputCallback log_callback, void *baton)
   m_collection_sp->AppendProperty(
       "target", "Settings specify to debugging targets.", true,
       Target::GetGlobalProperties().GetValueProperties());
+  m_collection_sp->AppendProperty(
+      "target-group", "Settings for the selected target's run-control group.",
+      true, TargetGroupWithRunControl::CreateDefaultSettings());
   m_collection_sp->AppendProperty(
       "platform", "Platform settings.", true,
       Platform::GetGlobalPlatformProperties().GetValueProperties());

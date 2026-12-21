@@ -1416,6 +1416,53 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_piece_end) {
       ExpectHostAddress({0x11, 0x22, 0x33, 0x44, 0x11, 0x22, 0x33, 0x44}));
 }
 
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_push_lane) {
+  TestContext test_ctx;
+  // A 4-lane "vector register" with a 32-bit element per lane.
+  constexpr uint8_t vgpr[] = {0x10, 0, 0, 0, 0x11, 0, 0, 0,
+                              0x12, 0, 0, 0, 0x13, 0, 0, 0};
+  ASSERT_TRUE(CreateTestContext(
+      &test_ctx, "i386-pc-linux",
+      RegisterValue(llvm::ArrayRef<uint8_t>(vgpr), lldb::eByteOrderLittle)));
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+  auto Eval = [&](llvm::ArrayRef<uint8_t> expr_data) {
+    ExecutionContext exe_ctx(test_ctx.thread_sp);
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx,
+                    test_ctx.reg_ctx_sp.get());
+  };
+
+  // Without a lane there is nothing to push.
+  EXPECT_THAT_ERROR(Eval({DW_OP_LLVM_user, DW_OP_LLVM_push_lane}).takeError(),
+                    llvm::FailedWithMessage(
+                        "could not evaluate DW_OP_LLVM_user: "
+                        "DW_OP_LLVM_push_lane needs a thread that is a SIMD "
+                        "lane"));
+
+  // The thread's lane, as a value.
+  test_ctx.thread_sp->SetLaneID(2);
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_LLVM_user, DW_OP_LLVM_push_lane, DW_OP_stack_value}),
+      ExpectScalar(32, 2, false));
+
+  // The lane's element of a vector register, as compilers describe a
+  // variable kept in one.
+  llvm::Expected<Value> element =
+      Eval({DW_OP_reg0, DW_OP_LLVM_user, DW_OP_LLVM_push_lane, DW_OP_lit4,
+            DW_OP_mul, DW_OP_LLVM_user, DW_OP_LLVM_offset});
+  ASSERT_THAT_EXPECTED(element, llvm::Succeeded());
+  EXPECT_EQ(element->GetScalar().UInt() & 0xff, 0x12u);
+  test_ctx.thread_sp->SetLaneID(3);
+  element = Eval({DW_OP_reg0, DW_OP_LLVM_user, DW_OP_LLVM_push_lane, DW_OP_lit4,
+                  DW_OP_mul, DW_OP_LLVM_user, DW_OP_LLVM_offset});
+  ASSERT_THAT_EXPECTED(element, llvm::Succeeded());
+  EXPECT_EQ(element->GetScalar().UInt() & 0xff, 0x13u);
+}
+
+TEST(DWARFExpression, DW_OP_LLVM_nop) {
+  EXPECT_THAT_EXPECTED(Evaluate({DW_OP_lit7, DW_OP_LLVM_user, DW_OP_LLVM_nop}),
+                       ExpectScalar(32, 7, false));
+}
+
 TEST(DWARFExpression, DW_OP_LLVM_piece_end_multiple) {
   EXPECT_THAT_ERROR(
       Evaluate({DW_OP_const1u, 0xaa, DW_OP_piece, 1, DW_OP_LLVM_user,

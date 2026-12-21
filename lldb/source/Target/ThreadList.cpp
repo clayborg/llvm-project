@@ -12,10 +12,12 @@
 
 #include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
+#include "lldb/Target/StopInfo.h"
 #include "lldb/Target/Thread.h"
 #include "lldb/Target/ThreadList.h"
 #include "lldb/Target/ThreadPlan.h"
 #include "lldb/Target/ThreadPlanStepOverBreakpoint.h"
+#include "lldb/Target/UnixSignals.h"
 #include "lldb/Utility/LLDBAssert.h"
 #include "lldb/Utility/LLDBLog.h"
 #include "lldb/Utility/Log.h"
@@ -48,6 +50,7 @@ const ThreadList &ThreadList::operator=(const ThreadList &rhs) {
 
     m_stop_id = rhs.m_stop_id;
     m_threads = rhs.m_threads;
+    m_tid_to_index.clear();
     m_selected_tid = rhs.m_selected_tid;
   }
   return *this;
@@ -102,22 +105,42 @@ ThreadSP ThreadList::GetThreadAtIndex(uint32_t idx, bool can_update) {
   return thread_sp;
 }
 
+void ThreadList::AddThread(const ThreadSP &thread_sp) {
+  std::lock_guard<std::recursive_mutex> guard(GetMutex());
+  ThreadCollection::AddThread(thread_sp);
+  m_tid_to_index.clear();
+}
+
+void ThreadList::AddThreadSortedByIndexID(const ThreadSP &thread_sp) {
+  std::lock_guard<std::recursive_mutex> guard(GetMutex());
+  ThreadCollection::AddThreadSortedByIndexID(thread_sp);
+  m_tid_to_index.clear();
+}
+
+void ThreadList::InsertThread(const ThreadSP &thread_sp, uint32_t idx) {
+  std::lock_guard<std::recursive_mutex> guard(GetMutex());
+  ThreadCollection::InsertThread(thread_sp, idx);
+  m_tid_to_index.clear();
+}
+
 ThreadSP ThreadList::FindThreadByID(lldb::tid_t tid, bool can_update) {
   std::lock_guard<std::recursive_mutex> guard(GetMutex());
 
   if (can_update)
     m_process.UpdateThreadListIfNeeded();
 
-  ThreadSP thread_sp;
-  uint32_t idx = 0;
-  const uint32_t num_threads = m_threads.size();
-  for (idx = 0; idx < num_threads; ++idx) {
-    if (m_threads[idx]->GetID() == tid) {
-      thread_sp = m_threads[idx];
-      break;
-    }
+  if (m_tid_to_index.empty()) {
+    const uint32_t num_threads = m_threads.size();
+    m_tid_to_index.reserve(num_threads);
+    // try_emplace keeps the first thread with a given ID.
+    for (uint32_t idx = 0; idx < num_threads; ++idx)
+      m_tid_to_index.try_emplace(m_threads[idx]->GetID(), idx);
   }
-  return thread_sp;
+
+  auto pos = m_tid_to_index.find(tid);
+  if (pos == m_tid_to_index.end())
+    return ThreadSP();
+  return m_threads[pos->second];
 }
 
 ThreadSP ThreadList::FindThreadByProtocolID(lldb::tid_t tid, bool can_update) {
@@ -151,6 +174,7 @@ ThreadSP ThreadList::RemoveThreadByID(lldb::tid_t tid, bool can_update) {
     if (m_threads[idx]->GetID() == tid) {
       thread_sp = m_threads[idx];
       m_threads.erase(m_threads.begin() + idx);
+      m_tid_to_index.clear();
       break;
     }
   }
@@ -171,6 +195,7 @@ ThreadSP ThreadList::RemoveThreadByProtocolID(lldb::tid_t tid,
     if (m_threads[idx]->GetProtocolID() == tid) {
       thread_sp = m_threads[idx];
       m_threads.erase(m_threads.begin() + idx);
+      m_tid_to_index.clear();
       break;
     }
   }
@@ -460,6 +485,7 @@ void ThreadList::Clear() {
   std::lock_guard<std::recursive_mutex> guard(GetMutex());
   m_stop_id = 0;
   m_threads.clear();
+  m_tid_to_index.clear();
   m_selected_tid = LLDB_INVALID_THREAD_ID;
 }
 
@@ -793,6 +819,60 @@ void ThreadList::DidStop() {
   }
 }
 
+// An interrupted event can still carry a real breakpoint or fault.
+// TODO: Have lldb-server identify client-initiated group interrupts so we
+// can remove this heuristic.
+static bool LooksInterrupted(Thread &thread, StopInfo &info, uint64_t sigstop,
+                             uint64_t sigint) {
+  switch (info.GetStopReason()) {
+  case eStopReasonInterrupt:
+    return true;
+  case eStopReasonSignal:
+    // Some servers report the signal they used to interrupt the process.
+    return info.GetValue() == sigstop || info.GetValue() == sigint;
+  case eStopReasonTrace:
+    // A completed user step would report eStopReasonPlanComplete.
+    return true;
+  case eStopReasonBreakpoint:
+    // An internal breakpoint can be part of an unfinished step.
+    return !thread.GetCompletedPlan() && !info.ShouldSelect();
+  default:
+    return false;
+  }
+}
+
+void ThreadList::SetTargetSyncStopInfo(const TargetSP &sync_target_sp) {
+  const UnixSignalsSP &signals_sp = m_process.GetUnixSignals();
+  const int32_t sigstop = signals_sp->GetSignalNumberFromName("SIGSTOP");
+  const int32_t sigint = signals_sp->GetSignalNumberFromName("SIGINT");
+
+  // Check every thread before changing any stop reason.
+  std::lock_guard<std::recursive_mutex> guard(GetMutex());
+  llvm::SmallVector<ThreadSP, 1> interrupted;
+  ThreadSP first_thread_that_ran_sp;
+  for (const ThreadSP &thread_sp : m_threads) {
+    // Suspended threads still carry their previous stop reasons.
+    if (thread_sp->GetTemporaryResumeState() == eStateSuspended)
+      continue;
+    if (!first_thread_that_ran_sp)
+      first_thread_that_ran_sp = thread_sp;
+    StopInfoSP info_sp = thread_sp->GetStopInfo();
+    if (!info_sp || info_sp->GetStopReason() == eStopReasonNone ||
+        info_sp->GetStopReason() == eStopReasonTargetSync)
+      continue;
+    if (!LooksInterrupted(*thread_sp, *info_sp, sigstop, sigint))
+      return;
+    interrupted.push_back(thread_sp);
+  }
+
+  // Some servers report an interrupt without identifying a thread.
+  if (interrupted.empty() && first_thread_that_ran_sp)
+    interrupted.push_back(first_thread_that_ran_sp);
+  for (const ThreadSP &thread_sp : interrupted)
+    thread_sp->SetStopInfo(
+        StopInfo::CreateStopReasonTargetSync(*thread_sp, sync_target_sp));
+}
+
 ThreadSP ThreadList::GetSelectedThread() {
   std::lock_guard<std::recursive_mutex> guard(GetMutex());
   ThreadSP thread_sp = FindThreadByID(m_selected_tid);
@@ -857,6 +937,8 @@ void ThreadList::Update(ThreadList &rhs) {
 
     m_stop_id = rhs.m_stop_id;
     m_threads.swap(rhs.m_threads);
+    m_tid_to_index.clear();
+    rhs.m_tid_to_index.clear();
     m_selected_tid = rhs.m_selected_tid;
 
     // Now we look for threads that we are done with and make sure to clear
@@ -865,27 +947,25 @@ void ThreadList::Update(ThreadList &rhs) {
     // std::weak_ptr for all backward references (such as a thread to a
     // process) will eventually solve this issue for us, but for now, we need
     // to work around the issue
-    collection::iterator rhs_pos, rhs_end = rhs.m_threads.end();
-    for (rhs_pos = rhs.m_threads.begin(); rhs_pos != rhs_end; ++rhs_pos) {
+    //
+    // An old thread is still alive if a new thread, or a thread that backs a
+    // new thread, has the old thread's ID. Collect the IDs of the new threads
+    // and of the threads that back them first, since searching the new
+    // threads for each old thread would take time quadratic in the number of
+    // threads.
+    llvm::DenseSet<lldb::tid_t> live_tids;
+    live_tids.reserve(m_threads.size());
+    for (const ThreadSP &thread_sp : m_threads) {
+      live_tids.insert(thread_sp->GetID());
+      if (ThreadSP backing_thread = thread_sp->GetBackingThread())
+        live_tids.insert(backing_thread->GetID());
+    }
+
+    for (const ThreadSP &thread_sp : rhs.m_threads) {
       // If this thread has already been destroyed, we don't need to look for
       // it to destroy it again.
-      if (!(*rhs_pos)->IsValid())
-        continue;
-
-      const lldb::tid_t tid = (*rhs_pos)->GetID();
-      bool thread_is_alive = false;
-      const uint32_t num_threads = m_threads.size();
-      for (uint32_t idx = 0; idx < num_threads; ++idx) {
-        ThreadSP backing_thread = m_threads[idx]->GetBackingThread();
-        if (m_threads[idx]->GetID() == tid ||
-            (backing_thread && backing_thread->GetID() == tid)) {
-          thread_is_alive = true;
-          break;
-        }
-      }
-      if (!thread_is_alive) {
-        (*rhs_pos)->DestroyThread();
-      }
+      if (thread_sp->IsValid() && !live_tids.contains(thread_sp->GetID()))
+        thread_sp->DestroyThread();
     }
   }
 }

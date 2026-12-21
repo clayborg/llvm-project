@@ -105,6 +105,12 @@ public:
   bool handleDebugEvent(amd_dbgapi_event_id_t eventId,
                         amd_dbgapi_event_kind_t eventKind);
 
+  /// Read the code object list. Returns false if it can't be read.
+  bool UpdateCodeObjectList();
+
+  /// Report the stop after the attach, once every wave has stopped.
+  void DidStopWavesAfterAttach();
+
   /// Advance the asynchronous all-stop operation. Each call reconciles the
   /// live wave list, requests any running waves to stop, and checks whether
   /// all requested stop events have been processed. Returns false while the

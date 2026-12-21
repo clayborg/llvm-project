@@ -24,6 +24,7 @@
 #include <cinttypes>
 #include <cstdint>
 #include <optional>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <thread>
@@ -394,6 +395,10 @@ LLDBServerPluginAMDGPU::CreateConnection() {
     llvm::Expected<std::vector<MainLoopBase::ReadHandleUP>> res =
         m_listen_socket->Accept(
             m_main_loop, [this](std::unique_ptr<Socket> socket) {
+              // Stop the waves of a program that ran before the attach, before
+              // lldb asks why the GPU stopped.
+              if (std::exchange(m_stop_waves_on_connect, false))
+                StopWavesAfterAttach();
               Log *log = GetLog(GDBRLog::Plugin);
               LLDB_LOGF(log, "LLDBServerPluginAMDGPU::CreateConnection() "
                              "initializing connection");
@@ -480,6 +485,29 @@ GPUActions LLDBServerPluginAMDGPU::SetConnectionInfo() {
   return actions;
 }
 
+void LLDBServerPluginAMDGPU::StopWavesAfterAttach() {
+  ProcessAMDGPU *process = GetGPUProcess();
+  // Without forward progress, the waves stop much faster when there are many.
+  amd_dbgapi_process_set_progress(m_gpu_pid, AMD_DBGAPI_PROGRESS_NO_FORWARD);
+  // Wait for every wave to stop, as attaching to a native process waits for
+  // every thread.
+  llvm::Expected<bool> stopped = process->AdvanceStopAllWaves();
+  while (stopped && !*stopped) {
+    pollfd notifier = {m_notifier_fd, POLLIN, 0};
+    poll(&notifier, 1, -1);
+    char buf[256];
+    (void)read(m_notifier_fd, buf, sizeof(buf));
+    process_event_queue(AMD_DBGAPI_EVENT_KIND_NONE);
+    stopped = process->AdvanceStopAllWaves();
+  }
+  amd_dbgapi_process_set_progress(m_gpu_pid, AMD_DBGAPI_PROGRESS_NORMAL);
+  if (!stopped)
+    LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), stopped.takeError(),
+                   "Failed to stop the waves: {0}");
+  else
+    process->DidStopWavesAfterAttach();
+}
+
 GPUActions LLDBServerPluginAMDGPU::SetGpuLoaderBreakpointByAddress() {
   Log *log = GetLog(GDBRLog::Plugin);
   LLDB_LOGF(log, "%s Requesting gpu breakpoint at 0x%p", __FUNCTION__,
@@ -512,6 +540,16 @@ std::optional<GPUActions> LLDBServerPluginAMDGPU::NativeProcessIsStopping() {
       LLDB_LOGF(log, "%s failed to attach debug library: %s", __FUNCTION__,
                 error.AsCString());
       return std::nullopt;
+    }
+    // The runtime loaded before the attach, so no loader breakpoint reports
+    // it. Read its code objects and connect; the waves stop when lldb connects.
+    if (m_amd_dbg_api_state == AmdDbgApiState::RuntimeLoaded) {
+      if (!GetGPUProcess()->UpdateCodeObjectList())
+        return std::nullopt;
+      GPUActions actions = SetConnectionInfo();
+      actions.load_libraries = GetGPUProcess()->HasDyldChangesToReport();
+      m_stop_waves_on_connect = true;
+      return actions;
     }
   }
 

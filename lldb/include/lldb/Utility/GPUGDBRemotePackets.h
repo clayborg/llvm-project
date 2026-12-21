@@ -172,6 +172,9 @@ struct LLDBSettings {
   /// to kill it. This is useful for any targets where kill doesn't make sense.
   /// This is currently used for GPU targets.
   bool kill_should_detach = true;
+  /// Whether the GPU plug-in requests synchronized run control when
+  /// target-group.sync-enabled is auto. Older servers omit this field.
+  std::optional<bool> target_group_sync;
 };
 
 bool fromJSON(const llvm::json::Value &value, LLDBSettings &data,
