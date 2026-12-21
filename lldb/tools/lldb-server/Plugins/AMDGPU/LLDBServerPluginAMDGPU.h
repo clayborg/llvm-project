@@ -148,8 +148,11 @@ private:
   // ROCr serializes loader updates. After acknowledging the update we
   // still need BREAKPOINT_RESUME before the host may run.
   struct LoaderStop {
+    enum State { AwaitingHit, UpdateHeld, AwaitingResume, Failed };
+
     lldb::pid_t pid;
-    amd_dbgapi_event_id_t update_id;
+    amd_dbgapi_event_id_t update_id = AMD_DBGAPI_EVENT_NONE;
+    State state = AwaitingHit;
   };
   std::optional<LoaderStop> m_loader_stop;
 

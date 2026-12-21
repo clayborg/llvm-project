@@ -124,6 +124,24 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
         self.assertTrue(self.dbg.DeleteTarget(cpu_target))
         self.expect("target groups list", substrs=["No target groups."])
 
+    def test_stop_on_library_load(self):
+        self.common_setup()
+        self.select_cpu()
+        setting = "target.process.stop-on-sharedlibrary-events"
+        self.runCmd(f"settings set {setting} true")
+        try:
+            self.assertSuccess(self.cpu_process.Continue())
+            self.assertState(self.cpu_process.GetState(), lldb.eStateStopped)
+            thread = self.cpu_process.GetSelectedThread()
+            self.assertIn("GPU plug-in breakpoint", thread.GetStopDescription(100))
+            self.assertIn("gpu_shlib_load", thread.GetFrameAtIndex(0).GetFunctionName())
+        finally:
+            self.runCmd(f"settings set {setting} false")
+
+        self.assertSuccess(self.cpu_process.Continue())
+        self.assertState(self.cpu_process.GetState(), lldb.eStateExited)
+        self.assertEqual(self.cpu_process.GetExitStatus(), 0)
+
     def test_initialization_error_resumes_host(self):
         """A failed initialization breakpoint reports the error and lets the host run."""
         self.set_plugin_env("LLDB_MOCK_GPU_FAIL_INITIALIZATION", "1")

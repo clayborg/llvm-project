@@ -925,26 +925,25 @@ bool ProcessGDBRemote::GPUBreakpointHit(void *baton,
                 args.symbol_values);
   std::optional<GPUPluginBreakpointHitResponse> response =
       m_gdb_comm.GPUBreakpointHit(args);
-  if (!response)
-    return args.breakpoint.is_loader_breakpoint;
-
-  // Disable the breakpoint if requested, but leave it around so we can see
-  // the hit count and other stats on the breakpoint.
-  if (response->disable_bp) {
-    if (BreakpointSP bp_sp = target.GetBreakpointByID(break_id))
-      bp_sp->SetEnabled(false);
-  }
-
-  const bool loader_event =
-      args.breakpoint.is_loader_breakpoint && response->actions.load_libraries;
-  const bool should_stop = !response->auto_resume_native ||
-                           (loader_event && GetStopOnSharedLibraryEvents());
-  if (Status error = HandleGPUActions(response->actions); error.Fail()) {
-    Debugger::ReportError(
-        llvm::formatv("HandleGPUActions failed. Error: {0}\nActions:\n{1}\n",
-                      error.AsCString(), toJSON(response->actions)));
-    if (loader_event)
-      return true;
+  bool should_stop = false;
+  if (response) {
+    // Disable the breakpoint if requested, but leave it around so we can see
+    // the hit count and other stats on the breakpoint.
+    if (response->disable_bp) {
+      BreakpointSP bp_sp = target.GetBreakpointByID(break_id);
+      if (bp_sp)
+        bp_sp->SetEnabled(false);
+    }
+    should_stop =
+        !response->auto_resume_native ||
+        (response->actions.load_libraries && GetStopOnSharedLibraryEvents());
+    if (Status err = HandleGPUActions(response->actions); err.Fail()) {
+      if (response->actions.load_libraries)
+        should_stop = true;
+      Debugger::ReportError(
+          llvm::formatv("HandleGPUActions failed. Error: {0}\nActions:\n{1}\n",
+                        err.AsCString(), toJSON(response->actions)));
+    }
   }
   return should_stop;
 }

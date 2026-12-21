@@ -85,9 +85,6 @@ struct GPUBreakpointInfo {
   std::optional<GPUBreakpointByAddress> addr_info;
   /// Names of symbols that should be supplied when the breakpoint is hit.
   std::vector<std::string> symbol_names;
-  /// A loader breakpoint keeps the host stopped on failure and honors the
-  /// host's stop-on-sharedlibrary-events setting when loading libraries.
-  bool is_loader_breakpoint = false;
 };
 
 bool fromJSON(const llvm::json::Value &value, GPUBreakpointInfo &data,

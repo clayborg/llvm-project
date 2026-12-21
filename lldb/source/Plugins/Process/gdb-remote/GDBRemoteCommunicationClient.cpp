@@ -775,9 +775,8 @@ GDBRemoteCommunicationClient::GPUBreakpointHit(
   packet.PutCString("jGPUPluginBreakpointHit:");
   packet.PutAsJSON(args, /*hex_ascii=*/false);
   StringExtractorGDBRemote response;
-  PacketResult result =
-      SendPacketAndWaitForResponse(packet.GetString(), response);
-  if (result == PacketResult::Success) {
+  if (SendPacketAndWaitForResponse(packet.GetString(), response) ==
+      PacketResult::Success) {
     if (response.IsErrorResponse()) {
       Debugger::ReportError(response.GetStatus().AsCString());
       return std::nullopt;
@@ -794,11 +793,6 @@ GDBRemoteCommunicationClient::GPUBreakpointHit(
                                           "response packet. {0}",
                                           response.GetStringRef()));
     }
-  } else if (args.breakpoint.is_loader_breakpoint) {
-    Debugger::ReportError(
-        llvm::formatv("Failed to report breakpoint hit to GPU plug-in '{0}' "
-                      "(jGPUPluginBreakpointHit, {1})",
-                      args.plugin_name, result));
   }
 
   return std::nullopt;
