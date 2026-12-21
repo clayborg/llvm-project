@@ -1048,6 +1048,24 @@ static llvm::Error Evaluate_DW_OP_LLVM_user(DWARFExpression::Stack &stack,
                                             Log *log) {
   uint64_t op = opcodes.GetULEB128(&opcode_offset);
   switch (op) {
+  case DW_OP_LLVM_nop:
+    break;
+  case DW_OP_LLVM_push_lane: {
+    // The lane the user is focused on: each lane of a SIMD target is a
+    // thread, so it is the lane of the thread the expression is evaluated
+    // for. Compilers use it to pick the lane's part of a vector register.
+    Thread *thread = exe_ctx ? exe_ctx->GetThreadPtr() : nullptr;
+    std::optional<lldb::tid_t> lane =
+        thread ? thread->GetLaneID() : std::nullopt;
+    if (!lane)
+      return llvm::createStringError(
+          "DW_OP_LLVM_push_lane needs a thread that is a SIMD lane");
+    // A value of the generic type.
+    stack.push_back(Scalar(
+        llvm::APSInt(llvm::APInt(8 * opcodes.GetAddressByteSize(), *lane),
+                     /*isUnsigned=*/true)));
+    break;
+  }
   case DW_OP_LLVM_form_aspace_address: {
     if (stack.size() < 2)
       return llvm::createStringError("expression stack missing operands for "

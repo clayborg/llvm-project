@@ -504,8 +504,29 @@ public:
         return;
       }
     } else {
-      lldb::addr_t addr_of_valobj =
-          valobj_sp->GetAddressOf(/*scalar_is_load_address=*/false).address;
+      const ProcessAddress address =
+          valobj_sp->GetProcessAddressOf(/*scalar_is_load_address=*/false)
+              .address;
+      lldb::addr_t addr_of_valobj = address.GetValue();
+      // The expression can only address memory in the default address space.
+      // For a variable in another address space, such as AMDGPU private or
+      // local memory, give it a pointer to a view of the variable that reads
+      // the variable's memory in its address space.
+      const uint64_t byte_size =
+          llvm::expectedToOptional(GetByteSize(scope)).value_or(0);
+      if (address.IsValid() && !address.IsInDefaultAddressSpace() &&
+          byte_size != 0) {
+        llvm::Expected<lldb::addr_t> alias_or_error =
+            map.MallocAlias(address, byte_size);
+        if (!alias_or_error) {
+          err = Status::FromErrorStringWithFormat(
+              "couldn't map %s for the expression: %s", GetName().AsCString(),
+              llvm::toString(alias_or_error.takeError()).c_str());
+          return;
+        }
+        m_alias_allocation = *alias_or_error;
+        addr_of_valobj = m_alias_allocation;
+      }
       if (addr_of_valobj != LLDB_INVALID_ADDRESS) {
         Status write_error;
         map.WritePointerToMemory(load_addr, addr_of_valobj, write_error);
@@ -618,6 +639,8 @@ public:
                 ", m_variable_sp = %s]",
                 (uint64_t)load_addr, GetName().AsCString());
     }
+
+    FreeAlias(map);
 
     if (m_temporary_allocation != LLDB_INVALID_ADDRESS) {
       ExecutionContextScope *scope = frame_sp.get();
@@ -752,6 +775,8 @@ public:
   }
 
   void Wipe(IRMemoryMap &map, lldb::addr_t process_address) override {
+    FreeAlias(map);
+
     if (m_temporary_allocation != LLDB_INVALID_ADDRESS) {
       Status free_error;
 
@@ -763,6 +788,16 @@ public:
   }
 
 private:
+  /// Free the view of a variable in another address space, if Materialize
+  /// made one.
+  void FreeAlias(IRMemoryMap &map) {
+    if (m_alias_allocation == LLDB_INVALID_ADDRESS)
+      return;
+    Status free_error;
+    map.Free(m_alias_allocation, free_error);
+    m_alias_allocation = LLDB_INVALID_ADDRESS;
+  }
+
   virtual ConstString GetName() const = 0;
 
   /// Creates and returns ValueObject tied to this variable
@@ -802,6 +837,8 @@ protected:
   bool m_is_reference = false;
   lldb::addr_t m_temporary_allocation = LLDB_INVALID_ADDRESS;
   size_t m_temporary_allocation_size = 0;
+  /// A view of a variable in another address space (see Materialize).
+  lldb::addr_t m_alias_allocation = LLDB_INVALID_ADDRESS;
   lldb::DataBufferSP m_original_data;
 };
 

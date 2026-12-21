@@ -67,6 +67,42 @@ class AmdGpuLifecycleTestCase(AmdGpuTestCaseBase):
         self.assertState(gpu_process.GetState(), lldb.eStateDetached)
         self.assertState(cpu_process.GetState(), lldb.eStateExited)
 
+    def test_attach_then_continue(self):
+        """Test that attaching to a program whose kernel is running stops its
+        waves, and that they run again when the program continues."""
+        self.build()
+        exe = self.getBuildArtifact("a.out")
+        ready_file = self.getBuildArtifact("ready")
+        done_file = self.getBuildArtifact("done")
+        popen = self.spawnSubprocess(exe, ["spin", ready_file, done_file])
+        lldbutil.wait_for_file_on_target(self, ready_file, max_attempts=8)
+
+        target = self.dbg.CreateTarget(exe)
+        error = lldb.SBError()
+        target.AttachToProcessWithID(self.dbg.GetListener(), popen.pid, error)
+        self.assertSuccess(error)
+        self.assertEqual(self.dbg.GetNumTargets(), 2)
+
+        gpu_process = self.gpu_process
+        self.assertEqual(gpu_process.GetNumThreads(), 4 * 64)
+        for thread in gpu_process:
+            self.assertIn("spin_kernel", thread.GetFrameAtIndex(0).GetFunctionName())
+        thread = gpu_process.GetSelectedThread()
+        self.assertEqual(thread.GetStopReason(), lldb.eStopReasonSignal)
+
+        gpu_target = self.gpu_target
+        release = gpu_target.FindSymbols("g_release")[0].GetSymbol()
+        address = release.GetStartAddress().GetLoadAddress(gpu_target)
+        gpu_process.WriteMemory(address, (1).to_bytes(4, "little"), error)
+        self.assertSuccess(error)
+
+        self.setAsync(True)
+        listener = self.dbg.GetListener()
+        self.assertSuccess(gpu_process.Continue())
+        lldbutil.expect_state_changes(self, listener, gpu_process, [lldb.eStateRunning])
+        self.assertSuccess(self.cpu_process.Continue())
+        lldbutil.wait_for_file_on_target(self, done_file)
+
     def test_gpu_target_delete_keeps_cpu_process(self):
         """Test that deleting the GPU target detaches from the GPU only."""
         listener = self.stop_at_gpu_breakpoint()
