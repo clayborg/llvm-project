@@ -806,13 +806,13 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
           code_object_list[i], AMD_DBGAPI_CODE_OBJECT_INFO_LOAD_ADDRESS,
           sizeof(l_addr), &l_addr);
       if (status != AMD_DBGAPI_STATUS_SUCCESS)
-        return false;
+        continue;
 
       status = amd_dbgapi_code_object_get_info(
           code_object_list[i], AMD_DBGAPI_CODE_OBJECT_INFO_URI_NAME,
           sizeof(uri_bytes), &uri_bytes);
       if (status != AMD_DBGAPI_STATUS_SUCCESS)
-        return false;
+        continue;
 
       DbgApiClientMemoryPtr<char> uri_bytes_deleter(uri_bytes);
       LLDB_LOGF(GetLog(GDBRLog::Plugin),

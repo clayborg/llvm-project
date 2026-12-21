@@ -84,7 +84,9 @@ public:
 
   /// Finish work that must follow the client's breakpoint updates and
   /// precede the native process's first instruction after the stop.
-  /// An error leaves the native process stopped.
+  /// On error the native process stays stopped and the client receives a
+  /// synthetic exception stop with the error description. Earlier plug-ins'
+  /// hooks have already run and their effects are not rolled back.
   virtual Status NativeProcessWillResume(lldb::pid_t pid) { return Status(); }
 
   /// Get the GPU plug-in notified when the native process exits.

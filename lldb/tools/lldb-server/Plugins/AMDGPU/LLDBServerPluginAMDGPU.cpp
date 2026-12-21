@@ -582,9 +582,14 @@ Status LLDBServerPluginAMDGPU::NativeProcessWillResume(lldb::pid_t pid) {
     return m_gpu_stop_error.Clone();
   if (!m_loader_stop || m_loader_stop->pid != pid)
     return Status();
-  if (m_amd_dbg_api_state == AmdDbgApiState::Error)
+  if (m_amd_dbg_api_state == AmdDbgApiState::Error) {
+    // On the first load there is no GPU target for the user to detach.
+    // Once connected, the client must remove its breakpoints before detach.
+    if (!IsConnected())
+      return GetGPUProcess()->Detach();
     return Status::FromErrorString(
         "GPU loader failed. Detach the GPU before continuing.");
+  }
   return FinishLoaderBreakpoint();
 }
 
@@ -592,8 +597,8 @@ Status LLDBServerPluginAMDGPU::FinishLoaderBreakpoint() {
   if (!m_loader_stop)
     return Status();
 
-  // ROCdbgapi can flush instruction caches when the client acknowledges
-  // this event. Never submit the same handle twice, even on a retry.
+  // ROCdbgapi requires pending breakpoints to be installed before we
+  // acknowledge the update. Never submit the same handle twice on retry.
   if (auto id = std::exchange(m_loader_stop->update, AMD_DBGAPI_EVENT_NONE);
       id.handle) {
     if (auto err = RunAmdDbgApiCommand(
@@ -696,7 +701,7 @@ LLDBServerPluginAMDGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
 
   if (m_gpu_stop_error.Fail())
     return m_gpu_stop_error.ToError();
-  // A version mismatch disables GPU debugging but allows the host to run.
+  // Ignore further hits after a version mismatch or loader failure.
   if (m_amd_dbg_api_state == AmdDbgApiState::Error) {
     LLDB_LOGF(log, "%s: GPU plugin in error state, ignoring breakpoint hit",
               __FUNCTION__);

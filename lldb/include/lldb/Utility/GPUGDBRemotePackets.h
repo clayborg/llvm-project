@@ -270,10 +270,10 @@ struct GPUActions {
   /// Set this to true if the GPU process needs to be stopped before the actions
   /// can proceed.
   bool wait_for_gpu_process_to_stop = false;
-  /// Set this to true if the native plug-in should tell the ProcessGDBRemote
-  /// in LLDB for the GPU process to load libraries. This allows the native
-  /// process to be notified that it should query for the shared libraries on
-  /// the GPU connection.
+  /// Ask LLDB to refresh the GPU target's shared libraries. When a native
+  /// breakpoint requests this action, the CPU target's
+  /// target.process.stop-on-sharedlibrary-events setting determines whether
+  /// the library change keeps the CPU stopped. The GPU can keep running.
   bool load_libraries = false;
   /// Set this to true if the native plug-in resume the GPU process.
   bool resume_gpu_process = false;
