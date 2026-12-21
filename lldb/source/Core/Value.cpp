@@ -336,6 +336,18 @@ bool Value::GetData(DataExtractor &data) {
   return false;
 }
 
+// Qualify the read address with the value's address space and thread.
+ProcessAddress Value::GetProcessAddress(const ExecutionContext *exe_ctx,
+                                        lldb::addr_t address) const {
+  const lldb::addr_space_t address_space =
+      m_address_space_id.value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID);
+  std::optional<lldb::tid_t> tid;
+  if (address_space != LLDB_DEFAULT_ADDRESS_SPACE_ID && exe_ctx)
+    if (Thread *thread = exe_ctx->GetThreadPtr())
+      tid = thread->GetID();
+  return ProcessAddress(address, address_space, tid);
+}
+
 Status Value::GetValueAsData(ExecutionContext *exe_ctx, DataExtractor &data,
                              Module *module) {
   data.Clear();
@@ -579,14 +591,8 @@ Status Value::GetValueAsData(ExecutionContext *exe_ctx, DataExtractor &data,
         Process *process = exe_ctx->GetProcessPtr();
 
         if (process) {
-          std::optional<lldb::tid_t> tid;
-          if (Thread *thread = exe_ctx->GetThreadPtr())
-            tid = thread->GetID();
-          ProcessAddress process_addr(
-              address,
-              m_address_space_id.value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID), tid);
-          const size_t bytes_read =
-              process->ReadMemory(process_addr, dst, byte_size, error);
+          const size_t bytes_read = process->ReadMemory(
+              GetProcessAddress(exe_ctx, address), dst, byte_size, error);
           if (bytes_read != byte_size)
             error = Status::FromErrorStringWithFormat(
                 "read memory from 0x%" PRIx64 " failed (%u of %u bytes read)",

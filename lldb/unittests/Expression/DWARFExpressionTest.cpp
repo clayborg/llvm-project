@@ -1619,8 +1619,19 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_piece_in_address_space) {
       {DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address},
       {}, &dwarf5, &exe_ctx);
   ASSERT_THAT_EXPECTED(value, ExpectLoadAddress(8));
+  EXPECT_EQ(value->GetProcessAddress(&exe_ctx), expected);
+  EXPECT_EQ(value->GetProcessAddress(nullptr), ProcessAddress(8, 5));
+  ExecutionContext no_thread(test_ctx.process_sp);
+  EXPECT_EQ(value->GetProcessAddress(&no_thread), ProcessAddress(8, 5));
   EXPECT_THAT(GetValueAsData(*value, &exe_ctx, 4),
               testing::ContainerEq(memory[{8, 4, 5}]));
+
+  // Neither an implicit nor an explicit default address space needs a thread.
+  Value plain(Scalar(8u));
+  plain.SetValueType(Value::ValueType::LoadAddress);
+  EXPECT_EQ(plain.GetProcessAddress(&exe_ctx), ProcessAddress(8));
+  plain.SetAddressSpaceId(LLDB_DEFAULT_ADDRESS_SPACE_ID);
+  EXPECT_EQ(plain.GetProcessAddress(&exe_ctx), ProcessAddress(8));
 
   // 4 bytes at 8 in address space 5, then 2 bytes at 0x10 in the default one.
   EXPECT_THAT_EXPECTED(
