@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstring>
+#include <iterator>
 #include <type_traits>
 
 using namespace lldb;
@@ -258,10 +259,10 @@ ELFLinuxPrPsInfo::Populate(const lldb_private::ProcessInstanceInfo &info,
    * dubious
    */
 
-  if (info.EffectiveUserIDIsValid())
+  if (info.UserIDIsValid())
     prpsinfo.pr_uid = info.GetUserID();
 
-  if (info.EffectiveGroupIDIsValid())
+  if (info.GroupIDIsValid())
     prpsinfo.pr_gid = info.GetGroupID();
 
   if (info.ParentProcessIDIsValid())
@@ -280,20 +281,22 @@ ELFLinuxPrPsInfo::Populate(const lldb_private::ProcessInstanceInfo &info,
   std::copy_n(fname_begin, std::min(fname_len, fname.size()),
               prpsinfo.pr_fname);
   prpsinfo.pr_fname[fname_len - 1] = '\0';
-  auto args = info.GetArguments();
-  auto argentry_iterator = std::begin(args);
-  char *psargs = prpsinfo.pr_psargs;
-  char *psargs_end = std::end(prpsinfo.pr_psargs);
-  while (psargs < psargs_end && argentry_iterator != args.end()) {
-    llvm::StringRef argentry = argentry_iterator->ref();
-    size_t len =
-        std::min<size_t>(std::distance(psargs, psargs_end), argentry.size());
-    auto arg_iterator = std::begin(argentry);
-    psargs = std::copy_n(arg_iterator, len, psargs);
-    if (psargs != psargs_end)
-      *(psargs++) = ' ';
-    ++argentry_iterator;
+
+  // Linux keeps the first 79 bytes of the command line, including argv[0].
+  // Leave the last byte zero even when the command line is truncated.
+  char *out = prpsinfo.pr_psargs;
+  char *end = std::end(prpsinfo.pr_psargs) - 1;
+  auto append = [&](llvm::StringRef arg) {
+    out =
+        std::copy_n(arg.begin(), std::min<size_t>(end - out, arg.size()), out);
+  };
+  append(info.GetArg0());
+  for (const Args::ArgEntry &entry : info.GetArguments()) {
+    if (out == end)
+      break;
+    if (out != prpsinfo.pr_psargs)
+      *out++ = ' ';
+    append(entry.ref());
   }
-  *(psargs - 1) = '\0';
   return prpsinfo;
 }
