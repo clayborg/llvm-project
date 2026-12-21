@@ -610,8 +610,7 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             "GPU breakpoint should be deleted",
         )
 
-        self.setAsync(True)
-        listener = self.dbg.GetListener()
+        listener = self.prepare_for_independent_run_control()
 
         self.select_gpu()
         self.runCmd("c")
@@ -655,8 +654,7 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             source, "// GPU INTERRUPT SENTINEL"
         )
 
-        self.setAsync(True)
-        listener = self.dbg.GetListener()
+        listener = self.prepare_for_independent_run_control()
 
         self.select_gpu()
         error = self.gpu_process.Continue()
@@ -775,8 +773,7 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         # The GPU target should be created after launch.
         self.assertTrue(self.gpu_target.IsValid(), "GPU target should exist")
 
-        self.setAsync(True)
-        listener = self.dbg.GetListener()
+        listener = self.prepare_for_independent_run_control()
 
         # Continue GPU (non-blocking in async mode)
         self.select_gpu()

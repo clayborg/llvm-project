@@ -3,8 +3,8 @@ Test GPU-CPU synchronization when no CPU breakpoint is set.
 
 This test verifies that when a GPU target is created, the CPU process
 automatically stops (via auto_resume_native=false) so the user can interact
-with the GPU target. The user must manually resume both the GPU and CPU
-processes.
+with the GPU target. With group synchronization disabled, the user can
+resume the GPU and CPU separately.
 
 Without the GPU-CPU sync changes, the CPU would auto-continue after the
 internal GPU breakpoint, the kernel would execute and complete, and we
@@ -37,9 +37,7 @@ class GpuCpuSyncTestCase(AmdGpuTestCaseBase):
         source = "gpu_cpu_sync.hip"
         gpu_bkpt_id = self.set_gpu_source_breakpoint(source, "// GPU BREAKPOINT")
 
-        # Resume the GPU and CPU processes asynchronously.
-        self.setAsync(True)
-        listener = self.dbg.GetListener()
+        listener = self.prepare_for_independent_run_control()
 
         # Resume the GPU process first.
         self.select_gpu()
@@ -47,6 +45,8 @@ class GpuCpuSyncTestCase(AmdGpuTestCaseBase):
         lldbutil.expect_state_changes(
             self, listener, self.gpu_process, [lldb.eStateRunning]
         )
+
+        self.assertState(self.cpu_process.GetState(), lldb.eStateStopped)
 
         # Resume the CPU process so the kernel can execute.
         self.select_cpu()

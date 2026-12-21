@@ -18,8 +18,7 @@ class MultipleCodeObjectsAmdGpuTestCase(AmdGpuTestCaseBase):
         self.assertTrue(self.gpu_target.IsValid(), "GPU target should be valid")
         self.assertTrue(self.gpu_process.IsValid(), "GPU process should be valid")
 
-        self.setAsync(True)
-        listener = self.dbg.GetListener()
+        listener = self.prepare_for_independent_run_control()
 
         self.select_gpu()
         error = self.gpu_process.Continue()

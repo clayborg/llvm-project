@@ -96,11 +96,14 @@ class AmdGpuLifecycleTestCase(AmdGpuTestCaseBase):
         gpu_process.WriteMemory(address, (1).to_bytes(4, "little"), error)
         self.assertSuccess(error)
 
+        # Continuing the attached GPU also lets the host observe completion.
         self.setAsync(True)
         listener = self.dbg.GetListener()
         self.assertSuccess(gpu_process.Continue())
         lldbutil.expect_state_changes(self, listener, gpu_process, [lldb.eStateRunning])
-        self.assertSuccess(self.cpu_process.Continue())
+        lldbutil.expect_state_changes(
+            self, listener, self.cpu_process, [lldb.eStateRunning]
+        )
         lldbutil.wait_for_file_on_target(self, done_file)
 
     def test_gpu_target_delete_keeps_cpu_process(self):

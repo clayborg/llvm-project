@@ -76,11 +76,15 @@ class AmdGpuTestCaseBase(GpuTestCaseBase):
             self, source, line, num_expected_locations=-2, loc_exact=False
         )
 
+    def prepare_for_independent_run_control(self) -> lldb.SBListener:
+        """Allow tests to resume the GPU and CPU separately."""
+        self.runCmd("settings set target-group.sync-enabled disabled")
+        self.setAsync(True)
+        return self.dbg.GetListener()
+
     def continue_to_gpu_breakpoint(self, gpu_bkpt_id: int) -> List[lldb.SBThread]:
         """Continues execution on the cpu and gpu until we hit the gpu breakpoint"""
-        # Need to run these commands asynchronously to be able to switch targets.
-        self.setAsync(True)
-        listener = self.dbg.GetListener()
+        listener = self.prepare_for_independent_run_control()
 
         # Continue the GPU process.
         self.runCmd("c")

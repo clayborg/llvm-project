@@ -759,6 +759,7 @@ std::optional<LLDBSettings> LLDBServerPluginAMDGPU::GetLLDBSettings() {
   settings.gpu_plugin_name = GetPluginName();
   settings.dyld_plugin_name = "gdb-remote-gpu";
   settings.send_dyld_packet_to_gpu = false;
+  settings.target_group_sync = true;
   return settings;
 }
 
