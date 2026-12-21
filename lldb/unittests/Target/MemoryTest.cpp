@@ -2298,6 +2298,50 @@ TEST_F(MemoryTest, TestReadSectionDataInSectionAddressSpace) {
   EXPECT_EQ(test.process_sp->m_reads[1], test.load_addr);
 }
 
+// Check null representations before mapping pointers through flat apertures.
+TEST_F(MemoryTest, PointerToLoadAddressNullPointers) {
+  CacheTestProcess test;
+  DummyProcess *process = test.GetProcess();
+  ASSERT_TRUE(process);
+  AddressSpaceInfo generic{"generic", 1, false, std::nullopt,
+                           /*is_pointee_default=*/true};
+  AddressSpaceInfo local{"local", 3, true};
+  AddressSpaceInfo aperture{"window", 4, false, FlatAperture{0x1000, 0x100, 4}};
+  auto check = [&](lldb::addr_t pointer, lldb::addr_space_t space,
+                   ProcessAddress expected) {
+    SCOPED_TRACE(
+        llvm::formatv("pointer {0:x}, space {1}", pointer, space).str());
+    auto addr = process->PointerToLoadAddress(pointer, space);
+    ASSERT_THAT_EXPECTED(addr, llvm::Succeeded());
+    EXPECT_EQ(*addr, expected);
+  };
+
+  // Older servers omit null_address. Only plain pointers use zero as null.
+  process->SetAddressSpaces({generic, local, aperture});
+  check(0, 1, ProcessAddress(0));
+  check(0, 3, ProcessAddress(0, 3));
+  check(0, 4, ProcessAddress(0x1000));
+  check(0xFFFFFFFF, 3, ProcessAddress(0xFFFFFFFF, 3));
+
+  // An explicit zero is different from an omitted null_address.
+  local.null_address = 0;
+  process->SetAddressSpaces({generic, local});
+  check(0, 3, ProcessAddress(0));
+  check(4, 3, ProcessAddress(4, 3));
+
+  generic.null_address = local.null_address = aperture.null_address =
+      0xFFFFFFFF;
+  process->SetAddressSpaces({generic, local, aperture});
+  check(0, 1, ProcessAddress(0, 1));
+  check(0xFFFFFFFF, 1, ProcessAddress(0));
+  check(0, 3, ProcessAddress(0, 3));
+  check(4, 3, ProcessAddress(4, 3));
+  check(0xFFFFFFFF, 3, ProcessAddress(0));
+  check(0xFFFFFFFF, 4, ProcessAddress(0));
+  check(4, 4, ProcessAddress(0x1010));
+  EXPECT_THAT_EXPECTED(process->PointerToLoadAddress(0x40, 4), llvm::Failed());
+}
+
 TEST_F(MemoryTest, TestPointerToLoadAddressApertures) {
   ArchSpec arch("x86_64-apple-macosx-");
   Platform::SetHostPlatform(PlatformRemoteMacOSX::CreateInstance(true, &arch));

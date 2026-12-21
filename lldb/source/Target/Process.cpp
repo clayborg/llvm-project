@@ -7183,6 +7183,13 @@ Process::PointerToLoadAddress(lldb::addr_t pointer,
   llvm::Expected<AddressSpaceInfo> info = GetAddressSpaceInfo(address_space);
   if (!info)
     return info.takeError();
+
+  // Older servers omit the null representation. In that case only the
+  // default pointee space treats zero as null; other spaces allow offset zero.
+  if (info->null_address ? pointer == *info->null_address
+                         : info->is_pointee_default && pointer == 0)
+    return ProcessAddress(0);
+
   if (!info->flat_aperture)
     return ProcessAddress(pointer, address_space);
   const FlatAperture &aperture = *info->flat_aperture;

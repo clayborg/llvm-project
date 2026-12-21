@@ -34,7 +34,6 @@
 #include "lldb/Target/Target.h"
 #include "lldb/Target/Thread.h"
 #include "lldb/Target/ThreadList.h"
-#include "lldb/Utility/AddressSpace.h"
 #include "lldb/Utility/DataBuffer.h"
 #include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/Flags.h"
@@ -1758,24 +1757,6 @@ ValueObject::GetProcessAddressOf(bool scalar_is_load_address) {
   return {MakeProcessAddress(*this, address, GetAddressSpace()), type};
 }
 
-/// Whether \a pointer, a pointer into \a address_space, is a null pointer: the
-/// null value \a process reports for the address space (see
-/// AddressSpaceInfo::null_address), such as 0 in AMDGPU's generic address
-/// space and 0xFFFFFFFF in its local and private memory, where 0 is a valid
-/// offset.
-static bool IsNullPointer(Process *process, lldb::addr_t pointer,
-                          lldb::addr_space_t address_space) {
-  if (!process)
-    return false;
-  llvm::Expected<AddressSpaceInfo> address_space_info =
-      process->GetAddressSpaceInfo(address_space);
-  if (!address_space_info) {
-    llvm::consumeError(address_space_info.takeError());
-    return false;
-  }
-  return pointer == address_space_info->null_address;
-}
-
 ValueObject::ProcessAddrAndType ValueObject::GetPointeeProcessAddress() {
   lldb::addr_space_t address_space = GetChildAddressSpace();
   // A pointee in the default address space is where GetPointerValue() says.
@@ -1788,14 +1769,9 @@ ValueObject::ProcessAddrAndType ValueObject::GetPointeeProcessAddress() {
     return {ProcessAddress(), type};
   ExecutionContext exe_ctx(GetExecutionContextRef());
   Process *process = exe_ctx.GetProcessPtr();
-  // A null pointer points to the null address, whichever address space it
-  // points into.
-  if (IsNullPointer(process, pointer, address_space))
-    return {ProcessAddress(0), type};
   if (!process)
     return {MakeProcessAddress(*this, pointer, address_space), type};
-  // A pointer into an address space with a flat aperture maps to the default
-  // address space; in one without, the pointer's value is the address.
+  // The process handles null representations and flat aperture mappings.
   llvm::Expected<ProcessAddress> load_addr =
       process->PointerToLoadAddress(pointer, address_space);
   if (!load_addr) {

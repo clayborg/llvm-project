@@ -2037,10 +2037,11 @@ public:
   GetAddressSpaceInfo(lldb::addr_space_t address_space_id);
 
   /// Map target pointer \p pointer in \p address_space to the load address
-  /// used to access its pointee. If the process has no address spaces or
-  /// defines a flat aperture for \p address_space, the result is in the
-  /// default address space; otherwise \p pointer is returned unchanged in
-  /// \p address_space.
+  /// used to access its pointee. A null pointer maps to zero in the default
+  /// address space before any flat aperture mapping. If the process has no
+  /// address spaces or defines a flat aperture for \p address_space, the
+  /// result is in the default address space; otherwise a non-null pointer
+  /// is returned unchanged in \p address_space.
   llvm::Expected<ProcessAddress> PointerToLoadAddress(
       lldb::addr_t pointer,
       lldb::addr_space_t address_space = LLDB_DEFAULT_ADDRESS_SPACE_ID);
