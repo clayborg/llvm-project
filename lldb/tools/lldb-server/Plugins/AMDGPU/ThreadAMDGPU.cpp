@@ -48,8 +48,9 @@ bool ThreadAMDGPU::GetStopReason(ThreadStopInfo &stop_info,
 
   // amd-dbgapi reports a watchpoint hit for the whole wave without saying
   // which lane made the access. One lane reports it, or LLDB would count one
-  // access once per lane.
-  if (stop_info.reason == lldb::eStopReasonWatchpoint && !ReportsWaveStop()) {
+  // access once per lane. Lanes that ran implicitly didn't request the step.
+  if ((stop_info.reason == lldb::eStopReasonWatchpoint && !ReportsWaveStop()) ||
+      (stop_info.reason == lldb::eStopReasonTrace && GetImplicitlyResumed())) {
     stop_info.reason = lldb::eStopReasonNone;
     description.clear();
   }

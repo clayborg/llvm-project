@@ -208,6 +208,18 @@ class WatchpointAmdGpuTestCase(AmdGpuTestCaseBase):
         self.assertEqual(self.read_int(addr), 5)
         self.assertEqual(watchpoint.GetHitCount(), 1)
 
+        # Step the lane that wrote the watched element. The whole wave advances,
+        # so lane 0 should no longer report the previous hit.
+        writer = next(t for t in self.gpu_process.threads if t.GetLaneID() == 5)
+        self.assertTrue(self.gpu_process.SetSelectedThread(writer))
+        self.runCmd("thread step-inst")
+        self.wait_for_gpu_stop()
+        self.assertEqual(writer.GetStopReason(), lldb.eStopReasonPlanComplete)
+        self.assertEqual(
+            lldbutil.get_stopped_threads(self.gpu_process, lldb.eStopReasonWatchpoint),
+            [],
+        )
+
     def continue_lane(self, lane_id):
         """Continue only the given lane, which runs its whole wave. LLDB
         suspends the other lanes, so it must learn that they ran too: no lane

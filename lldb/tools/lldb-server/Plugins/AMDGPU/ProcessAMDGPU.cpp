@@ -190,12 +190,10 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
           resume_result.AsCString());
 
     wave->SetResumedLane(wave_action.preferred_lane);
-    // LLDB doesn't consult a thread it suspended at the next stop, unless it
-    // learns that the thread ran. A single step doesn't count: every lane
-    // reports the wave's step, which only the stepped lane asked for.
-    if (!single_step)
-      for (ThreadAMDGPU *lane : wave_action.suspended_lanes)
-        lane->SetImplicitlyResumed(true);
+    // Even a single step advances the wave. Let LLDB discard old stop reasons
+    // for the lanes it suspended.
+    for (ThreadAMDGPU *lane : wave_action.suspended_lanes)
+      lane->SetImplicitlyResumed(true);
     for (ThreadAMDGPU *lane : wave_action.lanes)
       lane->GetRegisterContext().InvalidateAllRegisters();
   }
@@ -554,10 +552,11 @@ Status ProcessAMDGPU::RemoveWatchpoint(lldb::addr_t addr) {
   if (it == m_dbgapi_watchpoints.end())
     return Status::FromErrorStringWithFormat(
         "no watchpoint is set at 0x%" PRIx64, addr);
-  amd_dbgapi_watchpoint_id_t watchpoint_id = it->second.id;
+  if (llvm::Error err = RunAmdDbgApiCommand(
+          [&] { return amd_dbgapi_remove_watchpoint(it->second.id); }))
+    return Status::FromError(std::move(err));
   m_dbgapi_watchpoints.erase(it);
-  return Status::FromError(RunAmdDbgApiCommand(
-      [watchpoint_id] { return amd_dbgapi_remove_watchpoint(watchpoint_id); }));
+  return Status();
 }
 
 llvm::Error ProcessAMDGPU::SetPreciseMemory(bool enable) {
