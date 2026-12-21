@@ -8,8 +8,6 @@
 
 #include "ELFLinuxCoreNotes.h"
 
-#include "lldb/Target/Process.h"
-#include "lldb/Target/Thread.h"
 #include "lldb/Utility/ProcessInfo.h"
 
 #include <algorithm>
@@ -102,18 +100,18 @@ copy_timespecs(const ProcessInstanceInfo::timespec &oth) {
   return {static_cast<sec_t>(oth.tv_sec), static_cast<usec_t>(oth.tv_usec)};
 }
 
-std::optional<ELFLinuxPrStatus>
-ELFLinuxPrStatus::Populate(const lldb::ThreadSP &thread_sp) {
+ELFLinuxPrStatus ELFLinuxPrStatus::Populate(const ProcessInstanceInfo &info,
+                                            lldb::tid_t tid, int signo) {
   ELFLinuxPrStatus prstatus{};
-  prstatus.pr_pid = thread_sp->GetID();
-  lldb::ProcessSP process_sp = thread_sp->GetProcess();
-  ProcessInstanceInfo info;
-  if (!process_sp->GetProcessInfo(info))
-    return std::nullopt;
-
-  prstatus.pr_ppid = info.GetParentProcessID();
-  prstatus.pr_pgrp = info.GetProcessGroupID();
-  prstatus.pr_sid = info.GetProcessSessionID();
+  prstatus.si_signo = signo;
+  prstatus.pr_cursig = signo;
+  prstatus.pr_pid = tid;
+  if (info.ParentProcessIDIsValid())
+    prstatus.pr_ppid = info.GetParentProcessID();
+  if (info.ProcessGroupIDIsValid())
+    prstatus.pr_pgrp = info.GetProcessGroupID();
+  if (info.ProcessSessionIDIsValid())
+    prstatus.pr_sid = info.GetProcessSessionID();
   prstatus.pr_utime = copy_timespecs(info.GetUserTime());
   prstatus.pr_stime = copy_timespecs(info.GetSystemTime());
   prstatus.pr_cutime = copy_timespecs(info.GetCumulativeUserTime());
@@ -195,15 +193,6 @@ Status ELFLinuxPrPsInfo::Parse(const DataExtractor &data,
   offset += size;
 
   return error;
-}
-
-std::optional<ELFLinuxPrPsInfo>
-ELFLinuxPrPsInfo::Populate(const lldb::ProcessSP &process_sp) {
-  ProcessInstanceInfo info;
-  if (!process_sp->GetProcessInfo(info))
-    return std::nullopt;
-
-  return Populate(info, process_sp->GetState());
 }
 
 std::optional<ELFLinuxPrPsInfo>
