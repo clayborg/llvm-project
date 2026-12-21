@@ -26,6 +26,7 @@
 #include "lldb/Utility/State.h"
 
 #include "llvm/BinaryFormat/ELF.h"
+#include "llvm/Support/CheckedArithmetic.h"
 #include "llvm/Support/Threading.h"
 
 #include "Plugins/DynamicLoader/ModuleList-DYLD/DynamicLoaderDumpWithModuleList.h"
@@ -487,15 +488,13 @@ ProcessElfCore::GetLoadedModuleList() {
     lldb::addr_t last_module_start = LLDB_INVALID_ADDRESS, last_module_end = 0;
     uint32_t entry_count = 1;
     for (const NT_FILE_Entry &file_entry : m_nt_file_entries) {
-      if (file_entry.start <= file_entry.file_ofs) {
-        m_core_module_sp->ReportWarning(
-            "Found invalid NT_FILE entry with start(0x%lx) <= file_ofs(0x%lx)",
-            file_entry.start, file_entry.file_ofs);
+      // A mapping can have a large device-specific offset. It is still
+      // valid NT_FILE data, but cannot describe a loaded object here.
+      if (file_entry.start < file_entry.file_ofs)
         continue;
-      }
       if (file_entry.end <= file_entry.start) {
         m_core_module_sp->ReportWarning(
-            "Found invalid NT_FILE entry with end(0x%lx) <= start(0x%lx)",
+            "Found invalid NT_FILE entry with end({0:x}) <= start({1:x})",
             file_entry.end, file_entry.start);
         continue;
       }
@@ -523,9 +522,9 @@ ProcessElfCore::GetLoadedModuleList() {
       }
       last_entry_path = file_entry.path;
     }
-    // Still have to add the last range.
-    add_module_range(last_entry_path, last_module_start, last_module_end,
-                     entry_count);
+    if (last_module_start != LLDB_INVALID_ADDRESS)
+      add_module_range(last_entry_path, last_module_start, last_module_end,
+                       entry_count);
 
     for (const auto &module_range_entry : module_range_map) {
       LoadedModuleInfoList::LoadedModuleInfo module;
@@ -577,8 +576,8 @@ Status ProcessElfCore::DoGetMemoryRegionInfo(lldb::addr_t load_addr,
 
   // Report the backing file (from the NT_FILE note) like a live process --
   // works even for file-backed bytes not dumped in the core (no PT_LOAD)
-  if (std::optional<NT_FILE_Entry> file_entry =
-          GetNTFileEntryContainingAddress(load_addr))
+  auto file_entry = GetNTFileEntryContainingAddress(load_addr);
+  if (file_entry)
     region_info.SetName(file_entry->path.c_str());
 
   const VMRangeToPermissions::Entry *permission_entry =
@@ -587,6 +586,12 @@ Status ProcessElfCore::DoGetMemoryRegionInfo(lldb::addr_t load_addr,
     if (permission_entry->Contains(load_addr)) {
       region_info.GetRange().SetRangeBase(permission_entry->GetRangeBase());
       region_info.GetRange().SetRangeEnd(permission_entry->GetRangeEnd());
+      // A mapping can be split across multiple PT_LOAD segments.
+      const lldb::addr_t base = permission_entry->GetRangeBase();
+      if (file_entry && base >= file_entry->start)
+        if (auto offset = llvm::checkedAddUnsigned(file_entry->file_ofs,
+                                                   base - file_entry->start))
+          region_info.SetFileOffset(*offset);
       const Flags permissions(permission_entry->data);
       region_info.SetReadable(permissions.Test(lldb::ePermissionsReadable)
                                   ? MemoryRegionInfo::eYes
@@ -1203,12 +1208,20 @@ llvm::Error ProcessElfCore::parseLinuxNotes(llvm::ArrayRef<CoreNote> notes) {
       m_nt_file_entries.clear();
       lldb::offset_t offset = 0;
       const uint64_t count = note.data.GetAddress(&offset);
-      note.data.GetAddress(&offset); // Skip page size
+      const uint64_t page_size = note.data.GetAddress(&offset);
+      const size_t entry_size = 3 * note.data.GetAddressByteSize();
+      if (!page_size || !entry_size ||
+          count > (note.data.GetByteSize() - offset) / entry_size)
+        return llvm::createStringError("invalid NT_FILE mapping table");
       for (uint64_t i = 0; i < count; ++i) {
         NT_FILE_Entry entry;
         entry.start = note.data.GetAddress(&offset);
         entry.end = note.data.GetAddress(&offset);
-        entry.file_ofs = note.data.GetAddress(&offset);
+        auto file_offset =
+            llvm::checkedMulUnsigned(note.data.GetAddress(&offset), page_size);
+        if (!file_offset)
+          return llvm::createStringError("NT_FILE offset overflows");
+        entry.file_ofs = *file_offset;
         m_nt_file_entries.push_back(entry);
       }
       for (uint64_t i = 0; i < count; ++i) {
