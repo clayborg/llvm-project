@@ -17,6 +17,7 @@
 
 #include "lldb/Host/common/NativeThreadProtocol.h"
 #include "lldb/lldb-enumerations.h"
+#include "llvm/ADT/bit.h"
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <memory>
 #include <signal.h>
@@ -56,20 +57,21 @@ public:
 
   amd_dbgapi_wave_id_t GetWaveID() { return m_wave_id; }
 
-  lldb::tid_t GetPreferredLaneThreadID() const {
-    return m_preferred_lane_thread_id;
-  }
-  void SetPreferredLaneThreadID(lldb::tid_t tid) {
-    m_preferred_lane_thread_id = tid;
+  void SetResumedLane(amd_dbgapi_lane_id_t lane) {
+    m_lane_specified = lane != AMD_DBGAPI_LANE_NONE;
+    if (m_lane_specified)
+      m_preferred_lane = lane;
   }
 
-  /// The lane that a thread-specific action named in the latest resume of this
-  /// wave, or LLDB_INVALID_THREAD_ID if no action named one.
-  lldb::tid_t GetResumedLaneThreadID() const {
-    return m_resumed_lane_thread_id;
-  }
-  void SetResumedLaneThreadID(lldb::tid_t tid) {
-    m_resumed_lane_thread_id = tid;
+  amd_dbgapi_lane_id_t GetReportingLane() const {
+    // LLDB ignores a watchpoint stop from a lane it suspended.
+    if (m_lane_specified && IsStoppedByWatchpoint())
+      return m_preferred_lane;
+    const uint64_t mask = GetExecMask();
+    if (m_preferred_lane != AMD_DBGAPI_LANE_NONE &&
+        (mask & (1ULL << m_preferred_lane)))
+      return m_preferred_lane;
+    return mask ? llvm::countr_zero(mask) : 0;
   }
 
   bool IsStoppedByWatchpoint() const {
@@ -108,8 +110,7 @@ public:
   uint64_t GetExecMask() const { return m_wave_info.exec_mask; }
   void SetExecMask(uint64_t exec_mask) { m_wave_info.exec_mask = exec_mask; }
 
-  /// Set the stop reason from amd-dbgapi's stop reasons, and return it.
-  lldb::StopReason UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason);
+  void UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason);
 
   /// Report a watchpoint stop. LLDB finds the watchpoint from
   /// \a watched_addr, the address it asked to watch.
@@ -122,9 +123,9 @@ private:
   // Logical lane preferred for reporting stops from this physical wave. A
   // thread-specific resume replaces it; a default all-thread resume preserves
   // it.
-  lldb::tid_t m_preferred_lane_thread_id = LLDB_INVALID_THREAD_ID;
-  // Logical lane that a thread-specific action named in the latest resume.
-  lldb::tid_t m_resumed_lane_thread_id = LLDB_INVALID_THREAD_ID;
+  amd_dbgapi_lane_id_t m_preferred_lane = AMD_DBGAPI_LANE_NONE;
+  // Whether the latest resume explicitly selected a lane.
+  bool m_lane_specified = false;
   DbgApiWaveInfo m_wave_info;
   ThreadStopInfo m_stop_info;
   std::string m_stop_description;

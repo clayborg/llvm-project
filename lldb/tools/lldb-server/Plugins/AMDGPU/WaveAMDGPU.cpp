@@ -116,13 +116,11 @@ void WaveAMDGPU::SetDbgApiInfo(const DbgApiWaveInfo &wave_info) {
   m_wave_info = wave_info;
 }
 
-lldb::StopReason
-WaveAMDGPU::UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason) {
+void WaveAMDGPU::UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason) {
   std::string description;
   lldb::StopReason reason =
       GetLldbStopReasonForDbgApiStopReason(stop_reason, &description);
   SetStopReason(reason, description);
-  return reason;
 }
 
 Status WaveAMDGPU::Resume(bool single_step) {

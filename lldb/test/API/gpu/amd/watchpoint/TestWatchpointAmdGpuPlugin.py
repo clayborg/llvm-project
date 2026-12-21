@@ -137,36 +137,37 @@ class WatchpointAmdGpuTestCase(AmdGpuTestCaseBase):
         self.assertEqual(watchpoint.GetHitCount(), 1)
 
     def test_watchpoints_in_one_block(self):
-        """g_a and g_b share a GPU watchpoint block, so a write anywhere in
-        it triggers both watchpoints. amd-dbgapi doesn't say which address was
-        written, and LLDB takes one watchpoint per stop, so one of them
-        reports the hit."""
+        """g_a and g_counter share a GPU watchpoint block, so the atomic add
+        to g_counter triggers both watchpoints. amd-dbgapi doesn't say which
+        address was written, and LLDB takes one watchpoint per stop, so one
+        of them reports the hit."""
         self.run_to_first_write()
         self.expect("watchpoint set variable -w write g_a", substrs=["type = w"])
-        self.expect("watchpoint set variable -w write g_b", substrs=["type = w"])
+        self.expect("watchpoint set variable -w write g_counter", substrs=["type = w"])
         watch_a = self.gpu_target.GetWatchpointAtIndex(0)
-        watch_b = self.gpu_target.GetWatchpointAtIndex(1)
+        watch_counter = self.gpu_target.GetWatchpointAtIndex(1)
         self.assertEqual(
             watch_a.GetWatchAddress() // 64,
-            watch_b.GetWatchAddress() // 64,
-            "g_a and g_b should share a 64-byte block",
+            watch_counter.GetWatchAddress() // 64,
+            "g_a and g_counter should share a 64-byte block",
         )
 
         self.assertSuccess(self.gpu_process.Continue(), "continue GPU process")
         self.wait_for_gpu_stop()
+        self.assertEqual(self.read_int(watch_counter.GetWatchAddress()), 1)
         threads = lldbutil.get_stopped_threads(
             self.gpu_process, lldb.eStopReasonWatchpoint
         )
         self.assertEqual(len(threads), 1, "one lane should report the hit")
         self.assertIn(
             threads[0].GetStopReasonDataAtIndex(0),
-            [watch_a.GetID(), watch_b.GetID()],
+            [watch_a.GetID(), watch_counter.GetID()],
         )
         self.assertEqual(
             self.gpu_process.GetSelectedThread().GetThreadID(),
             threads[0].GetThreadID(),
         )
-        self.assertEqual(watch_a.GetHitCount() + watch_b.GetHitCount(), 1)
+        self.assertEqual(watch_a.GetHitCount() + watch_counter.GetHitCount(), 1)
 
     def test_watch_only_global_memory(self):
         """A GPU watchpoint watches global memory, and a Z2 packet carries only

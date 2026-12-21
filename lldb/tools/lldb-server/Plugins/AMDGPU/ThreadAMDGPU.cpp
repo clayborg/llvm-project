@@ -9,7 +9,6 @@
 #include "ProcessAMDGPU.h"
 #include "lldb/Utility/AmdDbgApiUtils.h"
 #include "lldb/lldb-enumerations.h"
-#include "llvm/ADT/bit.h"
 #include <limits>
 #include <memory>
 
@@ -102,23 +101,5 @@ bool ThreadAMDGPU::GetIsActive() const {
 }
 
 bool ThreadAMDGPU::ReportsWaveStop() const {
-  // Only one lane reports a watchpoint hit, and LLDB ignores a stop from a
-  // thread that the user suspended, as `thread continue` does to the other
-  // lanes of the wave.
-  if (m_wave->IsStoppedByWatchpoint()) {
-    lldb::tid_t resumed_thread_id = m_wave->GetResumedLaneThreadID();
-    if (resumed_thread_id != LLDB_INVALID_THREAD_ID)
-      return GetID() == resumed_thread_id;
-  }
-
-  uint64_t exec_mask = m_wave->GetExecMask();
-  lldb::tid_t preferred_thread_id = m_wave->GetPreferredLaneThreadID();
-  if (preferred_thread_id != LLDB_INVALID_THREAD_ID) {
-    // Lane N of a wave has the thread ID of its lane 0 plus N, see
-    // WaveAMDGPU::AddThreadsToList().
-    lldb::tid_t preferred_lane = preferred_thread_id - (GetID() - m_lane_id);
-    if (preferred_lane < 64 && ((exec_mask >> preferred_lane) & 1))
-      return GetID() == preferred_thread_id;
-  }
-  return m_lane_id == (exec_mask ? llvm::countr_zero(exec_mask) : 0u);
+  return m_lane_id == m_wave->GetReportingLane();
 }

@@ -24,11 +24,11 @@
 #include "lldb/lldb-defines.h"
 #include "lldb/lldb-private-enumerations.h"
 #include "lldb/lldb-types.h"
-#include "llvm/ADT/AddressRanges.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <cinttypes>
@@ -73,7 +73,7 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
 
   struct WaveResumeAction {
     lldb::StateType resume_state = eStateInvalid;
-    lldb::tid_t preferred_lane_thread_id = LLDB_INVALID_THREAD_ID;
+    amd_dbgapi_lane_id_t preferred_lane = AMD_DBGAPI_LANE_NONE;
     std::vector<ThreadAMDGPU *> lanes;
     // Lanes that LLDB didn't ask to run. They run anyway if the wave resumes.
     std::vector<ThreadAMDGPU *> suspended_lanes;
@@ -129,10 +129,10 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
       // thread-specific actions identify a preferred lane, and an explicit
       // step takes precedence over an explicit run for the same wave.
       if (is_thread_specific_action &&
-          (wave_action.preferred_lane_thread_id == LLDB_INVALID_THREAD_ID ||
+          (wave_action.preferred_lane == AMD_DBGAPI_LANE_NONE ||
            (action->state == eStateStepping &&
             wave_action.resume_state != eStateStepping)))
-        wave_action.preferred_lane_thread_id = thread->GetID();
+        wave_action.preferred_lane = gpu_thread->GetDbgApiLaneID();
 
       // Several lane threads can map to the same wave. If LLDB asks to step one
       // lane while continuing another lane in that wave, the physical operation
@@ -189,12 +189,7 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
           __FUNCTION__, GetID(), wave->GetWaveID().handle,
           resume_result.AsCString());
 
-    // A default all-thread action has no lane preference of its own. Keep the
-    // previous thread-specific preference until another explicit action
-    // replaces it.
-    if (wave_action.preferred_lane_thread_id != LLDB_INVALID_THREAD_ID)
-      wave->SetPreferredLaneThreadID(wave_action.preferred_lane_thread_id);
-    wave->SetResumedLaneThreadID(wave_action.preferred_lane_thread_id);
+    wave->SetResumedLane(wave_action.preferred_lane);
     // LLDB doesn't consult a thread it suspended at the next stop, unless it
     // learns that the thread ran. A single step doesn't count: every lane
     // reports the wave's step, which only the stepped lane asked for.
@@ -519,16 +514,21 @@ Status ProcessAMDGPU::SetWatchpoint(lldb::addr_t addr, size_t size,
         "a watchpoint is already set at 0x%" PRIx64, addr);
   }
 
+  // LLDB splits watchpoints into naturally aligned 1, 2, 4 or 8 byte
+  // ranges, each of which fits in one GPU watchpoint block.
+  uint8_t bytes[8];
+  if (!llvm::isPowerOf2_64(size) || size > sizeof(bytes) || addr % size != 0)
+    return Status::FromErrorString("unsupported watchpoint size or alignment");
+
   // An amd-dbgapi watchpoint watches global memory, but a Z2 packet carries no
   // address space. Refuse a range that isn't global memory, such as the offset
   // of a variable in private or local memory, or a generic address in their
   // apertures, rather than watch the global memory with that address.
-  std::vector<uint8_t> bytes(size);
   amd_dbgapi_size_t bytes_read = size;
   llvm::Error read_err = RunAmdDbgApiCommand([&] {
     return amd_dbgapi_read_memory(
         GetDbgApiProcessID(), AMD_DBGAPI_WAVE_NONE, AMD_DBGAPI_LANE_NONE,
-        AMD_DBGAPI_ADDRESS_SPACE_GLOBAL, addr, &bytes_read, bytes.data());
+        AMD_DBGAPI_ADDRESS_SPACE_GLOBAL, addr, &bytes_read, bytes);
   });
   if (read_err || bytes_read != size) {
     LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(read_err), "{0}");
@@ -544,36 +544,8 @@ Status ProcessAMDGPU::SetWatchpoint(lldb::addr_t addr, size_t size,
             AMD_DBGAPI_WATCHPOINT_KIND_STORE_AND_RMW, &watchpoint_id);
       }))
     return Status::FromError(std::move(err));
-  auto remove_watchpoint = llvm::make_scope_exit(
-      [watchpoint_id] { amd_dbgapi_remove_watchpoint(watchpoint_id); });
-
-  // amd-dbgapi creates the smallest watchpoint the hardware supports that
-  // covers the requested range, but it can't always cover a large range.
-  auto get_info = [&](amd_dbgapi_watchpoint_info_t query, auto &value) {
-    return RunAmdDbgApiCommand([&] {
-      return amd_dbgapi_watchpoint_get_info(watchpoint_id, query, sizeof(value),
-                                            &value);
-    });
-  };
-  amd_dbgapi_global_address_t watched_addr = 0;
-  amd_dbgapi_size_t watched_size = 0;
-  if (llvm::Error err =
-          get_info(AMD_DBGAPI_WATCHPOINT_INFO_ADDRESS, watched_addr))
-    return Status::FromError(std::move(err));
-  if (llvm::Error err = get_info(AMD_DBGAPI_WATCHPOINT_INFO_SIZE, watched_size))
-    return Status::FromError(std::move(err));
-  LLDB_LOG(GetLog(GDBRLog::Plugin),
-           "watchpoint {0} for [{1:x}, {2:x}) watches [{3:x}, {4:x})",
-           watchpoint_id.handle, addr, addr + size, watched_addr,
-           watched_addr + watched_size);
-  if (!llvm::AddressRange(watched_addr, watched_addr + watched_size)
-           .contains(llvm::AddressRange(addr, addr + size)))
-    return Status::FromErrorStringWithFormat(
-        "a watchpoint can't cover [0x%" PRIx64 ", 0x%" PRIx64 ")", addr,
-        addr + size);
 
   m_dbgapi_watchpoints[addr] = {watchpoint_id, size};
-  remove_watchpoint.release();
   return Status();
 }
 
@@ -797,7 +769,8 @@ bool ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
 
   WaveAMDGPU &wave = GetOrCreateWave(wave_id);
   wave.SetExecMask(exec_mask);
-  if (wave.UpdateStopReason(stop_reason) == lldb::eStopReasonWatchpoint)
+  wave.UpdateStopReason(stop_reason);
+  if (wave.IsStoppedByWatchpoint())
     if (std::optional<lldb::addr_t> watched_addr =
             GetTriggeredWatchpointAddress(wave_id))
       wave.SetStoppedByWatchpoint(*watched_addr);

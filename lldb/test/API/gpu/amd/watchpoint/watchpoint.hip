@@ -9,10 +9,9 @@
 #define AFTER 3072
 #define BUF_SIZE (AFTER + 1)
 
-__device__ int g_counter = 0;
 // Next to each other, so that one GPU watchpoint block covers both.
+__device__ int g_counter = 0;
 __device__ int g_a = 0;
-__device__ int g_b = 0;
 
 __global__ void watch_kernel(int *buf) {
   // Memory that GPU watchpoints can't watch: private memory, local memory, and
@@ -24,7 +23,6 @@ __global__ void watch_kernel(int *buf) {
   if (threadIdx.x == 0) {
     buf[WRITTEN] = 10; // break here
     atomicAdd(&g_counter, 1);
-    g_b = 7;
     buf[WRITTEN] += 20;
   }
   // Only lane 5 writes.
