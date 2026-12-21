@@ -54,6 +54,36 @@ protected:
   }
 };
 
+TEST_F(LinuxProcMapsTestFixture, FileOffsets) {
+  const char *maps =
+      "1000-2000 r--p 00000000 08:01 1234   /tmp/file with spaces\n"
+      "2000-3000 r-xp 10000a000 08:01 1234   /tmp/file with spaces\n"
+      "3000-4000 rw-p 00000000 00:00 0      [heap]\n"
+      "4000-5000 rw-p 00000000 00:00 0\n"
+      "5000-6000 r--p 00002000 00:00 0      /no/inode\n"
+      "6000-7000 r--p 00003000 08:01 5678   [file]\n";
+  for (auto parse : {ParseLinuxMapRegions, ParseLinuxSMapRegions}) {
+    regions.clear();
+    parse(maps, callback);
+    ASSERT_TRUE(err_str.empty()) << err_str;
+    ASSERT_EQ(regions.size(), 6u);
+    EXPECT_EQ(regions[0].GetFileOffset(), 0u);
+    EXPECT_EQ(regions[1].GetFileOffset(), 0x10000a000ULL);
+    EXPECT_EQ(regions[1].GetName().GetStringRef(), "/tmp/file with spaces");
+    EXPECT_FALSE(regions[2].GetFileOffset());
+    EXPECT_FALSE(regions[3].GetFileOffset());
+    EXPECT_FALSE(regions[4].GetFileOffset());
+    EXPECT_EQ(regions[5].GetFileOffset(), 0x3000u);
+
+    MemoryRegionInfo copy = regions[1];
+    EXPECT_EQ(copy, regions[1]);
+    copy.SetFileOffset(0);
+    EXPECT_NE(copy, regions[1]);
+    copy.Clear();
+    EXPECT_FALSE(copy.GetFileOffset());
+  }
+}
+
 TEST_P(LinuxProcMapsTestFixture, ParseMapRegions) {
   auto params = GetParam();
   ParseLinuxMapRegions(std::get<0>(params), callback);

@@ -470,25 +470,26 @@ Streams:
   ConstString liblog("/system/lib/liblog.so");
   EXPECT_THAT(
       parser->BuildMemoryRegions(),
-      testing::Pair(
-          testing::ElementsAre(
-              MemoryRegionInfo({0x400d9000, 0x2000}, yes, no, yes, no, yes,
-                               app_process, unknown, 0, unknown, unknown,
-                               unknown),
-              MemoryRegionInfo({0x400db000, 0x1000}, yes, no, no, no, yes,
-                               app_process, unknown, 0, unknown, unknown,
-                               unknown),
-              MemoryRegionInfo({0x400dc000, 0x1000}, yes, yes, no, no, yes,
-                               ConstString(), unknown, 0, unknown, unknown,
-                               unknown),
-              MemoryRegionInfo({0x400ec000, 0x1000}, yes, no, no, no, yes,
-                               ConstString(), unknown, 0, unknown, unknown,
-                               unknown),
-              MemoryRegionInfo({0x400ee000, 0x1000}, yes, yes, no, no, yes,
-                               linker, unknown, 0, unknown, unknown, unknown),
-              MemoryRegionInfo({0x400fc000, 0x1000}, yes, yes, yes, no, yes,
-                               liblog, unknown, 0, unknown, unknown, unknown)),
-          true));
+      testing::Pair(testing::ElementsAre(
+                        MemoryRegionInfo({0x400d9000, 0x2000}, yes, no, yes, no,
+                                         yes, app_process, unknown, 0, unknown,
+                                         unknown, unknown, 0),
+                        MemoryRegionInfo({0x400db000, 0x1000}, yes, no, no, no,
+                                         yes, app_process, unknown, 0, unknown,
+                                         unknown, unknown, 0x1000),
+                        MemoryRegionInfo({0x400dc000, 0x1000}, yes, yes, no, no,
+                                         yes, ConstString(), unknown, 0,
+                                         unknown, unknown, unknown),
+                        MemoryRegionInfo({0x400ec000, 0x1000}, yes, no, no, no,
+                                         yes, ConstString(), unknown, 0,
+                                         unknown, unknown, unknown),
+                        MemoryRegionInfo({0x400ee000, 0x1000}, yes, yes, no, no,
+                                         yes, linker, unknown, 0, unknown,
+                                         unknown, unknown, 0x10000),
+                        MemoryRegionInfo({0x400fc000, 0x1000}, yes, yes, yes,
+                                         no, yes, liblog, unknown, 0, unknown,
+                                         unknown, unknown, 0x1000)),
+                    true));
 }
 
 TEST_F(MinidumpParserTest, GetMemoryRegionInfoLinuxMapsError) {
