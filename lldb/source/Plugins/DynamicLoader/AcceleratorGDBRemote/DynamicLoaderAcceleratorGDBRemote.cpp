@@ -102,7 +102,25 @@ bool DynamicLoaderAcceleratorGDBRemote::LoadModulesFromGDBServer(bool full) {
   for (const AcceleratorDynamicLoaderLibraryInfo &info :
        response->library_infos) {
     std::shared_ptr<DataBufferHeap> data_sp;
-    if (info.load && info.native_memory_address && info.native_memory_size) {
+    if (info.load && info.accelerator_memory_address &&
+        info.accelerator_memory_size) {
+      LLDB_LOG(log, "reading \"{0}\" from accelerator memory at {1:x}",
+               info.pathname, *info.accelerator_memory_address);
+      data_sp =
+          std::make_shared<DataBufferHeap>(*info.accelerator_memory_size, 0);
+      Status error;
+      const size_t bytes_read = accelerator_process->ReadMemory(
+          *info.accelerator_memory_address, data_sp->GetBytes(),
+          data_sp->GetByteSize(), error);
+      if (bytes_read != *info.accelerator_memory_size) {
+        LLDB_LOG(log,
+                 "failed to read \"{0}\" from accelerator memory at {1:x}: "
+                 "{2}",
+                 info.pathname, *info.accelerator_memory_address, error);
+        data_sp.reset();
+      }
+    } else if (info.load && info.native_memory_address &&
+               info.native_memory_size) {
       LLDB_LOG(log, "reading \"{0}\" from native memory at {1:x}",
                info.pathname, *info.native_memory_address);
       if (native_process_sp) {

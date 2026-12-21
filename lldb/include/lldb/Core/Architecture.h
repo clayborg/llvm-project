@@ -13,6 +13,8 @@
 #include "lldb/Target/DynamicRegisterInfo.h"
 #include "lldb/Target/MemoryTagManager.h"
 #include "lldb/Target/RegisterContextUnwind.h"
+#include "llvm/Support/DataExtractor.h"
+#include <vector>
 
 namespace lldb_private {
 
@@ -159,6 +161,22 @@ public:
     if (reference.size() > observed.size())
       return false;
     return !std::memcmp(reference.data(), observed.data(), reference.size());
+  }
+
+  /// Evaluate a vendor DWARF opcode (DW_OP_lo_user..DW_OP_hi_user) that the
+  /// generic DWARFExpression evaluator does not know about, for expressions
+  /// that have no DWARF unit, such as call frame information.
+  ///
+  /// Any operands must be read from \p opcodes at \p offset, and \p offset
+  /// advanced past them. Return true if the opcode was handled.
+  virtual bool ParseVendorDWARFOpcode(uint8_t op,
+                                      const llvm::DataExtractor &opcodes,
+                                      lldb::offset_t &offset,
+                                      ExecutionContext *exe_ctx,
+                                      RegisterContext *reg_ctx,
+                                      lldb::RegisterKind reg_kind,
+                                      std::vector<Value> &stack) const {
+    return false;
   }
 };
 

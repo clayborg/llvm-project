@@ -149,6 +149,14 @@ public:
       return iterator(Expr, Op.EndOffset + Add);
     }
 
+    /// Return an iterator to the operation at \p NewOffset. Unlike skipBytes()
+    /// the new offset may be before getEndOffset() of the current operation,
+    /// for callers that decoded the current operation themselves (e.g. a
+    /// vendor opcode whose value LLVM decodes as a different operation).
+    iterator skipTo(uint64_t NewOffset) const {
+      return iterator(Expr, NewOffset);
+    }
+
     // Comparison operators are provided out of line.
     friend bool operator==(const iterator &, const iterator &);
   };

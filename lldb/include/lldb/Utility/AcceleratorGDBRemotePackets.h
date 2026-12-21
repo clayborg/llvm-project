@@ -106,6 +106,11 @@ struct AcceleratorConnectionInfo {
   /// process is connected and stopped before continuing. If false, the
   /// connection is made asynchronously.
   bool synchronous = false;
+  /// If true, copy the user breakpoints of the native target to the new
+  /// accelerator target before connecting, so breakpoints set before the
+  /// accelerator existed (for example on a GPU kernel's source line) also
+  /// resolve in accelerator code.
+  bool copy_native_breakpoints = false;
 };
 
 bool fromJSON(const llvm::json::Value &value, AcceleratorConnectionInfo &data,
@@ -123,11 +128,10 @@ llvm::json::Value toJSON(const AcceleratorConnectionInfo &data);
 ///   the AcceleratorBreakpointHitResponse contains an AcceleratorActions that
 ///   can request additional breakpoints or other actions.
 ///
-/// In future patches, AcceleratorActions will also be returned:
-/// - When the native process stops (via NativeProcessIsStopping), allowing
-///   plugins to react to arbitrary stop events.
-/// - Via accelerator stop reply packets, enabling plugins to inject actions
-///   into the native process asynchronously.
+/// - Native stops: when the native process stops, each plugin's
+///   LLDBServerAcceleratorPlugin::NativeProcessIsStopping() may return actions.
+///   They are sent to the client in the native stop reply packet under the
+///   "accelerator-actions" key.
 struct AcceleratorActions {
   AcceleratorActions() = default;
   AcceleratorActions(llvm::StringRef plugin_name, int64_t action_id)
@@ -144,6 +148,18 @@ struct AcceleratorActions {
   /// If set, the client should create a new target and connect to the
   /// accelerator GDB server described here.
   std::optional<AcceleratorConnectionInfo> connect_info;
+  /// The accelerator process stop ID these actions refer to. Required by
+  /// wait_for_accelerator_process_to_stop and
+  /// wait_for_accelerator_process_to_resume.
+  std::optional<uint32_t> stop_id;
+  /// Wait until the accelerator process reports a stop whose stop ID is at
+  /// least stop_id before handling the remaining actions.
+  bool wait_for_accelerator_process_to_stop = false;
+  /// Resume the accelerator process.
+  bool resume_accelerator_process = false;
+  /// Wait until the accelerator process has resumed from the stop identified
+  /// by stop_id.
+  bool wait_for_accelerator_process_to_resume = false;
 };
 
 bool fromJSON(const llvm::json::Value &value, AcceleratorActions &data,
@@ -216,6 +232,11 @@ struct AcceleratorDynamicLoaderLibraryInfo {
   /// library that only exists in memory.
   std::optional<uint64_t> native_memory_address;
   std::optional<uint64_t> native_memory_size;
+  /// Where the image can be read in the accelerator process, for a library
+  /// that only exists in accelerator memory (for example GPU kernel images in
+  /// device memory). Takes precedence over \a native_memory_address.
+  std::optional<uint64_t> accelerator_memory_address;
+  std::optional<uint64_t> accelerator_memory_size;
   /// Slice of \a pathname holding the object file, when embedded in a
   /// container.
   std::optional<uint64_t> file_offset;

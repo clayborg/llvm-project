@@ -556,6 +556,12 @@ std::string Triple::computeDataLayout(StringRef ABIName) const {
   case Triple::spirv32:
   case Triple::spirv64:
     return computeSPIRVDataLayout(*this);
+  case Triple::intelgt:
+    // Intel GT has no LLVM backend. Mirror the Intel SPIR-V layout (64-bit
+    // pointers, common GPU vector alignments) so that type sizes match the
+    // SPIR-V the device code was compiled from.
+    return "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-"
+           "v512:512-v1024:1024-n8:16:32:64";
   case Triple::lanai:
     return computeLanaiDataLayout();
   case Triple::wasm32:

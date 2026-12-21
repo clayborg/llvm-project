@@ -218,6 +218,14 @@ public:
   // Accessors
   lldb::pid_t GetID() const { return m_pid; }
 
+  /// Get the information reported in the qProcessInfo packet.
+  ///
+  /// The default asks the host about the process with this process's ID.
+  /// Processes that aren't host processes, such as accelerator processes
+  /// that share the ID of the native process they run in, override this to
+  /// report their own architecture.
+  virtual bool GetProcessInfo(ProcessInstanceInfo &proc_info);
+
   lldb::StateType GetState() const;
 
   bool IsRunning() const {

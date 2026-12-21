@@ -852,3 +852,7 @@ void NativeProcessProtocol::DoStopIDBumped(uint32_t /* newBumpId */) {
 }
 
 NativeProcessProtocol::Manager::~Manager() = default;
+
+bool NativeProcessProtocol::GetProcessInfo(ProcessInstanceInfo &proc_info) {
+  return Host::GetProcessInfo(GetID(), proc_info);
+}

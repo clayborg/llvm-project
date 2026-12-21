@@ -56,6 +56,17 @@ public:
   /// Notify the plugin when the native process exits.
   virtual void NativeProcessDidExit(const WaitStatus &exit_status) = 0;
 
+  /// Called each time the native process stops, while lldb-server builds the
+  /// native stop reply packet.
+  ///
+  /// Return actions to have the client run them as part of handling this
+  /// stop, for example to wait for the accelerator process to stop (using
+  /// AcceleratorActions::stop_id) before the native stop is reported to the
+  /// user. Return std::nullopt if there is nothing to do.
+  virtual std::optional<AcceleratorActions> NativeProcessIsStopping() {
+    return std::nullopt;
+  }
+
   /// Create an AcceleratorActions with an identifier unique within this plugin,
   /// so identifiers from different actions don't collide.
   AcceleratorActions GetNewAcceleratorAction() {

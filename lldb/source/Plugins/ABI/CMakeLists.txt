@@ -9,3 +9,6 @@ foreach(target AArch64 ARM ARC Hexagon LoongArch Mips MSP430 PowerPC RISCV Syste
     add_subdirectory(${target})
   endif()
 endforeach()
+
+# Intel GT is not an LLVM target, so add it unconditionally.
+add_subdirectory(IntelGT)

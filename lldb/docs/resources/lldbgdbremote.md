@@ -2959,6 +2959,22 @@ Each `accelerator_action` is a JSON object with the following required fields:
 | `session_name` | string  | Human-readable label for the accelerator target, stored on the Target object to distinguish it from the CPU target (e.g. `"AMD GPU Session"`). May be empty. |
 | `identifier`   | integer | Identifier for this action, unique within the scope of its `plugin_name`. To refer to a specific action, use the combination of `plugin_name` and `identifier`. |
 
+The following optional fields synchronize the native and accelerator processes:
+
+| Key                                      | Type    | Description |
+|------------------------------------------|---------|-------------|
+| `stop_id`                                | integer | Accelerator process stop ID the fields below refer to, as reported by the accelerator server in the `stop_id` stop reply key. |
+| `wait_for_accelerator_process_to_stop`   | bool    | If true, the client waits until the accelerator process reports a stop with a stop ID of at least `stop_id`. |
+| `resume_accelerator_process`             | bool    | If true, the client resumes the accelerator process. |
+| `wait_for_accelerator_process_to_resume` | bool    | If true, the client waits until the accelerator process resumed from the stop identified by `stop_id`. |
+
+Actions can also be attached to a native stop: lldb-server asks each plugin
+when the native process stops and adds the result to the stop reply packet
+under the `accelerator-actions` key, as hex-encoded JSON. When accelerator
+plugins are in use, stop reply packets from both the native and the accelerator
+lldb-server also carry a `stop_id` key with the lldb-server stop ID of the
+process.
+
 There can be multiple accelerator plugins installed, each with a globally
 unique `plugin_name`. The response is a JSON array with one entry per
 installed plugin.
@@ -2999,6 +3015,7 @@ following fields:
 | `triple`        | string | Target triple for the accelerator target, used to ensure the architecture is compatible with `platform_name`. |
 | `exe_path`      | string | Optional path to the executable to use when creating the accelerator target. If omitted, an empty target is created. |
 | `synchronous`   | bool   | If true, connect synchronously: the client blocks until the accelerator process is connected and stopped before continuing. If false, the connection is made asynchronously. |
+| `copy_native_breakpoints` | bool | (optional) If true, the client copies the user breakpoints of the native target to the accelerator target before connecting. |
 
 **Priority To Implement:** Required for hardware accelerator debugging
 support. Not needed for non-hardware-accelerator debugging.
@@ -3081,6 +3098,8 @@ array of library info objects:
 | `uuid`                  | string | (optional) UUID of the object file, if the plugin knows it. |
 | `native_memory_address` | int    | (optional) Address **in the native (host) process** where the object file image can be read, for a library that only exists in memory. |
 | `native_memory_size`    | int    | (optional) Size of that in-memory image. |
+| `accelerator_memory_address` | int | (optional) Address **in the accelerator process** where the object file image can be read, for a library that only exists in accelerator memory. Takes precedence over `native_memory_address`. |
+| `accelerator_memory_size`    | int | (optional) Size of that in-memory image. |
 | `file_offset`           | int    | (optional) Byte offset of the object file within `pathname`, for a library embedded in a containing file. |
 | `file_size`             | int    | (optional) Size of the object file within that containing file. |
 

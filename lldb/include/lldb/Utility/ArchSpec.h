@@ -245,6 +245,8 @@ public:
     // AMDGPU models are represented by the triple subarchitecture.
     eCore_amd_gpu,
 
+    eCore_intel_gpu, ///< Intel GT GPU (Xe family, EM_INTELGT)
+
     kNumCores,
 
     kCore_invalid,

@@ -859,6 +859,9 @@ GetJSONThreadsInfo(NativeProcessProtocol &process, bool abridged) {
 
     thread_obj.try_emplace("tid", static_cast<int64_t>(tid));
 
+    if (std::optional<lldb::tid_t> lane_id = thread.GetLaneID())
+      thread_obj.try_emplace("lane", static_cast<int64_t>(*lane_id));
+
     if (signum != 0)
       thread_obj.try_emplace("signal", signum);
 
@@ -930,6 +933,9 @@ GDBRemoteCommunicationServerLLGS::PrepareStopReplyPacketForThread(
   response.PutCString("thread:");
   AppendThreadIDToResponse(response, process.GetID(), thread.GetID());
   response.PutChar(';');
+
+  if (std::optional<lldb::tid_t> lane_id = thread.GetLaneID())
+    response.Format("lane:{0};", *lane_id);
 
   // Include the thread name if there is one.
   const std::string thread_name = thread.GetName();
@@ -1110,6 +1116,27 @@ GDBRemoteCommunicationServerLLGS::SendStopReplyPacketForThread(
   StreamString response = PrepareStopReplyPacketForThread(*thread);
   if (response.Empty())
     return SendErrorResponse(42);
+
+  // When accelerators are involved, report the lldb-server stop ID so the
+  // client can synchronize the native and accelerator processes (see
+  // AcceleratorActions::stop_id). This server is either the native server
+  // with plugins installed, or an accelerator server for a plugin.
+  if (!m_accelerator_plugins.empty() || m_connection_accelerator_plugin)
+    response.Printf("stop_id:%" PRIu32 ";", process.GetStopID());
+
+  // Let each accelerator plugin attach actions to this native stop.
+  for (const std::unique_ptr<lldb_server::LLDBServerAcceleratorPlugin>
+           &plugin_up : m_accelerator_plugins) {
+    if (std::optional<AcceleratorActions> actions =
+            plugin_up->NativeProcessIsStopping()) {
+      std::string json;
+      llvm::raw_string_ostream os(json);
+      os << toJSON(*actions);
+      response.PutCString("accelerator-actions:");
+      response.PutStringAsRawHex8(json);
+      response.PutChar(';');
+    }
+  }
 
   if (m_non_stop && !force_synchronous) {
     PacketResult ret = SendNotificationPacketNoLock(
@@ -1551,7 +1578,7 @@ GDBRemoteCommunicationServerLLGS::Handle_qProcessInfo(
     return SendErrorResponse(1);
 
   ProcessInstanceInfo proc_info;
-  if (!Host::GetProcessInfo(pid, proc_info))
+  if (!m_current_process->GetProcessInfo(proc_info))
     return SendErrorResponse(1);
 
   StreamString response;

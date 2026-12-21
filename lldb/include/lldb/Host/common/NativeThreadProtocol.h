@@ -27,6 +27,10 @@ class NativeThreadProtocol {
 public:
   NativeThreadProtocol(NativeProcessProtocol &process, lldb::tid_t tid);
 
+  /// Create a thread that represents one SIMD lane of an accelerator thread.
+  NativeThreadProtocol(NativeProcessProtocol &process, lldb::tid_t tid,
+                       lldb::tid_t lane_id);
+
   virtual ~NativeThreadProtocol() = default;
 
   virtual std::string GetName() = 0;
@@ -39,6 +43,9 @@ public:
                              std::string &description) = 0;
 
   lldb::tid_t GetID() const { return m_tid; }
+
+  /// The accelerator (e.g. GPU) SIMD lane this thread represents, if any.
+  std::optional<lldb::tid_t> GetLaneID() const { return m_lane_id; }
 
   NativeProcessProtocol &GetProcess() { return m_process; }
 
@@ -68,6 +75,7 @@ protected:
 
   NativeProcessProtocol &m_process;
   lldb::tid_t m_tid;
+  std::optional<lldb::tid_t> m_lane_id;
   ThreadStopInfo m_stop_info = {};
   std::string m_stop_description;
 };

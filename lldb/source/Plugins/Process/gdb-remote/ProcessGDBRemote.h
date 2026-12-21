@@ -10,6 +10,7 @@
 #define LLDB_SOURCE_PLUGINS_PROCESS_GDB_REMOTE_PROCESSGDBREMOTE_H
 
 #include <atomic>
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -52,6 +53,35 @@ class ThreadGDBRemote;
 class ProcessGDBRemote : public Process,
                          private GDBRemoteClientBase::ContinueDelegate {
 public:
+  /// Tracks the lldb-server stop ID and run state of this process so that
+  /// another ProcessGDBRemote can wait for it. Accelerator actions use this to
+  /// make the native process wait for the accelerator process to stop or to
+  /// resume (see AcceleratorActions::stop_id).
+  class SyncState {
+  public:
+    explicit SyncState(ProcessGDBRemote &process) : m_process(process) {}
+
+    /// Record that lldb-server reported a stop with \p stop_id.
+    void SetStateStopped(uint32_t stop_id);
+    /// Record that the process was resumed.
+    void DidResume();
+    /// Block until a stop with a stop ID of at least \p stop_id is reported.
+    void WaitForStop(uint32_t stop_id);
+    /// Block until the process resumed from the stop with \p stop_id, or a
+    /// later stop was reported.
+    void WaitForResume(uint32_t stop_id);
+
+  private:
+    void SetState(std::optional<uint32_t> stop_id, lldb::StateType state);
+
+    ProcessGDBRemote &m_process;
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    /// The last stop ID reported by lldb-server.
+    std::optional<uint32_t> m_stop_id;
+    std::optional<lldb::StateType> m_state;
+  };
+
   ~ProcessGDBRemote() override;
 
   static lldb::ProcessSP CreateInstance(lldb::TargetSP target_sp,
@@ -436,6 +466,7 @@ protected:
                     lldb::QueueKind queue_kind, uint64_t queue_serial,
                     std::vector<lldb::addr_t> &added_binaries,
                     StructuredData::ObjectSP &detailed_binaries_info,
+                    std::optional<lldb::tid_t> lane_id,
                     lldb::ThreadSP thread_sp = nullptr);
 
   void ClearThreadIDList();
@@ -543,6 +574,22 @@ private:
   /// reply with a '?' packet we can be handed the same actions again; this
   /// guards against handling them (e.g. setting the same breakpoints) twice.
   std::map<std::string, int64_t> m_processed_accelerator_actions;
+
+  /// Accelerator targets created by HandleAcceleratorConnection, keyed by
+  /// accelerator plugin name.
+  std::map<std::string, lldb::TargetWP> m_accelerator_targets;
+
+  /// Lets other processes wait for this process to stop or resume.
+  SyncState m_sync_state;
+
+  SyncState &GetSyncState() { return m_sync_state; }
+
+  /// Return the gdb-remote process of the accelerator target created for
+  /// \p plugin_name, or nullptr if there is none.
+  ProcessGDBRemote *GetAcceleratorProcess(llvm::StringRef plugin_name);
+
+  /// Handle the stop/resume synchronization parts of \p actions.
+  llvm::Error HandleAcceleratorSync(const AcceleratorActions &actions);
 
   // ContinueDelegate interface
   void HandleAsyncStdout(llvm::StringRef out) override;
