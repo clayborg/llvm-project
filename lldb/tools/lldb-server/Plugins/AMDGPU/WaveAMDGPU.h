@@ -72,6 +72,10 @@ public:
     m_resumed_lane_thread_id = tid;
   }
 
+  bool IsStoppedByWatchpoint() const {
+    return m_stop_info.reason == lldb::eStopReasonWatchpoint;
+  }
+
   bool GetStopReason(ThreadStopInfo &stop_info, std::string &description) {
     stop_info = m_stop_info;
     description = m_stop_description;

@@ -55,12 +55,17 @@ class WatchpointAmdGpuTestCase(AmdGpuTestCaseBase):
 
     def get_reporting_thread(self, watchpoint):
         """Return the thread that reports the watchpoint hit. The kernel runs
-        one wave, and one lane of a wave reports its hit."""
+        one wave, and one lane of a wave reports its hit. It's the selected
+        thread."""
         threads = lldbutil.get_stopped_threads(
             self.gpu_process, lldb.eStopReasonWatchpoint
         )
         self.assertEqual(len(threads), 1, "one lane should report the hit")
         self.assertEqual(threads[0].GetStopReasonDataAtIndex(0), watchpoint.GetID())
+        self.assertEqual(
+            self.gpu_process.GetSelectedThread().GetThreadID(),
+            threads[0].GetThreadID(),
+        )
         return threads[0]
 
     def continue_gpu_to_watchpoint(self, watchpoint):
@@ -118,12 +123,27 @@ class WatchpointAmdGpuTestCase(AmdGpuTestCaseBase):
         self.assertEqual(self.read_int(watchpoint.GetWatchAddress()), 1)
         self.assertEqual(watchpoint.GetHitCount(), 1)
 
-    def test_adjacent_globals(self):
-        """A write to g_b stops at the watchpoint on g_b, although the
-        watchpoint on g_a next to it triggers too."""
+    def test_set_same_watchpoint_twice(self):
+        """Setting the same watchpoint twice keeps one working watchpoint. LLDB
+        reuses the first one and sends the same request again."""
         self.run_to_first_write()
-        self.expect("watchpoint set variable g_a", substrs=["Watchpoint created"])
-        self.expect("watchpoint set variable g_b", substrs=["Watchpoint created"])
+        for _ in range(2):
+            self.expect(
+                "watchpoint set variable g_counter", substrs=["Watchpoint created"]
+            )
+        self.assertEqual(self.gpu_target.GetNumWatchpoints(), 1)
+        watchpoint = self.gpu_target.GetWatchpointAtIndex(0)
+        self.continue_gpu_to_watchpoint(watchpoint)
+        self.assertEqual(watchpoint.GetHitCount(), 1)
+
+    def test_watchpoints_in_one_block(self):
+        """g_a and g_b share a GPU watchpoint block, so a write anywhere in
+        it triggers both watchpoints. amd-dbgapi doesn't say which address was
+        written, and LLDB takes one watchpoint per stop, so one of them
+        reports the hit."""
+        self.run_to_first_write()
+        self.expect("watchpoint set variable -w write g_a", substrs=["type = w"])
+        self.expect("watchpoint set variable -w write g_b", substrs=["type = w"])
         watch_a = self.gpu_target.GetWatchpointAtIndex(0)
         watch_b = self.gpu_target.GetWatchpointAtIndex(1)
         self.assertEqual(
@@ -132,10 +152,21 @@ class WatchpointAmdGpuTestCase(AmdGpuTestCaseBase):
             "g_a and g_b should share a 64-byte block",
         )
 
-        self.continue_gpu_to_watchpoint(watch_b)
-        self.assertEqual(self.read_int(watch_b.GetWatchAddress()), 7)
-        self.assertEqual(watch_a.GetHitCount(), 0)
-        self.assertEqual(watch_b.GetHitCount(), 1)
+        self.assertSuccess(self.gpu_process.Continue(), "continue GPU process")
+        self.wait_for_gpu_stop()
+        threads = lldbutil.get_stopped_threads(
+            self.gpu_process, lldb.eStopReasonWatchpoint
+        )
+        self.assertEqual(len(threads), 1, "one lane should report the hit")
+        self.assertIn(
+            threads[0].GetStopReasonDataAtIndex(0),
+            [watch_a.GetID(), watch_b.GetID()],
+        )
+        self.assertEqual(
+            self.gpu_process.GetSelectedThread().GetThreadID(),
+            threads[0].GetThreadID(),
+        )
+        self.assertEqual(watch_a.GetHitCount() + watch_b.GetHitCount(), 1)
 
     def test_divergent_write(self):
         """A write by one lane of a wave stops the wave before its other lanes
@@ -159,18 +190,36 @@ class WatchpointAmdGpuTestCase(AmdGpuTestCaseBase):
         self.assertEqual(self.read_int(addr), 5)
         self.assertEqual(watchpoint.GetHitCount(), 1)
 
+    def continue_lane(self, lane_id):
+        """Continue only the given lane, which runs its whole wave. LLDB
+        suspends the other lanes, so it must learn that they ran too: no lane
+        keeps the breakpoint stop reason of the previous stop."""
+        lane = next(t for t in self.gpu_process.threads if t.GetLaneID() == lane_id)
+        self.runCmd(f"thread continue {lane.GetIndexID()}")
+        self.wait_for_gpu_stop()
+        self.assertEqual(
+            lldbutil.get_stopped_threads(self.gpu_process, lldb.eStopReasonBreakpoint),
+            [],
+        )
+
     def test_divergent_write_after_lane_resume(self):
-        """After a resume of one lane, that lane reports a hit of its wave,
-        even when another lane made the write: LLDB ignores a stop reported by
-        a thread that it didn't let run."""
+        """After `thread continue` on lane 7, a write by lane 5 alone is
+        reported on lane 7: LLDB ignores a stop from a lane that the user
+        suspended."""
         buf = self.run_to_first_write()
         addr = buf + LANE5 * INT_SIZE
         watchpoint = self.watch(addr)
-        lane = next(t for t in self.gpu_process.threads if t.GetLaneID() == 7)
-        self.runCmd(f"thread continue {lane.GetIndexID()}")
-        self.wait_for_gpu_stop()
+        self.continue_lane(7)
         self.assertEqual(self.get_reporting_thread(watchpoint).GetLaneID(), 7)
         self.assertEqual(self.read_int(addr), 55)
+
+    def test_whole_wave_write_after_lane_resume(self):
+        """After `thread continue` on lane 7, lane 7 reports a hit of its
+        wave."""
+        buf = self.run_to_first_write()
+        watchpoint = self.watch(buf + (LANES + 5) * INT_SIZE)
+        self.continue_lane(7)
+        self.assertEqual(self.get_reporting_thread(watchpoint).GetLaneID(), 7)
 
     def test_watchpoint_slots(self):
         """The GPU target reports its watchpoint slots and fails to set one

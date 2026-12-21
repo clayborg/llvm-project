@@ -64,6 +64,14 @@ public:
 
   bool GetIsActive() const override;
 
+  /// Whether this lane reports a stop of its whole wave, such as a watchpoint
+  /// hit that amd-dbgapi doesn't attribute to a lane. For a watchpoint hit,
+  /// it's the lane that the latest resume named. Otherwise it's the lane that
+  /// a thread-specific resume named if that lane is active, else the first
+  /// active lane, else lane 0. ProcessAMDGPU::ChooseCurrentThread() selects
+  /// this lane.
+  bool ReportsWaveStop() const;
+
   ProcessAMDGPU &GetProcess();
 
   const ProcessAMDGPU &GetProcess() const;

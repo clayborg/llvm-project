@@ -176,8 +176,6 @@ private:
   struct DbgApiWatchpoint {
     amd_dbgapi_watchpoint_id_t id;
     size_t size;
-    // The watched bytes when the process last resumed.
-    std::vector<uint8_t> bytes;
   };
 
   // The data watchpoints, by the address LLDB asked to watch.
@@ -216,12 +214,11 @@ private:
   void UpdateCurrentThread();
 
   // Return the address LLDB asked to watch for a watchpoint that the stopped
-  // wave triggered.
+  // wave triggered. A write anywhere in a block triggers every watchpoint on
+  // that block, and amd-dbgapi doesn't say which address was written, so this
+  // returns the first one: LLDB takes one watchpoint per stop.
   std::optional<lldb::addr_t>
   GetTriggeredWatchpointAddress(amd_dbgapi_wave_id_t wave_id);
-
-  // Read the watched bytes, or return no bytes if they can't be read.
-  std::vector<uint8_t> ReadWatchedBytes(lldb::addr_t addr, size_t size);
 
   llvm::Error SetPreciseMemory(bool enable);
 };
