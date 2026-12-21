@@ -36,7 +36,6 @@
 #include "lldb/Utility/Stream.h"
 #include "lldb/Utility/Timer.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/IntervalMap.h"
 #include "llvm/ADT/PointerUnion.h"
 #include "llvm/ADT/StringRef.h"
@@ -1923,18 +1922,10 @@ public:
 
 private:
   /// The name, file address, size, alignment, permissions, and whether the
-  /// section is thread-specific, compared in that order.
+  /// section is thread-specific, compared in that order. The last is an
+  /// unsigned because DenseMap cannot hash a bool.
   using Key =
-      std::tuple<llvm::StringRef, addr_t, addr_t, uint32_t, uint32_t, bool>;
-
-  /// DenseMap's default hash does not compile for a tuple with a bool in it,
-  /// so Key has its own.
-  struct KeyInfo {
-    static unsigned getHashValue(const Key &key) {
-      return llvm::hash_value(key);
-    }
-    static bool isEqual(const Key &lhs, const Key &rhs) { return lhs == rhs; }
-  };
+      std::tuple<llvm::StringRef, addr_t, addr_t, uint32_t, uint32_t, unsigned>;
 
   static Key GetKey(const SectionSP &section_sp) {
     return {section_sp->GetName(),        section_sp->GetFileAddress(),
@@ -1953,7 +1944,7 @@ private:
 
   const SectionList *m_section_list;
   /// The sections of m_section_list by key, filled in on first use.
-  llvm::DenseMap<Key, SectionSP, KeyInfo> m_sections;
+  llvm::DenseMap<Key, SectionSP> m_sections;
 };
 } // namespace
 
