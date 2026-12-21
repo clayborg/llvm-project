@@ -181,16 +181,20 @@ bool ValueObjectVariable::UpdateValue() {
       // handle this is to teach Value::GetValueAsData() and ValueObjectChild
       // not to read past the end of a host buffer, but this gets impractically
       // complicated as a Value's host buffer may be shared with a distant
-      // ancestor or sibling in the ValueObject hierarchy.
-      //
-      // FIXME: When we grow m_value, we should represent the added bits as
-      // undefined somehow instead of as 0's.
+      // ancestor or sibling in the ValueObject hierarchy. The added bytes are
+      // marked as unknown.
+      std::optional<size_t> host_buffer_value_size;
       if (value_type == Value::ValueType::HostAddress &&
           compiler_type.IsValid()) {
         if (size_t value_buf_size = m_value.GetBuffer().GetByteSize()) {
           size_t value_size = m_value.GetValueByteSize(&m_error, &exe_ctx);
-          if (m_error.Success() && value_buf_size < value_size)
+          if (m_error.Success() && value_buf_size < value_size) {
             m_value.ResizeData(value_size);
+            m_value.SetBytesUndefined(value_buf_size,
+                                      value_size - value_buf_size);
+          }
+          if (m_error.Success())
+            host_buffer_value_size = value_size;
         }
       }
 
@@ -239,6 +243,9 @@ bool ValueObjectVariable::UpdateValue() {
         }
         break;
       }
+
+      if (m_error.Success() && host_buffer_value_size)
+        SetErrorIfOptimizedOut(*host_buffer_value_size);
 
       SetValueIsValid(m_error.Success());
     } else {

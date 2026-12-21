@@ -33,6 +33,9 @@
 #include "lldb/lldb-forward.h"
 #include "lldb/lldb-types.h"
 
+#include "llvm/ADT/STLExtras.h"
+
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <string>
@@ -57,7 +60,8 @@ Value::Value(const Value &v)
     : m_value(v.m_value), m_compiler_type(v.m_compiler_type),
       m_context(v.m_context), m_value_type(v.m_value_type),
       m_context_type(v.m_context_type), m_data_buffer(),
-      m_address_space_id(v.m_address_space_id) {
+      m_address_space_id(v.m_address_space_id),
+      m_undefined_bytes(v.m_undefined_bytes) {
   const uintptr_t rhs_value =
       (uintptr_t)v.m_value.ULongLong(LLDB_INVALID_ADDRESS);
   if ((rhs_value != 0) &&
@@ -86,6 +90,7 @@ Value &Value::operator=(const Value &rhs) {
       m_value = (uintptr_t)m_data_buffer.GetBytes();
     }
     m_address_space_id = rhs.m_address_space_id;
+    m_undefined_bytes = rhs.m_undefined_bytes;
   }
   return *this;
 }
@@ -197,6 +202,8 @@ size_t Value::AppendDataToHostBuffer(const Value &rhs) {
       const size_t new_size = curr_size + src_len;
       if (ResizeData(new_size) == new_size) {
         ::memcpy(m_data_buffer.GetBytes() + curr_size, src, src_len);
+        for (auto [begin, end] : rhs.m_undefined_bytes)
+          SetBytesUndefined(curr_size + begin, end - begin);
         return src_len;
       }
     }
@@ -209,7 +216,70 @@ size_t Value::ResizeData(size_t len) {
   m_value_type = ValueType::HostAddress;
   m_data_buffer.SetByteSize(len);
   m_value = (uintptr_t)m_data_buffer.GetBytes();
+  // Forget unknown bytes that are no longer in the buffer.
+  llvm::erase_if(m_undefined_bytes,
+                 [len](const auto &range) { return range.first >= len; });
+  for (auto &range : m_undefined_bytes)
+    range.second = std::min<uint64_t>(range.second, len);
   return m_data_buffer.GetByteSize();
+}
+
+void Value::AppendUndefinedBytesToHostBuffer(size_t len) {
+  const size_t offset = m_data_buffer.GetByteSize();
+  if (ResizeData(offset + len) != offset + len)
+    return;
+  ::memset(m_data_buffer.GetBytes() + offset, 0, len);
+  SetBytesUndefined(offset, len);
+}
+
+void Value::SetBytesUndefined(uint64_t offset, uint64_t len) {
+  if (len == 0)
+    return;
+  uint64_t begin = offset;
+  uint64_t end = offset + len;
+  // Merge the new range with the ranges it overlaps or touches.
+  std::vector<std::pair<uint64_t, uint64_t>> ranges;
+  for (auto range : m_undefined_bytes) {
+    if (range.second < begin || range.first > end) {
+      ranges.push_back(range);
+      continue;
+    }
+    begin = std::min(begin, range.first);
+    end = std::max(end, range.second);
+  }
+  ranges.emplace_back(begin, end);
+  llvm::sort(ranges);
+  m_undefined_bytes = std::move(ranges);
+}
+
+void Value::SetUndefinedBytesFrom(const Value &parent, uint64_t offset,
+                                  uint64_t len) {
+  m_undefined_bytes.clear();
+  const uint64_t end = offset + len;
+  for (auto [range_begin, range_end] : parent.m_undefined_bytes) {
+    const uint64_t begin = std::max(range_begin, offset);
+    const uint64_t clipped_end = std::min(range_end, end);
+    if (begin < clipped_end)
+      m_undefined_bytes.emplace_back(begin - offset, clipped_end - offset);
+  }
+}
+
+bool Value::HasUndefinedBytes(uint64_t offset, uint64_t len) const {
+  const uint64_t end = offset + len;
+  return llvm::any_of(m_undefined_bytes, [&](const auto &range) {
+    return range.first < end && offset < range.second;
+  });
+}
+
+bool Value::AreAllBytesUndefined(uint64_t offset, uint64_t len) const {
+  if (len == 0)
+    return false;
+  // The ranges are merged, so all bytes are unknown only if one range covers
+  // them.
+  const uint64_t end = offset + len;
+  return llvm::any_of(m_undefined_bytes, [&](const auto &range) {
+    return range.first <= offset && end <= range.second;
+  });
 }
 
 bool Value::ValueOf(ExecutionContext *exe_ctx) {
