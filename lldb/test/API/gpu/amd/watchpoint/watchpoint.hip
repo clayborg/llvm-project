@@ -15,6 +15,12 @@ __device__ int g_a = 0;
 __device__ int g_b = 0;
 
 __global__ void watch_kernel(int *buf) {
+  // Memory that GPU watchpoints can't watch: private memory, local memory, and
+  // the same memory through generic pointers.
+  int lane = threadIdx.x;
+  __shared__ int s_val;
+  [[maybe_unused]] int *p_lane = &lane;
+  [[maybe_unused]] int *p_shared = &s_val;
   if (threadIdx.x == 0) {
     buf[WRITTEN] = 10; // break here
     atomicAdd(&g_counter, 1);

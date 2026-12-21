@@ -519,6 +519,24 @@ Status ProcessAMDGPU::SetWatchpoint(lldb::addr_t addr, size_t size,
         "a watchpoint is already set at 0x%" PRIx64, addr);
   }
 
+  // An amd-dbgapi watchpoint watches global memory, but a Z2 packet carries no
+  // address space. Refuse a range that isn't global memory, such as the offset
+  // of a variable in private or local memory, or a generic address in their
+  // apertures, rather than watch the global memory with that address.
+  std::vector<uint8_t> bytes(size);
+  amd_dbgapi_size_t bytes_read = size;
+  llvm::Error read_err = RunAmdDbgApiCommand([&] {
+    return amd_dbgapi_read_memory(
+        GetDbgApiProcessID(), AMD_DBGAPI_WAVE_NONE, AMD_DBGAPI_LANE_NONE,
+        AMD_DBGAPI_ADDRESS_SPACE_GLOBAL, addr, &bytes_read, bytes.data());
+  });
+  if (read_err || bytes_read != size) {
+    LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), std::move(read_err), "{0}");
+    return Status::FromErrorStringWithFormat("[0x%" PRIx64 ", 0x%" PRIx64
+                                             ") isn't global memory",
+                                             addr, addr + size);
+  }
+
   amd_dbgapi_watchpoint_id_t watchpoint_id;
   if (llvm::Error err = RunAmdDbgApiCommand([&] {
         return amd_dbgapi_set_watchpoint(

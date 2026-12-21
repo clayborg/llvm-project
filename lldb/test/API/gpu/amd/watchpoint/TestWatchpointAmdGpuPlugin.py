@@ -168,6 +168,23 @@ class WatchpointAmdGpuTestCase(AmdGpuTestCaseBase):
         )
         self.assertEqual(watch_a.GetHitCount() + watch_b.GetHitCount(), 1)
 
+    def test_watch_only_global_memory(self):
+        """A GPU watchpoint watches global memory, and a Z2 packet carries only
+        an address, so the plug-in refuses an address that isn't global memory:
+        a variable in private or local memory, or a generic pointer's pointee
+        there. A pointee in global memory works."""
+        self.run_to_first_write()
+        for variable in ["buf", "lane", "s_val", "*p_lane", "*p_shared"]:
+            self.expect(
+                f"watchpoint set variable {variable}",
+                error=True,
+                substrs=["Setting one of the watchpoint resources failed"],
+            )
+        self.expect("watchpoint set variable *buf", substrs=["Watchpoint created"])
+        watchpoint = self.gpu_target.GetWatchpointAtIndex(0)
+        self.continue_gpu_to_watchpoint(watchpoint)
+        self.assertEqual(self.read_int(watchpoint.GetWatchAddress()), 10)
+
     def test_divergent_write(self):
         """A write by one lane of a wave stops the wave before its other lanes
         are active again, so that lane reports the hit."""
