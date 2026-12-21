@@ -70,7 +70,7 @@ class GpuCpuSyncTestCase(AmdGpuTestCaseBase):
 
         # Leave the CPU running. When the host unloads the code object at
         # exit, the wave from the breakpoint stop no longer exists.
-        self.assertEqual(self.cpu_process.GetState(), lldb.eStateRunning)
+        self.assertState(self.cpu_process.GetState(), lldb.eStateRunning)
         self.gpu_target.DeleteAllBreakpoints()
         self.assertSuccess(self.gpu_process.Continue())
         lldbutil.expect_state_changes(

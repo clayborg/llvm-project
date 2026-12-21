@@ -775,32 +775,33 @@ GDBRemoteCommunicationClient::GPUBreakpointHit(
   packet.PutCString("jGPUPluginBreakpointHit:");
   packet.PutAsJSON(args, /*hex_ascii=*/false);
   StringExtractorGDBRemote response;
-  if (auto result = SendPacketAndWaitForResponse(packet.GetString(), response);
-      result == PacketResult::Success) {
-    if (response.IsErrorResponse()) {
-      Debugger::ReportError(response.GetStatus().AsCString());
-      return std::nullopt;
-    }
-    if (llvm::Expected<GPUPluginBreakpointHitResponse> info =
-            llvm::json::parse<GPUPluginBreakpointHitResponse>(
-                response.Peek(), "GPUPluginBreakpointHitResponse")) {
-      return *info;
-    } else {
-      // We don't show JSON parsing errors to the user because they won't
-      // make sense to them.
-      llvm::consumeError(info.takeError());
-      Debugger::ReportError(llvm::formatv("malformed jGPUPluginBreakpointHit "
-                                          "response packet. {0}",
-                                          response.GetStringRef()));
-    }
-  } else {
+  PacketResult result =
+      SendPacketAndWaitForResponse(packet.GetString(), response);
+  if (result != PacketResult::Success) {
     Debugger::ReportError(
         llvm::formatv("Failed to report breakpoint hit to GPU plug-in '{0}' "
                       "(jGPUPluginBreakpointHit, {1})",
                       args.plugin_name, result));
+    return std::nullopt;
+  }
+  if (response.IsErrorResponse()) {
+    Debugger::ReportError(response.GetStatus().AsCString());
+    return std::nullopt;
   }
 
-  return std::nullopt;
+  llvm::Expected<GPUPluginBreakpointHitResponse> info =
+      llvm::json::parse<GPUPluginBreakpointHitResponse>(
+          response.Peek(), "GPUPluginBreakpointHitResponse");
+  if (!info) {
+    // We don't show JSON parsing errors to the user because they won't
+    // make sense to them.
+    llvm::consumeError(info.takeError());
+    Debugger::ReportError(
+        llvm::formatv("malformed jGPUPluginBreakpointHit response packet. {0}",
+                      response.GetStringRef()));
+    return std::nullopt;
+  }
+  return std::move(*info);
 }
 
 std::optional<GPUDynamicLoaderResponse>

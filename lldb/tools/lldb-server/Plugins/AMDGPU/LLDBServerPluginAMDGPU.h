@@ -18,6 +18,7 @@
 #include "ProcessAMDGPU.h"
 #include "llvm/ADT/StringRef.h"
 #include <amd-dbgapi/amd-dbgapi.h>
+#include <optional>
 
 namespace lldb_private {
 
@@ -59,14 +60,17 @@ public:
   GPUActions GetInitializeActions() override;
   std::optional<struct GPUActions> NativeProcessIsStopping() override;
   Status NativeProcessWillResume(lldb::pid_t pid) override;
-  Status FinishLoaderBreakpoint();
-  void GPUStopFailed(Status error);
   void NativeProcessDidExit(const WaitStatus &exit_status) override;
   llvm::Expected<GPUPluginBreakpointHitResponse>
   BreakpointWasHit(GPUPluginBreakpointHitArgs &args) override;
   std::optional<LLDBSettings> GetLLDBSettings() override;
   std::optional<GPUDynamicLoaderResponse>
   GetGPUDynamicLoaderLibraryInfos(const GPUDynamicLoaderArgs &args) override;
+
+  /// Acknowledge any held update and check for permission to resume the host.
+  Status FinishLoaderBreakpoint();
+
+  void GPUStopFailed(Status error);
 
   /// Called by the GPU process once it has detached from the AMD debug
   /// library, which closes the notifier that the plug-in watches.
@@ -98,11 +102,11 @@ public:
   void GpuRuntimeDidLoad();
 
   // TODO: make this private
-  struct GPUInternalBreakpoinInfo {
+  struct GPUInternalBreakpointInfo {
     uint64_t addr;
-    amd_dbgapi_breakpoint_id_t breakpoind_id;
+    amd_dbgapi_breakpoint_id_t breakpoint_id;
   };
-  std::optional<GPUInternalBreakpoinInfo> m_gpu_internal_bp;
+  std::optional<GPUInternalBreakpointInfo> m_gpu_internal_bp;
   // Indicates that we should wait for the GPU internal breakpoint halt
   // stop event before proceeding with further GPU debugging actions.
   // This is required synchronize setting the GPU internal breakpoint before
@@ -123,8 +127,10 @@ private:
   Status HandleAmdDbgApiAttachError(llvm::StringRef error_msg,
                                     amd_dbgapi_status_t status);
 
-  bool HandleGPUInternalBreakpointHit(const GPUInternalBreakpoinInfo &bp);
-  // An enum to control how to process the target event in `process_event_queue`
+  bool HandleGPUInternalBreakpointHit(const GPUInternalBreakpointInfo &bp);
+  bool IsLoaderResumeEvent(amd_dbgapi_event_id_t event_id) const;
+
+  // An enum to control how to process the target event in `ProcessEventQueue`
   // If the boundary is inclusive, the event will be handled and marked as
   // processed. If the boundary is exclusive, the event will not be handled and
   // left as unprocessed. An event is marked as processed by calling
@@ -132,8 +138,8 @@ private:
   // the returned event set by calling `GetLastEventID()`.
   enum EventBoundaryType { ProcessEventInclusive, ProcessEventExclusive };
   AmdDbgApiEventSet
-  process_event_queue(amd_dbgapi_event_kind_t until_event_kind,
-                      EventBoundaryType boundary_type = ProcessEventInclusive);
+  ProcessEventQueue(amd_dbgapi_event_kind_t until_event_kind,
+                    EventBoundaryType event_boundary = ProcessEventInclusive);
   void HandleNotifierDataReady();
   bool ReadyToAttachDebugLibrary();
   bool ReadyToSetGpuLoaderBreakpointByAddress();
@@ -143,7 +149,7 @@ private:
   // still need BREAKPOINT_RESUME before the host may run.
   struct LoaderStop {
     lldb::pid_t pid;
-    amd_dbgapi_event_id_t update;
+    amd_dbgapi_event_id_t update_id;
   };
   std::optional<LoaderStop> m_loader_stop;
 

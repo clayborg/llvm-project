@@ -1766,23 +1766,24 @@ GDBRemoteCommunicationServerLLGS::ResumeProcess(
     return SendErrorResponse(0x37);
   }
 
-  for (auto &plugin : m_plugins) {
-    if (Status error = plugin->NativeProcessWillResume(process.GetID());
-        error.Fail()) {
-      // An E reply to a continue ends the client session. Send just the
-      // diagnostic and the current stop ID. A full stop reply would replay
-      // the original breakpoint and its plug-in actions.
-      StreamGDBRemote response;
-      response.PutCString("T00thread:");
-      AppendThreadIDToResponse(response, process.GetID(),
-                               process.GetCurrentThreadID());
-      response.Printf(";stop_id:%" PRIu32 ";reason:exception;description:",
-                      process.GetStopID());
-      response.PutStringAsRawHex8(
-          llvm::formatv("Cannot resume: {0}", error).str());
-      response.PutChar(';');
-      return SendPacketNoLock(response.GetString());
-    }
+  for (const auto &plugin_up : m_plugins) {
+    Status error = plugin_up->NativeProcessWillResume(process.GetID());
+    if (error.Success())
+      continue;
+
+    // An E reply to a continue ends the client session. Send just the
+    // diagnostic and the current stop ID. A full stop reply would replay
+    // the original breakpoint and its plug-in actions.
+    StreamGDBRemote response;
+    response.PutCString("T00thread:");
+    AppendThreadIDToResponse(response, process.GetID(),
+                             process.GetCurrentThreadID());
+    response.Printf(";stop_id:%" PRIu32 ";reason:exception;description:",
+                    process.GetStopID());
+    response.PutStringAsRawHex8(
+        llvm::formatv("Cannot resume: {0}", error).str());
+    response.PutChar(';');
+    return SendPacketNoLock(response.GetString());
   }
 
   Status error = process.Resume(actions);

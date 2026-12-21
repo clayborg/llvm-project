@@ -33,6 +33,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 using namespace lldb;
@@ -193,18 +194,20 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
 Status ProcessAMDGPU::Halt() {
   if (!IsRunning())
     return Status();
-  auto stopped = AdvanceStopAllWaves();
-  if (!stopped) {
-    LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), stopped.takeError(),
+
+  llvm::Expected<bool> all_waves_stopped = AdvanceStopAllWaves();
+  if (!all_waves_stopped) {
+    LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), all_waves_stopped.takeError(),
                    "Retrying GPU stop: {0}");
-    stopped = AdvanceStopAllWaves();
-    if (!stopped)
-      return Status::FromError(stopped.takeError());
+    all_waves_stopped = AdvanceStopAllWaves();
+    if (!all_waves_stopped)
+      return Status::FromError(all_waves_stopped.takeError());
   }
-  if (*stopped) {
-    UpdateThreads();
-    SetState(eStateStopped, true);
-  }
+  if (!*all_waves_stopped)
+    return Status();
+
+  UpdateThreads();
+  SetState(eStateStopped, true);
   return Status();
 }
 
@@ -620,10 +623,10 @@ ProcessManagerAMDGPU::Attach(
   return llvm::createStringError("Unimplemented function");
 }
 
-bool ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
+bool ProcessAMDGPU::HandleWaveStop(amd_dbgapi_event_id_t event_id) {
   amd_dbgapi_wave_id_t wave_id;
-  auto status = amd_dbgapi_event_get_info(eventId, AMD_DBGAPI_EVENT_INFO_WAVE,
-                                          sizeof(wave_id), &wave_id);
+  amd_dbgapi_status_t status = amd_dbgapi_event_get_info(
+      event_id, AMD_DBGAPI_EVENT_INFO_WAVE, sizeof(wave_id), &wave_id);
   if (status != AMD_DBGAPI_STATUS_SUCCESS) {
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "amd_dbgapi_event_get_info failed: %d",
               status);
@@ -677,7 +680,7 @@ bool ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
               "Wave stopped due to breakpoint at: 0x%" PRIx64
               " with wave id: %" PRIu64 " "
               "event id: %" PRIu64,
-              pc, wave_id.handle, eventId.handle);
+              pc, wave_id.handle, event_id.handle);
   } else {
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Wave stopped due to reason: %d",
               stop_reason);
@@ -704,14 +707,13 @@ bool ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
   return true;
 }
 
-bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
-                                     amd_dbgapi_event_kind_t eventKind) {
-  LLDB_LOGF(GetLog(GDBRLog::Plugin), "handleDebugEvent(%" PRIu64 ", %s)",
-            eventId.handle, AmdDbgApiEventKindToString(eventKind));
-  bool result = true;
+bool ProcessAMDGPU::HandleDebugEvent(amd_dbgapi_event_id_t event_id,
+                                     amd_dbgapi_event_kind_t event_kind) {
+  LLDB_LOGF(GetLog(GDBRLog::Plugin), "HandleDebugEvent(%" PRIu64 ", %s)",
+            event_id.handle, AmdDbgApiEventKindToString(event_kind));
 
   // Handle event kinds
-  switch (eventKind) {
+  switch (event_kind) {
   case AMD_DBGAPI_EVENT_KIND_NONE:
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "No event received");
     break;
@@ -724,33 +726,33 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Wave stop event received");
 
     // Handle wave stop
-    result = handleWaveStop(eventId);
+    bool handled = HandleWaveStop(event_id);
     m_gpu_state = State::GPUStopped;
-    break;
+    return handled;
   }
 
   case AMD_DBGAPI_EVENT_KIND_WAVE_COMMAND_TERMINATED: {
     amd_dbgapi_wave_id_t wave_id;
     amd_dbgapi_status_t status = amd_dbgapi_event_get_info(
-        eventId, AMD_DBGAPI_EVENT_INFO_WAVE, sizeof(wave_id), &wave_id);
-    if (status == AMD_DBGAPI_STATUS_SUCCESS)
-      m_waves_pending_stop.erase(wave_id);
-    else
+        event_id, AMD_DBGAPI_EVENT_INFO_WAVE, sizeof(wave_id), &wave_id);
+    if (status != AMD_DBGAPI_STATUS_SUCCESS)
       return false;
+    m_waves_pending_stop.erase(wave_id);
     break;
   }
 
   case AMD_DBGAPI_EVENT_KIND_RUNTIME: {
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Runtime event received.");
     // Get runtime state for the event
-    amd_dbgapi_runtime_state_t runtimeState = AMD_DBGAPI_RUNTIME_STATE_UNLOADED;
+    amd_dbgapi_runtime_state_t runtime_state =
+        AMD_DBGAPI_RUNTIME_STATE_UNLOADED;
     amd_dbgapi_status_t status =
-        amd_dbgapi_event_get_info(eventId, AMD_DBGAPI_EVENT_INFO_RUNTIME_STATE,
-                                  sizeof(runtimeState), &runtimeState);
+        amd_dbgapi_event_get_info(event_id, AMD_DBGAPI_EVENT_INFO_RUNTIME_STATE,
+                                  sizeof(runtime_state), &runtime_state);
 
     if (status == AMD_DBGAPI_STATUS_SUCCESS) {
       // Handle different runtime states
-      switch (runtimeState) {
+      switch (runtime_state) {
       case AMD_DBGAPI_RUNTIME_STATE_LOADED_SUCCESS:
         LLDB_LOGF(GetLog(GDBRLog::Plugin), "Runtime loaded successfully");
         m_debugger->GpuRuntimeDidLoad();
@@ -780,18 +782,16 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     break;
   }
 
-  case AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED: {
+  case AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED:
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Code object event received");
-    result = UpdateCodeObjectList();
-    break;
-  }
+    return UpdateCodeObjectList();
 
   default:
-    LLDB_LOGF(GetLog(GDBRLog::Plugin), "Unknown event kind: %d", eventKind);
+    LLDB_LOGF(GetLog(GDBRLog::Plugin), "Unknown event kind: %d", event_kind);
     break;
   }
 
-  return result;
+  return true;
 }
 
 bool ProcessAMDGPU::UpdateCodeObjectList() {
