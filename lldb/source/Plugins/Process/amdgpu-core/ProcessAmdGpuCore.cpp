@@ -696,8 +696,7 @@ llvm::Error ProcessAmdGpuCore::LoadModules() {
 }
 
 StructuredData::ObjectSP ProcessAmdGpuCore::GetKernelInfos() {
-  auto info =
-      amdgpu::GetKernelInfos(m_gpu_pid, s_dbgapi_callbacks.deallocate_memory);
+  auto info = amdgpu::GetKernelInfos(m_gpu_pid);
   // A core thread represents a wave. Only the selected wave needs a mapping.
   if (ThreadSP thread = GetThreadList().GetSelectedThread()) {
     auto wave = static_cast<ThreadAMDGPU *>(thread.get())->GetWaveId();

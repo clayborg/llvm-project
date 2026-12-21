@@ -244,8 +244,7 @@ Status ProcessAMDGPU::Interrupt() {
 Status ProcessAMDGPU::Kill() { return Status(); }
 
 std::optional<llvm::json::Value> ProcessAMDGPU::GetKernelInfos() {
-  auto info = amdgpu::GetKernelInfos(
-      GetDbgApiProcessID(), LLDBServerPluginAMDGPU::FreeDbgApiClientMemory);
+  auto info = amdgpu::GetKernelInfos(GetDbgApiProcessID());
   // Map the client's selected lane to its queue without a request per lane.
   llvm::json::Object wave_queues;
   for (const auto &[id, wave] : m_waves)

@@ -27,6 +27,7 @@
 #include "lldb/Interpreter/OptionGroupPythonClassWithDict.h"
 #include "lldb/Interpreter/Options.h"
 #include "lldb/Symbol/SaveCoreOptions.h"
+#include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Target/Platform.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Target/StopInfo.h"
@@ -1955,6 +1956,17 @@ FindGPUKernelWithID(StructuredData::Array &kernel_infos, uint64_t kernel_id) {
 static void DumpGPUKernel(const FormatEntity::Entry &format_entry,
                           const StructuredData::ObjectSP &kernel,
                           const ExecutionContext &exe_ctx, Stream &strm) {
+  // A stub without symbols can send the kernel's load address as "entry".
+  // Show the function at that address as the kernel name.
+  addr_t entry;
+  Address addr;
+  SymbolContext sc;
+  StructuredData::Dictionary *dict = kernel->GetAsDictionary();
+  if (dict && dict->GetValueForKeyAsInteger("entry", entry) &&
+      exe_ctx.GetTargetRef().ResolveLoadAddress(entry, addr) &&
+      addr.ResolveFunctionScope(sc))
+    if (ConstString name = sc.GetFunctionName())
+      dict->AddStringItem("name", name.GetStringRef());
   StreamString kernel_strm;
   // Print whatever the format string managed to produce even if some of the
   // values it asked for are missing from this kernel.

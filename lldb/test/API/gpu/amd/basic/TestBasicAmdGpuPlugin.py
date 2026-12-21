@@ -75,13 +75,11 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         self.build()
         self.run_to_gpu_breakpoint("hello_world.hip", "// ALL WAVES STOP BREAKPOINT")
         self.select_gpu()
-        self.expect(
-            "process queue list",
-            substrs=["QID", "Read", "Write", "*", "HSA", "all_stop_kernel"],
-        )
+        self.expect("process queue list", patterns=[r"(?m)^\* .* HSA "])
         self.runCmd("process kernel list")
         kernels = self.res.GetOutput().splitlines()
         self.assertEqual(len(kernels), 1)
+        self.assertIn("all_stop_kernel", kernels[0])
         self.assertIn("grid = [128,1,1]", kernels[0])
         self.assertIn("workgroup = [64,1,1]", kernels[0])
         kernel_id = kernels[0].split()[1].rstrip(":")

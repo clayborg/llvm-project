@@ -12,7 +12,6 @@
 #include "lldb/Utility/AmdDbgApiUtils.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 
@@ -53,18 +52,15 @@ inline llvm::json::Object GetQueueInfo(amd_dbgapi_queue_id_t queue) {
     info["address"] = llvm::formatv("{0:x}", address).str();
   if (get(AMD_DBGAPI_QUEUE_INFO_SIZE, size))
     info["size"] = size;
-  if (get(AMD_DBGAPI_QUEUE_INFO_TYPE, type)) {
+  if (get(AMD_DBGAPI_QUEUE_INFO_TYPE, type))
     info["type"] = GetQueueTypeName(type);
-    if (type == AMD_DBGAPI_OS_QUEUE_TYPE_HSA_AQL) {
-      // Request just the indices, without copying the packets.
-      amd_dbgapi_os_queue_packet_id_t read, write;
-      size_t bytes;
-      if (amd_dbgapi_queue_packet_list(queue, &read, &write, &bytes, nullptr) ==
-          AMD_DBGAPI_STATUS_SUCCESS) {
-        info["read"] = read;
-        info["write"] = write;
-      }
-    }
+  // Only AQL queues have packet indices. Request them without the packets.
+  amd_dbgapi_os_queue_packet_id_t read, write;
+  size_t bytes;
+  if (amd_dbgapi_queue_packet_list(queue, &read, &write, &bytes, nullptr) ==
+      AMD_DBGAPI_STATUS_SUCCESS) {
+    info["read"] = read;
+    info["write"] = write;
   }
   return info;
 }
@@ -123,46 +119,33 @@ inline llvm::json::Object GetDispatchInfo(amd_dbgapi_dispatch_id_t dispatch) {
 
 // Match the jGPUGetKernelInfos response in both the live and core plug-ins.
 // Return an empty array for a supported query with no active dispatches.
-inline llvm::json::Object GetKernelInfos(amd_dbgapi_process_id_t process,
-                                         void (*deallocate)(void *)) {
+inline llvm::json::Object GetKernelInfos(amd_dbgapi_process_id_t process) {
   llvm::json::Object result;
   // Queue enumeration is independent of dispatches so idle queues are visible.
   size_t count = 0;
   amd_dbgapi_queue_id_t *queues = nullptr;
   amd_dbgapi_dispatch_id_t *dispatches = nullptr;
-  auto cleanup = llvm::make_scope_exit([&] {
-    if (queues)
-      deallocate(queues);
-    if (dispatches)
-      deallocate(dispatches);
-  });
   auto by_id = [](auto a, auto b) { return a.handle < b.handle; };
-  auto status =
-      amd_dbgapi_process_queue_list(process, &count, &queues, nullptr);
-  if (status == AMD_DBGAPI_STATUS_SUCCESS) {
+  if (amd_dbgapi_process_queue_list(process, &count, &queues, nullptr) ==
+      AMD_DBGAPI_STATUS_SUCCESS) {
     llvm::json::Array entries;
     llvm::MutableArrayRef<amd_dbgapi_queue_id_t> ids(queues, count);
     llvm::sort(ids, by_id);
     for (auto id : ids)
       entries.push_back(GetQueueInfo(id));
+    free(queues);
     result["amd_queues"] = std::move(entries);
-  } else {
-    result["queue_error"] = AmdDbgApiStatusToString(status);
-    if (status == AMD_DBGAPI_STATUS_FATAL)
-      return result;
   }
 
-  status =
-      amd_dbgapi_process_dispatch_list(process, &count, &dispatches, nullptr);
-  if (status != AMD_DBGAPI_STATUS_SUCCESS) {
-    result["dispatch_error"] = AmdDbgApiStatusToString(status);
+  if (amd_dbgapi_process_dispatch_list(process, &count, &dispatches, nullptr) !=
+      AMD_DBGAPI_STATUS_SUCCESS)
     return result;
-  }
   llvm::json::Array kernels;
   llvm::MutableArrayRef<amd_dbgapi_dispatch_id_t> ids(dispatches, count);
   llvm::sort(ids, by_id);
   for (auto id : ids)
     kernels.push_back(GetDispatchInfo(id));
+  free(dispatches);
   result["kernel_infos"] = std::move(kernels);
   static constexpr llvm::StringLiteral summary =
       "kernel ${kernel.info.id}: ${kernel.info.name}"
