@@ -55,6 +55,8 @@ public:
 
   amd_dbgapi_wave_id_t GetWaveID() { return m_wave_id; }
 
+  amd_dbgapi_queue_id_t GetQueueID() const { return m_wave_info.queue_id; }
+
   lldb::tid_t GetPreferredLaneThreadID() const {
     return m_preferred_lane_thread_id;
   }

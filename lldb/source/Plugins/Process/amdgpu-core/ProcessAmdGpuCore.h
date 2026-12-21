@@ -57,6 +57,8 @@ public:
 
   llvm::Error LoadModules() override;
 
+  lldb_private::StructuredData::ObjectSP GetKernelInfos() override;
+
   // PluginInterface protocol
   llvm::StringRef GetPluginName() override { return GetPluginNameStatic(); }
 

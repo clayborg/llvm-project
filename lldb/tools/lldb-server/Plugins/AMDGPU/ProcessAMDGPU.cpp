@@ -12,6 +12,7 @@
 #include "ThreadAMDGPU.h"
 
 #include "LLDBServerPluginAMDGPU.h"
+#include "Plugins/Process/amdgpu-core/AmdGpuKernelInfo.h"
 #include "Plugins/Process/gdb-remote/ProcessGDBRemoteLog.h"
 #include "lldb/Host/ProcessLaunchInfo.h"
 #include "lldb/Utility/AmdGpuAddressSpaces.h"
@@ -241,6 +242,17 @@ Status ProcessAMDGPU::Interrupt() {
 }
 
 Status ProcessAMDGPU::Kill() { return Status(); }
+
+std::optional<llvm::json::Value> ProcessAMDGPU::GetKernelInfos() {
+  auto info = amdgpu::GetKernelInfos(
+      GetDbgApiProcessID(), LLDBServerPluginAMDGPU::FreeDbgApiClientMemory);
+  // Map the client's selected lane to its queue without a request per lane.
+  llvm::json::Object wave_queues;
+  for (const auto &[id, wave] : m_waves)
+    wave_queues[std::to_string(id.handle)] = wave->GetQueueID().handle;
+  info["amd_wave_queues"] = std::move(wave_queues);
+  return info;
+}
 
 Status ProcessAMDGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
                                  size_t size, size_t &bytes_read) {
