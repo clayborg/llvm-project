@@ -433,6 +433,8 @@ protected:
 
   bool ParsePythonTargetDefinition(const FileSpec &target_definition_fspec);
 
+  bool GetProcessInfo(ProcessInstanceInfo &info) override;
+
   DataExtractor GetAuxvData() override;
 
   StructuredData::ObjectSP GetExtendedInfoForThread(lldb::tid_t tid);

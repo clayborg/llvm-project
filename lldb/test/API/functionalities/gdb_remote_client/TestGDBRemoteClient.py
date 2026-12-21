@@ -38,6 +38,29 @@ class TestGDBRemoteClient(GDBRemoteTestBase):
         process = self.connect(target)
         self.assertPacketLogReceived(["qProcessInfo", "qfThreadInfo"])
 
+    @skipIfRemote
+    @skipUnlessPlatform(["linux"])
+    def test_process_info_from_server(self):
+        """The inferior's PID belongs to the server, even on the host platform."""
+        target = self.dbg.CreateTarget("")
+        triple = self.dbg.GetSelectedPlatform().GetTriple().encode().hex()
+
+        class Responder(MockGDBServerResponder):
+            def qProcessInfo(self):
+                return f"pid:2a;triple:{triple};"
+
+            def other(self, packet):
+                if packet == "qProcessInfoPID:42":
+                    return "pid:42;uid:12345;"
+                return super().other(packet)
+
+        self.server.responder = Responder()
+        process = self.connect(target)
+        info = process.GetProcessInfo()
+        self.assertPacketLogReceived(["qProcessInfoPID:42"])
+        self.assertEqual(info.GetProcessID(), 42)
+        self.assertEqual(info.GetUserID(), 12345)
+
     def test_attach_fail(self):
         error_msg = "mock-error-msg"
 

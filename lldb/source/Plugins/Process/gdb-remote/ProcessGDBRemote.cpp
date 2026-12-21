@@ -4944,6 +4944,18 @@ Status ProcessGDBRemote::SendEventData(const char *data) {
   return error;
 }
 
+bool ProcessGDBRemote::GetProcessInfo(ProcessInstanceInfo &info) {
+  // A direct gdb-remote connection may use the host platform even when the
+  // inferior is on another machine. Never look up its PID on the debugger's
+  // host in that case.
+  PlatformSP platform = GetTarget().GetPlatform();
+  if (m_debugserver_pid == LLDB_INVALID_PROCESS_ID && platform &&
+      platform->IsHost() &&
+      GetTarget().GetArchitecture().GetTriple().isOSLinux())
+    return m_gdb_comm.GetProcessInfo(GetID(), info);
+  return Process::GetProcessInfo(info);
+}
+
 DataExtractor ProcessGDBRemote::GetAuxvData() {
   DataBufferSP buf;
   if (m_gdb_comm.GetQXferAuxvReadSupported()) {
