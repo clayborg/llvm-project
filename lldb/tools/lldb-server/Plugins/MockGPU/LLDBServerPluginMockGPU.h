@@ -84,6 +84,7 @@ public:
   GPUActions GetInitializeActions() override;
   std::optional<LLDBSettings> GetLLDBSettings() override;
   std::optional<struct GPUActions> NativeProcessIsStopping() override;
+  Status NativeProcessWillResume(lldb::pid_t pid) override;
   void NativeProcessDidExit(const WaitStatus &exit_status) override;
   llvm::Expected<GPUPluginBreakpointHitResponse>
   BreakpointWasHit(GPUPluginBreakpointHitArgs &args) override;
@@ -95,6 +96,8 @@ public:
   SetRequestedSymbols(const std::vector<SymbolValue> &symbols) override;
 
 private:
+  bool m_refuse_next_resume = false;
+
   ProcessMockGPU *GetGPUProcess() const;
   std::optional<GPUPluginConnectionInfo> CreateConnection();
   void CloseFDs();

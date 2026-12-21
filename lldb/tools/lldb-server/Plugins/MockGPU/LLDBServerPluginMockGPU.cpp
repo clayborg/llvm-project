@@ -198,6 +198,13 @@ std::optional<GPUActions> LLDBServerPluginMockGPU::NativeProcessIsStopping() {
   return std::nullopt;
 }
 
+Status LLDBServerPluginMockGPU::NativeProcessWillResume(lldb::pid_t pid) {
+  if (!m_refuse_next_resume)
+    return Status();
+  m_refuse_next_resume = false;
+  return Status::FromErrorString("Mock GPU refused resume");
+}
+
 ProcessMockGPU *LLDBServerPluginMockGPU::GetGPUProcess() const {
   NativeProcessProtocol *process = m_gdb_server->GetCurrentProcess();
   return static_cast<ProcessMockGPU *>(process);
@@ -223,7 +230,10 @@ LLDBServerPluginMockGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
   }
   NativeProcessProtocol *gpu_process = m_gdb_server->GetCurrentProcess();
   GPUPluginBreakpointHitResponse response(GetNewGPUAction());
-  if (bp_identifier == BreakpointIDInitialize) {
+  if (bp_identifier == BreakpointIDFirstStop) {
+    m_refuse_next_resume =
+        std::getenv("LLDB_MOCK_GPU_REFUSE_RESUME") != nullptr;
+  } else if (bp_identifier == BreakpointIDInitialize) {
     if (std::getenv("LLDB_MOCK_GPU_FAIL_INITIALIZATION"))
       return llvm::createStringError("Mock GPU initialization failed");
     response.disable_bp = true;

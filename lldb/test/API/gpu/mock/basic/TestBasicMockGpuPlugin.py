@@ -142,6 +142,54 @@ class BasicMockGpuTestCase(GpuTestCaseBase):
         self.assertState(self.cpu_process.GetState(), lldb.eStateExited)
         self.assertEqual(self.cpu_process.GetExitStatus(), 0)
 
+    def test_resume_refusal(self):
+        """Report the refusal once without replaying the plug-in breakpoint."""
+        self.set_plugin_env("LLDB_MOCK_GPU_REFUSE_RESUME", "1")
+        self.build()
+        target = self.createTestTarget()
+        process = target.LaunchSimple(None, None, self.get_process_working_directory())
+        self.assertState(process.GetState(), lldb.eStateStopped)
+        thread = process.GetSelectedThread()
+        self.assertStopReason(thread.GetStopReason(), lldb.eStopReasonException)
+        self.assertIn(
+            "Cannot resume: Mock GPU refused resume", thread.GetStopDescription(100)
+        )
+        self.assertIn("gpu_first_stop", thread.GetFrameAtIndex(0).GetFunctionName())
+
+        self.assertSuccess(process.Continue())
+        self.assertState(process.GetState(), lldb.eStateExited)
+        self.assertEqual(process.GetExitStatus(), 0)
+
+    def test_resume_refusal_non_stop(self):
+        """A non-stop resume gets an immediate error reply on refusal."""
+        self.set_plugin_env("LLDB_MOCK_GPU_REFUSE_RESUME", "1")
+        self.build()
+        target = self.createTestTarget()
+        # Stop at the same address as the plug-in, before its auto-continue.
+        function = target.FindFunctions("gpu_first_stop")[0].GetFunction()
+        target.BreakpointCreateBySBAddress(function.GetStartAddress())
+        process = target.LaunchSimple(None, None, self.get_process_working_directory())
+        self.assertState(process.GetState(), lldb.eStateStopped)
+        self.assertStopReason(
+            process.GetSelectedThread().GetStopReason(), lldb.eStopReasonBreakpoint
+        )
+
+        self.expect("process plugin packet send 'QNonStop:1'", substrs=["response: OK"])
+        try:
+            message = b"Mock GPU refused resume".hex()
+            self.expect(
+                "process plugin packet send 'vCont;c'",
+                substrs=[f"response: Eff;{message}"],
+            )
+        finally:
+            self.expect(
+                "process plugin packet send 'QNonStop:0'", substrs=["response: OK"]
+            )
+
+        self.assertSuccess(process.Continue())
+        self.assertState(process.GetState(), lldb.eStateExited)
+        self.assertEqual(process.GetExitStatus(), 0)
+
     def test_initialization_error_resumes_host(self):
         """A failed initialization breakpoint reports the error and lets the host run."""
         self.set_plugin_env("LLDB_MOCK_GPU_FAIL_INITIALIZATION", "1")

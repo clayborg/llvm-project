@@ -188,11 +188,14 @@ protected:
 
   PacketResult SendWResponse(NativeProcessProtocol *process);
 
-  StreamGDBRemote PrepareStopReplyPacketForThread(NativeThreadProtocol &thread);
+  StreamGDBRemote
+  PrepareStopReplyPacketForThread(NativeThreadProtocol &thread,
+                                  const Status *resume_error = nullptr);
 
-  PacketResult SendStopReplyPacketForThread(NativeProcessProtocol &process,
-                                            lldb::tid_t tid,
-                                            bool force_synchronous);
+  PacketResult
+  SendStopReplyPacketForThread(NativeProcessProtocol &process, lldb::tid_t tid,
+                               bool force_synchronous,
+                               const Status *resume_error = nullptr);
 
   PacketResult SendStopReasonForState(NativeProcessProtocol &process,
                                       lldb::StateType process_state,
