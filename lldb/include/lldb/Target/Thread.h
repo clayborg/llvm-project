@@ -411,6 +411,14 @@ public:
     m_stopped_at_unexecuted_bp = LLDB_INVALID_ADDRESS;
   }
 
+  /// Whether the thread stopped at `pc` before hitting the breakpoint there.
+  bool IsStoppedAtUnexecutedBreakpoint(lldb::addr_t pc) const {
+    return pc != LLDB_INVALID_ADDRESS && pc == m_stopped_at_unexecuted_bp;
+  }
+
+  /// Whether the thread is active at a location of `bp` it has yet to hit.
+  bool IsActiveAtUnexecutedBreakpoint(Breakpoint &bp);
+
   /// Whether this Thread already has all the Queue information cached or not
   ///
   /// A Thread may be associated with a libdispatch work Queue at a given
