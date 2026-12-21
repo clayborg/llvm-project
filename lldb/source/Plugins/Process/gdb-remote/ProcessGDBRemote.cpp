@@ -934,12 +934,8 @@ bool ProcessGDBRemote::GPUBreakpointHit(void *baton,
       if (bp_sp)
         bp_sp->SetEnabled(false);
     }
-    should_stop =
-        !response->auto_resume_native ||
-        (response->actions.load_libraries && GetStopOnSharedLibraryEvents());
+    should_stop = !response->auto_resume_native;
     if (Status err = HandleGPUActions(response->actions); err.Fail()) {
-      if (response->actions.load_libraries)
-        should_stop = true;
       Debugger::ReportError(
           llvm::formatv("HandleGPUActions failed. Error: {0}\nActions:\n{1}\n",
                         err.AsCString(), toJSON(response->actions)));
@@ -1048,8 +1044,15 @@ Status ProcessGDBRemote::HandleGPUActions(const GPUActions &gpu_action) {
     DeliverPendingGPUSymbols(GetTarget().GetImages());
   }
 
-  // Module queries on the stopped host connection can run while the GPU
-  // executes. Breakpoint insertion interrupts the GPU if needed.
+  // Any commands below require a GPU process and it needs to have published
+  // its public state as stopped, otherwise the following unwanted behaviors
+  // might occur:
+  //  - if the state is running, then these actions will fail
+  //  - if the public state is not yet stopped, then there might be race
+  //    conditions in which the action triggered by the code below ends up
+  //    using stale information, as the GPU target hasn't finished processing
+  //    its internal metadata. It's worth mentioning that there are multiple
+  //    threads operating on the GPU target.
   if (!(gpu_action.wait_for_gpu_process_to_stop ||
         gpu_action.load_libraries ||
         gpu_action.resume_gpu_process ||

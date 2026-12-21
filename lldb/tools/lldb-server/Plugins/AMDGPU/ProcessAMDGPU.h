@@ -99,11 +99,11 @@ public:
   /// Called when the native process exits to exit the GPU process
   void HandleNativeProcessExit(const WaitStatus &exit_status);
 
-  bool HandleWaveStop(amd_dbgapi_event_id_t event_id);
+  bool handleWaveStop(amd_dbgapi_event_id_t eventId);
 
   /// The caller owns the event and decides when to acknowledge it.
-  bool HandleDebugEvent(amd_dbgapi_event_id_t event_id,
-                        amd_dbgapi_event_kind_t event_kind);
+  bool handleDebugEvent(amd_dbgapi_event_id_t eventId,
+                        amd_dbgapi_event_kind_t eventKind);
 
   /// Read the code object list. Returns false if it can't be read.
   bool UpdateCodeObjectList();

@@ -82,13 +82,9 @@ public:
     return std::nullopt;
   };
 
-  /// Finish work that must follow the client's breakpoint updates and
-  /// precede the native process's first instruction after the stop.
-  /// On error the native process stays stopped. The client receives a
-  /// synthetic exception stop with the error description in all-stop mode
-  /// or an error reply in non-stop mode. Earlier plug-ins' hooks have
-  /// already run and their effects are not rolled back.
-  virtual Status NativeProcessWillResume(lldb::pid_t pid) { return Status(); }
+  /// Called after the client updates breakpoints and immediately before
+  /// lldb-server attempts to resume the native process.
+  virtual void NativeProcessWillResume(lldb::pid_t pid) {}
 
   /// Get the GPU plug-in notified when the native process exits.
   ///

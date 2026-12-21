@@ -59,7 +59,7 @@ public:
   llvm::StringRef GetPluginName() override;
   GPUActions GetInitializeActions() override;
   std::optional<struct GPUActions> NativeProcessIsStopping() override;
-  Status NativeProcessWillResume(lldb::pid_t pid) override;
+  void NativeProcessWillResume(lldb::pid_t pid) override;
   void NativeProcessDidExit(const WaitStatus &exit_status) override;
   llvm::Expected<GPUPluginBreakpointHitResponse>
   BreakpointWasHit(GPUPluginBreakpointHitArgs &args) override;
@@ -67,17 +67,12 @@ public:
   std::optional<GPUDynamicLoaderResponse>
   GetGPUDynamicLoaderLibraryInfos(const GPUDynamicLoaderArgs &args) override;
 
-  /// Acknowledge any held update and check for permission to resume the host.
-  Status FinishLoaderBreakpoint();
-
-  void GPUStopFailed(Status error);
+  /// Complete a pending code object update before host resume or GPU detach.
+  void FinishLoaderBreakpoint();
 
   /// Called by the GPU process once it has detached from the AMD debug
   /// library, which closes the notifier that the plug-in watches.
-  void GpuProcessDidDetach() {
-    m_gpu_event_read_up.reset();
-    m_loader_stop.reset();
-  }
+  void GpuProcessDidDetach() { m_gpu_event_read_up.reset(); }
 
   NativeProcessProtocol *GetNativeProcess() {
     return m_native_process.GetCurrentProcess();
@@ -102,11 +97,11 @@ public:
   void GpuRuntimeDidLoad();
 
   // TODO: make this private
-  struct GPUInternalBreakpointInfo {
+  struct GPUInternalBreakpoinInfo {
     uint64_t addr;
-    amd_dbgapi_breakpoint_id_t breakpoint_id;
+    amd_dbgapi_breakpoint_id_t breakpoind_id;
   };
-  std::optional<GPUInternalBreakpointInfo> m_gpu_internal_bp;
+  std::optional<GPUInternalBreakpoinInfo> m_gpu_internal_bp;
   // Indicates that we should wait for the GPU internal breakpoint halt
   // stop event before proceeding with further GPU debugging actions.
   // This is required synchronize setting the GPU internal breakpoint before
@@ -127,10 +122,8 @@ private:
   Status HandleAmdDbgApiAttachError(llvm::StringRef error_msg,
                                     amd_dbgapi_status_t status);
 
-  bool HandleGPUInternalBreakpointHit(const GPUInternalBreakpointInfo &bp);
-  bool IsLoaderResumeEvent(amd_dbgapi_event_id_t event_id) const;
-
-  // An enum to control how to process the target event in `ProcessEventQueue`
+  bool HandleGPUInternalBreakpointHit(const GPUInternalBreakpoinInfo &bp);
+  // An enum to control how to process the target event in `process_event_queue`
   // If the boundary is inclusive, the event will be handled and marked as
   // processed. If the boundary is exclusive, the event will not be handled and
   // left as unprocessed. An event is marked as processed by calling
@@ -138,25 +131,21 @@ private:
   // the returned event set by calling `GetLastEventID()`.
   enum EventBoundaryType { ProcessEventInclusive, ProcessEventExclusive };
   AmdDbgApiEventSet
-  ProcessEventQueue(amd_dbgapi_event_kind_t until_event_kind,
-                    EventBoundaryType event_boundary = ProcessEventInclusive);
+  process_event_queue(amd_dbgapi_event_kind_t until_event_kind,
+                      EventBoundaryType boundary_type = ProcessEventInclusive);
   void HandleNotifierDataReady();
   bool ReadyToAttachDebugLibrary();
   bool ReadyToSetGpuLoaderBreakpointByAddress();
   ProcessAMDGPU *GetGPUProcess() const;
 
-  // ROCr serializes loader updates. After acknowledging the update we
-  // still need BREAKPOINT_RESUME before the host may run.
+  // ROCr serializes changes to the code object list.
   struct LoaderStop {
-    enum State { AwaitingHit, UpdateHeld, AwaitingResume, Failed };
-
     lldb::pid_t pid;
-    amd_dbgapi_event_id_t update_id = AMD_DBGAPI_EVENT_NONE;
-    State state = AwaitingHit;
+    amd_dbgapi_event_id_t update_id;
   };
   std::optional<LoaderStop> m_loader_stop;
 
-  Status m_gpu_stop_error;
+  Status m_main_loop_status;
   MainLoopBase::ReadHandleUP m_gpu_event_read_up;
   std::vector<MainLoopBase::ReadHandleUP> m_read_handles;
   std::unique_ptr<TCPSocket> m_listen_socket; // Keep socket alive for main_loop

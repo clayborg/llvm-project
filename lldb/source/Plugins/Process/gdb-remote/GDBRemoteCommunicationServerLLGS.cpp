@@ -917,9 +917,9 @@ GetJSONThreadsInfo(NativeProcessProtocol &process, bool abridged) {
   return threads_array;
 }
 
-StreamGDBRemote
+StreamGDBRemote 
 GDBRemoteCommunicationServerLLGS::PrepareStopReplyPacketForThread(
-    NativeThreadProtocol &thread, const Status *resume_error) {
+    NativeThreadProtocol &thread) {
   Log *log = GetLog(LLDBLog::Process | LLDBLog::Thread);
 
   NativeProcessProtocol &process = thread.GetProcess();
@@ -929,15 +929,10 @@ GDBRemoteCommunicationServerLLGS::PrepareStopReplyPacketForThread(
 
   // Grab the reason this thread stopped.
   StreamGDBRemote response;
-  ThreadStopInfo tid_stop_info{};
+  struct ThreadStopInfo tid_stop_info;
   std::string description;
-  if (resume_error) {
-    // Replaying the previous breakpoint could trigger another auto-continue.
-    tid_stop_info.reason = eStopReasonException;
-    description = llvm::formatv("Cannot resume: {0}", *resume_error).str();
-  } else if (!thread.GetStopReason(tid_stop_info, description)) {
+  if (!thread.GetStopReason(tid_stop_info, description))
     return response;
-  }
   const bool interrupt_stop = ApplyInterruptStopReason(process, tid_stop_info);
 
   // FIXME implement register handling for exec'd inferiors.
@@ -976,7 +971,7 @@ GDBRemoteCommunicationServerLLGS::PrepareStopReplyPacketForThread(
   // the client needs it to decide whether to stop.
   bool listed_resumed_thread = false;
   for (NativeThreadProtocol &listed_thread : process.Threads()) {
-    if (resume_error || !listed_thread.GetImplicitlyResumed())
+    if (!listed_thread.GetImplicitlyResumed())
       continue;
     response.PutCString(listed_resumed_thread ? ","
                                               : "implicitly_resumed_threads:");
@@ -1027,7 +1022,7 @@ GDBRemoteCommunicationServerLLGS::PrepareStopReplyPacketForThread(
     // is hex ascii JSON that contains the thread IDs thread stop info only for
     // threads that have stop reasons. Only send this if we have more than one
     // thread otherwise this packet has all the info it needs.
-    if (thread_num > 1 && !resume_error) {
+    if (thread_num > 1) {
       const bool threads_with_valid_stop_info_only = true;
       llvm::Expected<json::Array> threads_info = GetJSONThreadsInfo(
           *m_current_process, threads_with_valid_stop_info_only);
@@ -1154,24 +1149,18 @@ GDBRemoteCommunicationServerLLGS::PrepareStopReplyPacketForThread(
 
 GDBRemoteCommunication::PacketResult
 GDBRemoteCommunicationServerLLGS::SendStopReplyPacketForThread(
-    NativeProcessProtocol &process, lldb::tid_t tid, bool force_synchronous,
-    const Status *resume_error) {
+    NativeProcessProtocol &process, lldb::tid_t tid, bool force_synchronous) {
   // Ensure we can get info on the given thread.
   NativeThreadProtocol *thread = process.GetThreadByID(tid);
   if (!thread)
     return SendErrorResponse(51);
 
-  StreamGDBRemote response =
-      PrepareStopReplyPacketForThread(*thread, resume_error);
+  StreamGDBRemote response = PrepareStopReplyPacketForThread(*thread);
   if (response.Empty())
     return SendErrorResponse(42);
 
   // Append the lldb-server stop ID so we can use that in LLDB if needed.
   response.Printf("stop_id:%" PRIu32 ";", process.GetStopID());
-
-  // A refused resume did not cause a new stop. Don't run the stop hooks again.
-  if (resume_error)
-    return SendPacketNoLock(response.GetString());
 
   // Check if any GPU plug-ins have GPUActions to report in a CPU stop reply
   // packet.
@@ -1777,18 +1766,8 @@ GDBRemoteCommunicationServerLLGS::ResumeProcess(
     return SendErrorResponse(0x37);
   }
 
-  for (const auto &plugin_up : m_plugins) {
-    Status error = plugin_up->NativeProcessWillResume(process.GetID());
-    if (error.Success())
-      continue;
-
-    // In all-stop mode LLDB expects a stop reply and treats an E reply as
-    // a lost connection. Non-stop mode expects an immediate OK or E.
-    if (m_non_stop)
-      return SendErrorResponse(error);
-    return SendStopReplyPacketForThread(process, process.GetCurrentThreadID(),
-                                        /*force_synchronous=*/true, &error);
-  }
+  for (const auto &plugin_up : m_plugins)
+    plugin_up->NativeProcessWillResume(process.GetID());
 
   Status error = process.Resume(actions);
   if (error.Fail()) {
