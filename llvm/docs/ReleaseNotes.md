@@ -205,6 +205,12 @@ Changes to the LLVM tools
 Changes to LLDB
 ---------------------------------
 
+* On x86-64 Linux targets, use `process save-core --plugin-name=elf` or
+  `SBSaveCoreOptions::SetPluginName("elf")` to save a full ELF core.
+  Minidump remains the default format. The ELF writer includes every
+  thread and mapping, fills unreadable pages with zeros, and rejects
+  partial saves. It supports x87, SSE and AVX register state. AVX-512,
+  opmask and PKRU state are omitted.
 * LLDB can now set breakpoints, show backtraces, and display variables when
   debugging Wasm with supported runtimes (WAMR and V8).
 * LLDB no longer stops processes by default when receiving SIGWINCH signals 

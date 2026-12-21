@@ -12,12 +12,13 @@ when generating a core file. It extends the existing SaveCoreStyle option.
 
 * eSaveCoreCustomOnly Custom defers entirely to the SBSaveCoreOptions object and will only save what is specified. Picking custom and specifying nothing will result in an error being returned.
 
-Note that currently ELF Core files are not supported."
+Use SetPluginName('elf') to save a full ELF core on x86-64 Linux.
+The ELF writer requires all threads and mappings."
 ) lldb::SBSaveCoreOptions;
 
 %feature("docstring", "
     Set the plugin name to save a Core file with. Only plugins registered with Plugin manager will be accepted
-    Examples are Minidump and Mach-O."
+    Valid names include 'minidump', 'mach-o' and 'elf'."
 ) lldb::SBSaveCoreOptions::SetPluginName;
 
 %feature("docstring", "

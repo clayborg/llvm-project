@@ -374,7 +374,7 @@ public:
   /// \param[in] file_name - The name of the file to save the core file to.
   ///
   /// \param[in] flavor - Specify the flavor of a core file plug-in to save.
-  /// Currently supported flavors include "mach-o" and "minidump"
+  /// Currently supported flavors include "mach-o", "minidump" and "elf".
   ///
   /// \param[in] core_style - Specify the style of a core file to save.
   lldb::SBError SaveCore(const char *file_name, const char *flavor,
