@@ -20,6 +20,7 @@
 #include "lldb/Utility/AmdDbgApiUtils.h"
 #include "lldb/Utility/AmdGpuAddressSpaces.h"
 #include "lldb/Utility/AmdGpuCoreUtils.h"
+#include "lldb/Utility/AmdGpuKernelInfo.h"
 #include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/DataExtractor.h"
 #include "lldb/Utility/LLDBLog.h"
@@ -27,7 +28,6 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/Threading.h"
 
-#include "AmdGpuKernelInfo.h"
 #include "ProcessAmdGpuCore.h"
 #include "ThreadAMDGPU.h"
 

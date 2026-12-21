@@ -6,8 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef LLDB_SOURCE_PLUGINS_PROCESS_AMDGPU_CORE_AMDGPUKERNELINFO_H
-#define LLDB_SOURCE_PLUGINS_PROCESS_AMDGPU_CORE_AMDGPUKERNELINFO_H
+#ifndef LLDB_UTILITY_AMDGPUKERNELINFO_H
+#define LLDB_UTILITY_AMDGPUKERNELINFO_H
 
 #include "lldb/Utility/AmdDbgApiUtils.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -185,4 +185,4 @@ inline llvm::json::Object GetKernelInfos(amd_dbgapi_process_id_t process,
 }
 } // namespace lldb_private::amdgpu
 
-#endif // LLDB_SOURCE_PLUGINS_PROCESS_AMDGPU_CORE_AMDGPUKERNELINFO_H
+#endif // LLDB_UTILITY_AMDGPUKERNELINFO_H

@@ -12,11 +12,11 @@
 #include "ThreadAMDGPU.h"
 
 #include "LLDBServerPluginAMDGPU.h"
-#include "Plugins/Process/amdgpu-core/AmdGpuKernelInfo.h"
 #include "Plugins/Process/gdb-remote/ProcessGDBRemoteLog.h"
 #include "lldb/Host/ProcessLaunchInfo.h"
 #include "lldb/Utility/AmdGpuAddressSpaces.h"
 #include "lldb/Utility/AmdGpuCoreUtils.h"
+#include "lldb/Utility/AmdGpuKernelInfo.h"
 #include "lldb/Utility/Log.h"
 #include "lldb/Utility/ProcessInfo.h"
 #include "lldb/Utility/State.h"
