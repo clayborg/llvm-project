@@ -60,8 +60,11 @@ bool ObjectContainerClangOffloadBundle::MagicBytesMatch(
   case llvm::file_magic::elf_relocatable:
   case llvm::file_magic::elf_executable:
   case llvm::file_magic::elf_shared_object:
-  case llvm::file_magic::elf_core:
     return true;
+  case llvm::file_magic::elf_core:
+    // Core files describe memory mappings. Probing for offload sections
+    // would read the entire file, including potentially huge sparse holes.
+    return false;
   default:
     return false;
   }
