@@ -10,6 +10,7 @@
 
 #include "lldb/Breakpoint/Breakpoint.h"
 #include "lldb/Symbol/SymbolContextScope.h"
+#include "lldb/Target/ABI.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
 #include "lldb/Target/StopInfo.h"
@@ -30,8 +31,7 @@ ThreadPlanStepUntil::ThreadPlanStepUntil(Thread &thread,
     : ThreadPlan(ThreadPlan::eKindStepUntil, "Step until", thread,
                  eVoteNoOpinion, eVoteNoOpinion),
       m_step_from_insn(LLDB_INVALID_ADDRESS),
-      m_return_bp_id(LLDB_INVALID_BREAK_ID),
-      m_return_addr(LLDB_INVALID_ADDRESS), m_stepped_out(false),
+      m_return_bp_id(LLDB_INVALID_BREAK_ID), m_stepped_out(false),
       m_should_stop(false), m_ran_analyze(false), m_explains_stop(false),
       m_until_points(), m_stop_others(stop_others) {
   // Stash away our "until" addresses:
@@ -44,36 +44,51 @@ ThreadPlanStepUntil::ThreadPlanStepUntil(Thread &thread,
     // Find the return address and set a breakpoint there:
     // FIXME - can we do this more securely if we know first_insn?
 
+    std::vector<addr_t> exits;
     StackFrameSP return_frame_sp(thread.GetStackFrameAtIndex(frame_idx + 1));
     if (return_frame_sp) {
       // TODO: add inline functionality
-      m_return_addr = return_frame_sp->GetStackID().GetPC();
+      m_return_stack_id = return_frame_sp->GetStackID();
       Breakpoint *return_bp =
-          target_sp->CreateBreakpoint(m_return_addr, true, false).get();
+          target_sp->CreateBreakpoint(m_return_stack_id.GetPC(), true, false)
+              .get();
 
       if (return_bp != nullptr) {
         if (return_bp->IsHardware() && !return_bp->HasResolvedLocations())
           m_could_not_resolve_hw_bp = true;
         return_bp->SetThreadID(m_tid);
+        if (ABISP abi_sp = m_process.GetABI())
+          return_bp->SetAllowInactiveLane(abi_sp->ReturnsAffectInactiveLanes());
         m_return_bp_id = return_bp->GetID();
         return_bp->SetBreakpointKind("until-return-backstop");
       }
+    } else if (ABISP abi_sp = m_process.GetABI()) {
+      exits = abi_sp->GetFrameExitAddresses(*frame_sp);
+      m_has_exit_points = !exits.empty();
     }
 
     m_stack_id = frame_sp->GetStackID();
 
-    // Now set breakpoints on all our return addresses:
-    for (size_t i = 0; i < num_addresses; i++) {
-      Breakpoint *until_bp =
-          target_sp->CreateBreakpoint(address_list[i], true, false).get();
-      if (until_bp != nullptr) {
-        until_bp->SetThreadID(m_tid);
-        m_until_points[address_list[i]] = until_bp->GetID();
-        until_bp->SetBreakpointKind("until-target");
-      } else {
-        m_until_points[address_list[i]] = LLDB_INVALID_BREAK_ID;
+    // A frame with no caller can stop at its exit instructions instead.
+    auto add_point = [&](addr_t addr, bool is_exit) {
+      if (m_until_points.count(addr))
+        return;
+      BreakpointSP bp = target_sp->CreateBreakpoint(addr, true, false);
+      if (!bp) {
+        m_until_points[addr] = LLDB_INVALID_BREAK_ID;
+        return;
       }
-    }
+      if (is_exit && bp->IsHardware() && !bp->HasResolvedLocations())
+        m_could_not_resolve_hw_bp = true;
+      bp->SetThreadID(m_tid);
+      bp->SetBreakpointKind(is_exit ? "until-exit" : "until-target");
+      bp->SetAllowInactiveLane(is_exit);
+      m_until_points[addr] = bp->GetID();
+    };
+    for (addr_t addr : exits)
+      add_point(addr, true);
+    for (size_t i = 0; i < num_addresses; ++i)
+      add_point(address_list[i], false);
   }
 }
 
@@ -116,8 +131,9 @@ void ThreadPlanStepUntil::GetDescription(Stream *s,
                   (*pos).second);
       }
     }
-    s->Printf(" stepped out address is 0x%" PRIx64 ".",
-              (uint64_t)m_return_addr);
+    if (!m_has_exit_points)
+      s->Printf(" stepped out address is 0x%" PRIx64 ".",
+                (uint64_t)m_return_stack_id.GetPC());
   }
 }
 
@@ -127,7 +143,7 @@ bool ThreadPlanStepUntil::ValidatePlan(Stream *error) {
       error->PutCString(
           "Could not create hardware breakpoint for thread plan.");
     return false;
-  } else if (m_return_bp_id == LLDB_INVALID_BREAK_ID) {
+  } else if (m_return_bp_id == LLDB_INVALID_BREAK_ID && !m_has_exit_points) {
     if (error)
       error->PutCString("Could not create return breakpoint.");
     return false;
@@ -163,20 +179,13 @@ void ThreadPlanStepUntil::AnalyzeStop() {
       }
 
       if (this_site->IsBreakpointAtThisSite(m_return_bp_id)) {
-        // If we are at our "step out" breakpoint, and the stack depth has
-        // shrunk, then this is indeed our stop. If the stack depth has grown,
-        // then we've hit our step out breakpoint recursively. If we are the
-        // only breakpoint at that location, then we do explain the stop, and
-        // we'll just continue. If there was another breakpoint here, then we
-        // don't explain the stop, but we won't mark ourselves Completed,
-        // because maybe that breakpoint will continue, and then we'll finish
-        // the "until".
-        bool done;
-        StackID cur_frame_zero_id;
+        // Recursive calls share a return PC. Stop only in the caller we
+        // saved when creating the plan.
+        StackFrameSP frame_sp = GetThread().GetStackFrameAtIndex(0);
+        if (!frame_sp)
+          return;
 
-        done = (m_stack_id.IsYoungerThan(cur_frame_zero_id, m_process));
-
-        if (done) {
+        if (frame_sp->GetStackID() == m_return_stack_id) {
           m_stepped_out = true;
           SetPlanComplete();
         } else
