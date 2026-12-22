@@ -432,9 +432,11 @@ void RegisterContextUnwind::InitializeNonZerothFrame() {
       }
     }
 
-    if (abi_sp) {
+    UnwindPlanSP arch_default_plan_sp =
+        abi_sp ? abi_sp->CreateDefaultUnwindPlan() : nullptr;
+    if (arch_default_plan_sp) {
       m_fast_unwind_plan_sp.reset();
-      m_full_unwind_plan_sp = abi_sp->CreateDefaultUnwindPlan();
+      m_full_unwind_plan_sp = arch_default_plan_sp;
       if (m_frame_type != eSkipFrame) // don't override eSkipFrame
       {
         m_frame_type = eNormalFrame;
