@@ -288,9 +288,10 @@ UnwindPlanSP ArchitectureArm::GetArchitectureUnwindPlan(
     }
   }
 
-  addr_t cfa;
-  if (!regctx->GetCFA(cfa))
+  ProcessAddress cfa_address;
+  if (!regctx->GetCFA(cfa_address))
     return {};
+  const addr_t cfa = cfa_address.GetValue();
 
   // The CPSR value saved to stack is actually (from Armv7-M ARM)
   //   "XPSR<31:10>:frameptralign:XPSR<8:0>"

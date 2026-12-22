@@ -63,7 +63,9 @@ public:
 
   bool IsTrapHandlerFrame() const;
 
-  bool GetCFA(lldb::addr_t &cfa);
+  /// Get the canonical frame address of this frame, in the address space that
+  /// its call frame information puts it in.
+  bool GetCFA(ProcessAddress &cfa);
 
   bool GetStartPC(lldb::addr_t &start_pc);
 

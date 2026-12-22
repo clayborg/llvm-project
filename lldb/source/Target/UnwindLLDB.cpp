@@ -215,7 +215,7 @@ UnwindLLDB::CursorSP UnwindLLDB::GetOneMoreFrame(ABI *abi) {
               cur_idx < 100 ? cur_idx : 100, "", cur_idx);
     return nullptr;
   }
-  if (abi && !abi->CallFrameAddressIsValid(cursor_sp->cfa)) {
+  if (abi && !abi->CallFrameAddressIsValid(cursor_sp->cfa.GetValue())) {
     // On Mac OS X, the _sigtramp asynchronous signal trampoline frame may not
     // have its (constructed) CFA aligned correctly -- don't do the abi
     // alignment check for these.
@@ -227,7 +227,7 @@ UnwindLLDB::CursorSP UnwindLLDB::GetOneMoreFrame(ABI *abi) {
       // gets us a better unwind state.
       if (!reg_ctx_sp->TryFallbackUnwindPlan() ||
           !reg_ctx_sp->GetCFA(cursor_sp->cfa) ||
-          !abi->CallFrameAddressIsValid(cursor_sp->cfa)) {
+          !abi->CallFrameAddressIsValid(cursor_sp->cfa.GetValue())) {
         if (prev_frame->reg_ctx_lldb_sp->TryFallbackUnwindPlan()) {
           // TryFallbackUnwindPlan for prev_frame succeeded and updated
           // reg_ctx_lldb_sp field of prev_frame. However, cfa field of
@@ -296,7 +296,7 @@ UnwindLLDB::CursorSP UnwindLLDB::GetOneMoreFrame(ABI *abi) {
   }
   // Infinite loop where the current cursor is the same as the previous one...
   if (prev_frame->start_pc == cursor_sp->start_pc &&
-      prev_frame->cfa == cursor_sp->cfa) {
+      prev_frame->cfa.GetValue() == cursor_sp->cfa.GetValue()) {
     LLDB_LOGF(log,
               "th%d pc of this frame is the same as the previous frame and "
               "CFAs for both frames are identical -- stopping unwind",
@@ -404,7 +404,8 @@ bool UnwindLLDB::AddOneMoreFrame(ABI *abi) {
   return true;
 }
 
-bool UnwindLLDB::DoGetFrameInfoAtIndex(uint32_t idx, addr_t &cfa, addr_t &pc,
+bool UnwindLLDB::DoGetFrameInfoAtIndex(uint32_t idx, ProcessAddress &cfa,
+                                       addr_t &pc,
                                        bool &behaves_like_zeroth_frame) {
   if (m_frames.size() == 0) {
     if (!AddFirstFrame())

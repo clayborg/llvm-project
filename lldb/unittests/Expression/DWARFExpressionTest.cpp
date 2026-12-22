@@ -21,13 +21,20 @@
 #include "TestingSupport/Symbol/ClangTestUtils.h"
 #include "TestingSupport/Symbol/YAMLModuleTester.h"
 #include "lldb/Core/Debugger.h"
+#include "lldb/Core/Module.h"
 #include "lldb/Core/PluginManager.h"
 #include "lldb/Core/Value.h"
 #include "lldb/Core/dwarf.h"
+#include "lldb/Expression/DWARFExpressionList.h"
 #include "lldb/Host/HostInfo.h"
+#include "lldb/Symbol/CompileUnit.h"
+#include "lldb/Symbol/Function.h"
 #include "lldb/Symbol/ObjectFile.h"
 #include "lldb/Target/ABI.h"
 #include "lldb/Target/RegisterContext.h"
+#include "lldb/Target/StackFrame.h"
+#include "lldb/Target/Unwind.h"
+#include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/RegisterValue.h"
 #include "lldb/Utility/StreamString.h"
 #include "llvm/ADT/StringExtras.h"
@@ -1775,4 +1782,216 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_offset_uconst) {
       Eval({DW_OP_reg0, DW_OP_constu, 0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
             0x80, 0x20, DW_OP_LLVM_user, DW_OP_LLVM_offset}),
       llvm::Failed());
+}
+
+namespace {
+/// A function whose DW_AT_frame_base is the given expression.
+struct MockFunction {
+  MockFunction(llvm::ArrayRef<uint8_t> frame_base)
+      : module_sp(std::make_shared<Module>(ModuleSpec())),
+        comp_unit_sp(std::make_shared<CompileUnit>(
+            module_sp, /*user_data=*/nullptr, "test.c", /*uid=*/0,
+            lldb::eLanguageTypeC, eLazyBoolNo)),
+        function(comp_unit_sp.get(), /*func_uid=*/1, /*func_type_uid=*/0,
+                 Mangled(llvm::StringRef("f")), /*func_type=*/nullptr,
+                 Address(0x1000), AddressRanges{AddressRange(0x1000, 0x100)}) {
+    auto data_sp =
+        std::make_shared<DataBufferHeap>(frame_base.data(), frame_base.size());
+    function.GetFrameBaseExpression() = DWARFExpressionList(
+        module_sp,
+        DWARFExpression(DataExtractor(data_sp, lldb::eByteOrderLittle,
+                                      /*addr_size=*/4)),
+        /*dwarf_cu=*/nullptr);
+  }
+
+  lldb::ModuleSP module_sp;
+  lldb::CompUnitSP comp_unit_sp;
+  Function function;
+};
+
+/// An unwinder that reports a frame for each of the given CFAs.
+class MockUnwind : public Unwind {
+public:
+  MockUnwind(Thread &thread, std::vector<ProcessAddress> cfas)
+      : Unwind(thread), m_cfas(std::move(cfas)) {}
+
+protected:
+  void DoClear() override {}
+
+  uint32_t DoGetFrameCount() override { return m_cfas.size(); }
+
+  bool DoGetFrameInfoAtIndex(uint32_t frame_idx, ProcessAddress &cfa,
+                             lldb::addr_t &pc,
+                             bool &behaves_like_zeroth_frame) override {
+    if (frame_idx >= m_cfas.size())
+      return false;
+    cfa = m_cfas[frame_idx];
+    pc = 0x1000 + frame_idx * 0x10;
+    behaves_like_zeroth_frame = frame_idx == 0;
+    return true;
+  }
+
+  lldb::RegisterContextSP
+  DoCreateRegisterContextForFrame(StackFrame *frame) override {
+    return m_thread.GetRegisterContext();
+  }
+
+private:
+  std::vector<ProcessAddress> m_cfas;
+};
+
+/// A thread whose frames come from a MockUnwind.
+class MockUnwindThread : public MockThread {
+public:
+  MockUnwindThread(Process &process, std::vector<ProcessAddress> cfas)
+      : MockThread(process), m_unwind(*this, std::move(cfas)) {}
+
+  // Destroy the thread while its unwinder exists.
+  ~MockUnwindThread() override { DestroyThread(); }
+
+  Unwind &GetUnwinder() override { return m_unwind; }
+
+private:
+  MockUnwind m_unwind;
+};
+} // namespace
+
+/// Make frame 0 of a thread with the given CFA, in the given function if any.
+static lldb::StackFrameSP MakeFrame(const lldb::ThreadSP &thread_sp,
+                                    Function *function,
+                                    const ProcessAddress &cfa) {
+  SymbolContext sc;
+  sc.function = function;
+  return std::make_shared<StackFrame>(
+      thread_sp, /*frame_idx=*/0, /*concrete_frame_idx=*/0, cfa,
+      /*cfa_is_valid=*/true, /*pc=*/0x1000, StackFrame::Kind::Regular,
+      /*artificial=*/false, /*behaves_like_zeroth_frame=*/true, &sc);
+}
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_call_frame_cfa_address_space) {
+  // Different bytes at the same address in the default address space and in
+  // address space 1.
+  MockMemory::Map memory = {
+      {{0xf0, 4}, {0x1, 0x2, 0x3, 0x4}},
+      {{0xf0, 4, 1}, {0xa, 0xb, 0xc, 0xd}},
+  };
+  TestContext test_ctx;
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, memory));
+
+  // The CFA is in the address space of the frame's call frame information,
+  // and so are the addresses computed from it.
+  lldb::StackFrameSP frame_sp =
+      MakeFrame(test_ctx.thread_sp, nullptr, ProcessAddress(0x100, 1));
+  ExecutionContext exe_ctx(frame_sp);
+  llvm::Expected<Value> cfa =
+      Evaluate({DW_OP_call_frame_cfa}, {}, {}, &exe_ctx);
+  ASSERT_THAT_EXPECTED(cfa, ExpectLoadAddress(0x100));
+  EXPECT_EQ(cfa->GetAddressSpaceId(), std::optional<uint64_t>(1));
+
+  llvm::Expected<Value> location = Evaluate(
+      {DW_OP_call_frame_cfa, DW_OP_consts, 0x70, DW_OP_plus}, {}, {}, &exe_ctx);
+  ASSERT_THAT_EXPECTED(location, ExpectLoadAddress(0xf0));
+  EXPECT_EQ(location->GetAddressSpaceId(), std::optional<uint64_t>(1));
+  EXPECT_THAT(GetValueAsData(*location, &exe_ctx, 4),
+              testing::ContainerEq(memory[{0xf0, 4, 1}]));
+
+  // A CFA in the default address space has no address space ID.
+  frame_sp = MakeFrame(test_ctx.thread_sp, nullptr, ProcessAddress(0x100));
+  ExecutionContext default_exe_ctx(frame_sp);
+  location = Evaluate({DW_OP_call_frame_cfa, DW_OP_consts, 0x70, DW_OP_plus},
+                      {}, {}, &default_exe_ctx);
+  ASSERT_THAT_EXPECTED(location, ExpectLoadAddress(0xf0));
+  EXPECT_FALSE(location->GetAddressSpaceId().has_value());
+  EXPECT_THAT(GetValueAsData(*location, &default_exe_ctx, 4),
+              testing::ContainerEq(memory[{0xf0, 4}]));
+}
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_fbreg_address_space) {
+  // Different bytes at the same address in the default address space and in
+  // address space 1.
+  MockMemory::Map memory = {
+      {{0xf8, 4}, {0x1, 0x2, 0x3, 0x4}},
+      {{0xf8, 4, 1}, {0xa, 0xb, 0xc, 0xd}},
+  };
+  TestContext test_ctx;
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, memory));
+
+  // A frame base 16 bytes below the CFA.
+  MockFunction cfa_based(
+      {DW_OP_call_frame_cfa, DW_OP_consts, 0x70, DW_OP_plus});
+
+  // The frame base is in the CFA's address space, and so is a location that
+  // DW_OP_fbreg computes from it.
+  lldb::StackFrameSP frame_sp = MakeFrame(
+      test_ctx.thread_sp, &cfa_based.function, ProcessAddress(0x100, 1));
+  Value frame_base;
+  ASSERT_THAT_ERROR(frame_sp->GetFrameBaseValue(frame_base), llvm::Succeeded());
+  EXPECT_EQ(frame_base.GetScalar().ULongLong(), 0xf0u);
+  EXPECT_EQ(frame_base.GetAddressSpaceId(), std::optional<uint64_t>(1));
+
+  ExecutionContext exe_ctx(frame_sp);
+  llvm::Expected<Value> location =
+      Evaluate({DW_OP_fbreg, 0x08}, {}, {}, &exe_ctx);
+  ASSERT_THAT_EXPECTED(location, ExpectLoadAddress(0xf8));
+  EXPECT_EQ(location->GetAddressSpaceId(), std::optional<uint64_t>(1));
+  EXPECT_THAT(GetValueAsData(*location, &exe_ctx, 4),
+              testing::ContainerEq(memory[{0xf8, 4, 1}]));
+
+  // With a CFA in the default address space, they are in the default address
+  // space too.
+  frame_sp =
+      MakeFrame(test_ctx.thread_sp, &cfa_based.function, ProcessAddress(0x100));
+  ExecutionContext default_exe_ctx(frame_sp);
+  location = Evaluate({DW_OP_fbreg, 0x08}, {}, {}, &default_exe_ctx);
+  ASSERT_THAT_EXPECTED(location, ExpectLoadAddress(0xf8));
+  EXPECT_FALSE(location->GetAddressSpaceId().has_value());
+  EXPECT_THAT(GetValueAsData(*location, &default_exe_ctx, 4),
+              testing::ContainerEq(memory[{0xf8, 4}]));
+
+  // A frame base expression can also name an address space of its own: here
+  // address 0x100 in address space 1.
+  MockFunction named({DW_OP_constu, 0x80, 0x02, DW_OP_lit1, DW_OP_LLVM_user,
+                      DW_OP_LLVM_form_aspace_address});
+  frame_sp =
+      MakeFrame(test_ctx.thread_sp, &named.function, ProcessAddress(0x100));
+  ExecutionContext named_exe_ctx(frame_sp);
+  location = Evaluate({DW_OP_fbreg, 0x78}, {}, {}, &named_exe_ctx);
+  ASSERT_THAT_EXPECTED(location, ExpectLoadAddress(0xf8));
+  EXPECT_EQ(location->GetAddressSpaceId(), std::optional<uint64_t>(1));
+}
+
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_call_frame_cfa_from_unwinder) {
+  TestContext test_ctx;
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux"));
+
+  // The unwinder puts the CFA of frame 0 in address space 1, and the CFA of
+  // frame 1 in the default address space.
+  auto thread_sp = std::make_shared<MockUnwindThread>(
+      *test_ctx.process_sp,
+      std::vector<ProcessAddress>{ProcessAddress(0x100, 1),
+                                  ProcessAddress(0x200)});
+  thread_sp->SetRegisterContext(std::make_shared<MockRegisterContext>(
+      *thread_sp, RegisterValue(uint32_t(0))));
+
+  lldb::StackFrameSP frame_sp = thread_sp->GetStackFrameAtIndex(0);
+  ASSERT_TRUE(frame_sp);
+  EXPECT_EQ(frame_sp->GetStackID().GetCallFrameAddressWithoutMetadata(),
+            0x100u);
+  EXPECT_EQ(frame_sp->GetStackID().GetCallFrameAddressSpace(), 1u);
+  ExecutionContext exe_ctx(frame_sp);
+  llvm::Expected<Value> cfa =
+      Evaluate({DW_OP_call_frame_cfa}, {}, {}, &exe_ctx);
+  ASSERT_THAT_EXPECTED(cfa, ExpectLoadAddress(0x100));
+  EXPECT_EQ(cfa->GetAddressSpaceId(), std::optional<uint64_t>(1));
+
+  frame_sp = thread_sp->GetStackFrameAtIndex(1);
+  ASSERT_TRUE(frame_sp);
+  EXPECT_EQ(frame_sp->GetStackID().GetCallFrameAddressWithoutMetadata(),
+            0x200u);
+  EXPECT_EQ(frame_sp->GetStackID().GetCallFrameAddressSpace(),
+            (lldb::addr_space_t)LLDB_DEFAULT_ADDRESS_SPACE_ID);
+  ExecutionContext caller_exe_ctx(frame_sp);
+  cfa = Evaluate({DW_OP_call_frame_cfa}, {}, {}, &caller_exe_ctx);
+  ASSERT_THAT_EXPECTED(cfa, ExpectLoadAddress(0x200));
+  EXPECT_FALSE(cfa->GetAddressSpaceId().has_value());
 }

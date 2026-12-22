@@ -63,8 +63,8 @@ static bool BehavesLikeZerothFrame(HistoryPCType pc_type, uint32_t frame_idx) {
   llvm_unreachable("Fully covered switch above");
 }
 
-bool HistoryUnwind::DoGetFrameInfoAtIndex(uint32_t frame_idx, lldb::addr_t &cfa,
-                                          lldb::addr_t &pc,
+bool HistoryUnwind::DoGetFrameInfoAtIndex(uint32_t frame_idx,
+                                          ProcessAddress &cfa, lldb::addr_t &pc,
                                           bool &behaves_like_zeroth_frame) {
   // FIXME do not throw away the lock after we acquire it..
   std::unique_lock<std::recursive_mutex> guard(m_unwind_mutex);
