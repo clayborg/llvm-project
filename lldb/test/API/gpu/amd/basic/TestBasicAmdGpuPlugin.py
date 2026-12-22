@@ -97,6 +97,33 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             gpu_threads[0], line_number(source, "// GPU STEP OVER")
         )
 
+    def test_gpu_step_over_with_other_lanes_running(self):
+        """A continued lane must not end a sibling's step with a trace stop."""
+        self.build()
+        source = "hello_world.hip"
+        threads = self.run_to_gpu_breakpoint(source, "// GPU STEP OVER")
+        self.assertGreater(len(threads), 1)
+        sibling, stepped = threads[:2]
+        self.assertTrue(sibling.IsActive() and stepped.IsActive())
+
+        self.prepare_for_gpu_step()
+        self.gpu_target.DeleteAllBreakpoints()
+        self.assertTrue(self.gpu_process.SetSelectedThread(stepped))
+        # Exercise single stepping even when LLDB can run to the next line.
+        self.runCmd("settings set target.use-fast-stepping false")
+        self.setAsync(False)
+        error = lldb.SBError()
+        stepped.StepOver(lldb.eAllThreads, error)
+        self.assertSuccess(error)
+        selected = self.gpu_process.GetSelectedThread()
+        self.assertEqual(selected.GetThreadID(), stepped.GetThreadID())
+        self.assertEqual(selected.GetStopReason(), lldb.eStopReasonPlanComplete)
+        self.assertEqual(
+            selected.GetFrameAtIndex(0).GetLineEntry().GetLine(),
+            line_number(source, "// GPU BREAKPOINT AFTER"),
+        )
+        self.assertEqual(sibling.GetStopReason(), lldb.eStopReasonNone)
+
     def test_gpu_step_over_while_cpu_running(self):
         """Test that a GPU thread can step while the CPU process is running."""
         self.build()
@@ -160,6 +187,12 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         self.assertEqual(
             stepped_tid, self.gpu_process.GetSelectedThread().GetThreadID()
         )
+
+        # The other lanes ran with the wave despite being suspended. They
+        # must not retain the old breakpoint or report the step as their own.
+        for thread in gpu_threads:
+            if thread.GetThreadID() != stepped_tid:
+                self.assertEqual(thread.GetStopReason(), lldb.eStopReasonNone)
 
         next_breakpoint_id = self.set_gpu_source_breakpoint(
             source, "// GPU BREAKPOINT AFTER"

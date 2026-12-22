@@ -87,7 +87,9 @@ public:
 
 private:
   // Member Variables
-  lldb::StateType m_state;
+  // ProcessAMDGPU::Resume sets this for each lane. Only lanes asked to step
+  // report the wave's trace stop.
+  bool m_requested_step = false;
   RegisterContextAmdGpu m_reg_context;
   std::shared_ptr<WaveAMDGPU> m_wave;
   amd_dbgapi_lane_id_t m_lane_id;
