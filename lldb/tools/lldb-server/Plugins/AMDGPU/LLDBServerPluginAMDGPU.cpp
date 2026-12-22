@@ -656,7 +656,8 @@ AmdDbgApiEventSet LLDBServerPluginAMDGPU::process_event_queue(
                                    event_boundary == ProcessEventInclusive;
     events.SetLastEvent(event_id, event_kind);
     if (handle_this_event) {
-      auto action = process->handleDebugEvent(event_id, event_kind);
+      ProcessAMDGPU::EventAction action =
+          process->handleDebugEvent(event_id, event_kind);
       status = amd_dbgapi_event_processed(event_id);
       if (status != AMD_DBGAPI_STATUS_SUCCESS &&
           event_kind == AMD_DBGAPI_EVENT_KIND_WAVE_STOP) {

@@ -194,12 +194,26 @@ private:
   // selection after its logical lane threads are refreshed.
   std::optional<amd_dbgapi_wave_id_t> m_pending_notification_wave_id;
 
-  // A stop request can outlive a partial stop. Keep the action requested
-  // by the latest resume until the wave actually stops or terminates.
-  WaveIdMap<lldb::StateType> m_waves_pending_stop;
+  // What the latest resume asked of a wave whose stop request is outstanding.
+  enum class AfterStop { StayStopped, Continue, Step };
 
-  // A step ends with either WAVE_STOP or WAVE_COMMAND_TERMINATED. The
-  // wave may already have disappeared from m_waves when the latter arrives.
+  // Wave commands. ROCdbgapi ends every amd_dbgapi_wave_stop request and
+  // every single step with exactly one event, either WAVE_STOP or
+  // WAVE_COMMAND_TERMINATED if the wave exited first. The client must
+  // remember which command was outstanding, because the wave id is
+  // invalid by then.
+  //
+  // - A stop request is tracked in m_waves_pending_stop from the request
+  //   until its event. It cannot be cancelled, so it survives Resume().
+  // - If Resume() runs first, the entry records what that resume asked of
+  //   the wave. A later WAVE_STOP with no reason of its own is
+  //   acknowledged, then the wave is resumed, stepped or left stopped.
+  // - A new all-stop, or any stop reason on the wave, takes the reply as
+  //   a normal stop instead.
+  // - A single step is tracked in m_stepping_waves until its event. If
+  //   that event is WAVE_COMMAND_TERMINATED, the process stops and
+  //   reports that the stepped wave exited.
+  WaveIdMap<AfterStop> m_waves_pending_stop;
   WaveIdSet m_stepping_waves;
   bool m_stepping_wave_exited = false;
 

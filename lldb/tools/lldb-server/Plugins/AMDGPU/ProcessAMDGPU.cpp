@@ -69,7 +69,7 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
   const bool partial_stop = m_stopping_all_waves;
   m_stopping_all_waves = false;
   for (auto &pending : m_waves_pending_stop)
-    pending.second = eStateSuspended;
+    pending.second = AfterStop::StayStopped;
   m_interrupt_pending = false;
   m_stepping_wave_exited = false;
 
@@ -198,7 +198,7 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
     auto pending = m_waves_pending_stop.find(id);
     if (pending != m_waves_pending_stop.end()) {
       // ROCdbgapi requires us to acknowledge WAVE_STOP before resuming.
-      pending->second = wave_action.resume_state;
+      pending->second = single_step ? AfterStop::Step : AfterStop::Continue;
     } else {
       // After a partial stop a wave may still be running or have exited.
       // Neither needs another continue.
@@ -763,8 +763,9 @@ ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
   // A breakpoint, exception or a new all-stop still needs the wave stopped.
   if (pending && !m_stopping_all_waves && IsRunning() &&
       stop_reason == AMD_DBGAPI_WAVE_STOP_REASON_NONE) {
-    if (pending.mapped() == eStateRunning || pending.mapped() == eStateStepping)
-      return DeferredResume{wave_id, pending.mapped() == eStateStepping};
+    if (pending.mapped() == AfterStop::Continue ||
+        pending.mapped() == AfterStop::Step)
+      return DeferredResume{wave_id, pending.mapped() == AfterStop::Step};
     return {};
   }
 
@@ -870,7 +871,7 @@ ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     // step even when the wave exited before a deferred step could start.
     auto pending = m_waves_pending_stop.extract(wave_id);
     if (m_stepping_waves.erase(wave_id) ||
-        (pending && pending.mapped() == eStateStepping)) {
+        (pending && pending.mapped() == AfterStop::Step)) {
       m_stepping_wave_exited = true;
       return StopAllWaves{};
     }
@@ -1178,7 +1179,7 @@ llvm::Expected<bool> ProcessAMDGPU::AdvanceStopAllWaves() {
     status = amd_dbgapi_wave_stop(wave_id);
     if (status == AMD_DBGAPI_STATUS_SUCCESS) {
       // Track the request until WAVE_STOP or WAVE_COMMAND_TERMINATED arrives.
-      m_waves_pending_stop.emplace(wave_id, eStateStopped);
+      m_waves_pending_stop.emplace(wave_id, AfterStop::StayStopped);
       continue;
     }
     if (status == AMD_DBGAPI_STATUS_ERROR_INVALID_WAVE_ID) {
