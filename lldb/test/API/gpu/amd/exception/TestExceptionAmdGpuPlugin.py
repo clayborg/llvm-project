@@ -5,9 +5,7 @@ descriptions for memory violations, assert traps, and illegal instructions.
 """
 
 import lldb
-import lldbsuite.test.lldbutil as lldbutil
-from lldbsuite.test.lldbtest import *
-from amdgpu_testcase import *
+from amdgpu_testcase import AmdGpuTestCaseBase
 
 
 class ExceptionAmdGpuTestCase(AmdGpuTestCaseBase):
@@ -29,26 +27,7 @@ class ExceptionAmdGpuTestCase(AmdGpuTestCaseBase):
         self.assertTrue(self.gpu_target.IsValid(), "GPU target should be valid")
         self.assertTrue(self.gpu_process.IsValid(), "GPU process should be valid")
 
-        listener = self.prepare_for_independent_run_control()
-
-        # Continue the GPU process first (it is waiting).
-        self.select_gpu()
-        self.runCmd("c")
-        lldbutil.expect_state_changes(
-            self, listener, self.gpu_process, [lldb.eStateRunning]
-        )
-
-        # Continue the CPU process to launch the kernel.
-        self.select_cpu()
-        self.runCmd("c")
-        lldbutil.expect_state_changes(
-            self, listener, self.cpu_process, [lldb.eStateRunning]
-        )
-
-        # Wait for the GPU process to stop due to the exception.
-        lldbutil.expect_state_changes(
-            self, listener, self.gpu_process, [lldb.eStateStopped]
-        )
+        self.continue_to_gpu_stop()
 
     def find_exception_thread(self):
         """Find and return a GPU thread stopped with eStopReasonException."""

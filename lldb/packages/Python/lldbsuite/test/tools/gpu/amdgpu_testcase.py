@@ -38,26 +38,23 @@ class AmdGpuTestCaseBase(GpuTestCaseBase):
         )
         self.assertEqual(self.dbg.GetNumTargets(), 2, "There should be two targets")
 
-    def run_to_gpu_breakpoint(
-        self, source: str, gpu_bkpt_pattern: str
-    ) -> List[lldb.SBThread]:
-        """Launch the process, wait for the GPU target to be created, set a
-        GPU breakpoint, and continue until it is hit. No CPU breakpoint is
-        needed because the GPU plugin automatically stops the CPU process
-        when GPU modules are loaded (auto_resume_native=false)."""
+    def launch_to_gpu_target(self):
+        """Launch to the first loader stop, where we can set GPU breakpoints."""
         target = lldbutil.run_to_breakpoint_make_target(self)
-
         launch_info = target.GetLaunchInfo()
         launch_info.SetWorkingDirectory(self.get_process_working_directory())
         error = lldb.SBError()
         process = target.Launch(launch_info, error)
-        self.assertTrue(process, "Could not create a valid process")
-        self.assertFalse(error.Fail(), "Process launch failed: %s" % error.GetCString())
+        self.assertSuccess(error, "launch")
+        self.assertTrue(process.IsValid(), "CPU process should be valid")
+        self.assertTrue(self.gpu_target, "GPU target should be created")
+        self.assertTrue(self.gpu_process.IsValid(), "GPU process should be valid")
 
-        # The GPU target should be created after launch. The GPU plugin
-        # stops the CPU when GPU modules are loaded (auto_resume_native=false).
-        self.assertTrue(self.gpu_target.IsValid(), "GPU target should be created")
-
+    def run_to_gpu_breakpoint(
+        self, source: str, gpu_bkpt_pattern: str
+    ) -> List[lldb.SBThread]:
+        """Launch and resume each process separately until the GPU breakpoint."""
+        self.launch_to_gpu_target()
         gpu_bkpt_id = self.set_gpu_source_breakpoint(source, gpu_bkpt_pattern)
 
         return self.continue_to_gpu_breakpoint(gpu_bkpt_id)
@@ -76,33 +73,36 @@ class AmdGpuTestCaseBase(GpuTestCaseBase):
             self, source, line, num_expected_locations=-2, loc_exact=False
         )
 
-    def prepare_for_independent_run_control(self) -> lldb.SBListener:
-        """Allow tests to resume the GPU and CPU separately."""
+    def resume_independently(self) -> lldb.SBListener:
+        """Start the GPU first and check that the CPU stays stopped."""
         self.runCmd("settings set target-group.sync-enabled disabled")
         self.setAsync(True)
-        return self.dbg.GetListener()
+        listener = self.dbg.GetListener()
 
-    def continue_to_gpu_breakpoint(self, gpu_bkpt_id: int) -> List[lldb.SBThread]:
-        """Continues execution on the cpu and gpu until we hit the gpu breakpoint"""
-        listener = self.prepare_for_independent_run_control()
-
-        # Continue the GPU process.
+        self.select_gpu()
         self.runCmd("c")
         lldbutil.expect_state_changes(
             self, listener, self.gpu_process, [lldb.eStateRunning]
         )
+        self.assertState(self.cpu_process.GetState(), lldb.eStateStopped)
 
-        # Continue the CPU process.
         self.select_cpu()
         self.runCmd("c")
         lldbutil.expect_state_changes(
             self, listener, self.cpu_process, [lldb.eStateRunning]
         )
+        return listener
 
-        # GPU breakpoint should get hit.
+    def continue_to_gpu_stop(self):
+        """Resume each process separately and wait for a GPU stop."""
+        listener = self.resume_independently()
         lldbutil.expect_state_changes(
             self, listener, self.gpu_process, [lldb.eStateStopped]
         )
+
+    def continue_to_gpu_breakpoint(self, gpu_bkpt_id: int) -> List[lldb.SBThread]:
+        """Resume each process separately and find the lanes at the breakpoint."""
+        self.continue_to_gpu_stop()
         return lldbutil.get_threads_stopped_at_breakpoint_id(
             self.gpu_process, gpu_bkpt_id
         )

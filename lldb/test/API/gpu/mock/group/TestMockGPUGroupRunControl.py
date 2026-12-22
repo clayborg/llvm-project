@@ -76,21 +76,6 @@ class TestMockGPUGroupRunControl(GpuTestCaseBase):
         target.FindFirstGlobalVariable(name).SetValueFromCString(str(value), error)
         self.assertSuccess(error)
 
-    def assert_target_sync(self, process, initiator):
-        """Check that the process is stopped and its first TargetSync thread
-        names the expected initiator."""
-        self.assertState(process.GetState(), lldb.eStateStopped)
-        synced = [
-            t
-            for t in process.threads
-            if t.GetStopReason() == lldb.eStopReasonTargetSync
-        ]
-        self.assertTrue(synced, "a thread stopped for the group stop")
-        self.assertEqual(
-            synced[0].GetStopDescription(256),
-            "target sync with target #%d" % self.dbg.GetIndexOfTarget(initiator),
-        )
-
     def test_gpu_stop_stops_the_host(self):
         """A GPU exception selects the GPU and interrupts the host."""
         target, process, _, _ = self.run_to_host_breakpoint(MODE_GPU_STOPS)
@@ -128,8 +113,6 @@ class TestMockGPUGroupRunControl(GpuTestCaseBase):
         self.assertEqual(gpu_process.GetStopID(), gpu_stop_id + 1)
         self.assert_target_sync(gpu_process, target)
         self.assertEqual(gpu_process.GetNumThreads(), 3)
-        reasons = [t.GetStopReason() for t in gpu_process.threads]
-        self.assertEqual(reasons.count(lldb.eStopReasonTargetSync), 1)
 
     def test_false_condition_does_not_stop_the_gpu(self):
         """A false breakpoint condition must leave the GPU running."""

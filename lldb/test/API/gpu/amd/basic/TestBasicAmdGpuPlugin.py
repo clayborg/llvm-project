@@ -610,20 +610,7 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             "GPU breakpoint should be deleted",
         )
 
-        listener = self.prepare_for_independent_run_control()
-
-        self.select_gpu()
-        self.runCmd("c")
-        lldbutil.expect_state_changes(
-            self, listener, self.gpu_process, [lldb.eStateRunning]
-        )
-
-        self.select_cpu()
-        self.runCmd("c")
-        lldbutil.expect_state_changes(
-            self, listener, self.cpu_process, [lldb.eStateRunning]
-        )
-
+        listener = self.resume_independently()
         lldbutil.expect_state_changes(
             self, listener, self.gpu_process, [lldb.eStateExited]
         )
@@ -654,23 +641,9 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             source, "// GPU INTERRUPT SENTINEL"
         )
 
-        listener = self.prepare_for_independent_run_control()
-
-        self.select_gpu()
-        error = self.gpu_process.Continue()
-        self.assertSuccess(error, "continue GPU process")
+        listener = self.resume_independently()
         lldbutil.expect_state_changes(
-            self, listener, self.gpu_process, [lldb.eStateRunning]
-        )
-
-        self.select_cpu()
-        error = self.cpu_process.Continue()
-        self.assertSuccess(error, "continue CPU process")
-        lldbutil.expect_state_changes(
-            self,
-            listener,
-            self.cpu_process,
-            [lldb.eStateRunning, lldb.eStateStopped],
+            self, listener, self.cpu_process, [lldb.eStateStopped]
         )
         self.assertState(self.gpu_process.GetState(), lldb.eStateRunning)
 
@@ -773,23 +746,7 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         # The GPU target should be created after launch.
         self.assertTrue(self.gpu_target.IsValid(), "GPU target should exist")
 
-        listener = self.prepare_for_independent_run_control()
-
-        # Continue GPU (non-blocking in async mode)
-        self.select_gpu()
-        self.runCmd("c")
-        lldbutil.expect_state_changes(
-            self, listener, self.gpu_process, [lldb.eStateRunning]
-        )
-
-        # Continue CPU (non-blocking in async mode)
-        self.select_cpu()
-        self.runCmd("c")
-        lldbutil.expect_state_changes(
-            self, listener, self.cpu_process, [lldb.eStateRunning]
-        )
-
-        # Now wait for both to exit
+        listener = self.resume_independently()
         lldbutil.expect_state_changes(
             self, listener, self.gpu_process, [lldb.eStateExited]
         )
