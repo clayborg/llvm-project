@@ -36,6 +36,18 @@ class ThreadPlanUserBreakpointsTestCase(TestBase):
             VALID_BREAKPOINT,
         )
 
+    def test_thread_specific_hit_count(self):
+        """Only the location for this thread counts a hit at a shared site."""
+        matching = self.breakpoints[0]
+        other = self.target.BreakpointCreateBySBAddress(
+            matching.GetLocationAtIndex(0).GetAddress()
+        )
+        other.SetThreadID(self.thread.GetThreadID() + 1)
+        self.process.Continue()
+        self.assertEqual(matching.GetHitCount(), 1)
+        self.assertEqual(other.GetHitCount(), 0)
+        self.assertEqual(other.GetLocationAtIndex(0).GetHitCount(), 0)
+
     def check_correct_stop_reason(self, breakpoint_idx, condition):
         self.assertState(self.process.GetState(), lldb.eStateStopped)
         if condition:
