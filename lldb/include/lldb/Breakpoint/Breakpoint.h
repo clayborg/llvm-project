@@ -382,6 +382,11 @@ public:
   ///    If this thread hits the breakpoint, we stop, otherwise not.
   void SetThreadID(lldb::tid_t thread_id);
 
+  /// A thread plan may need to observe a shared control-flow event even
+  /// when its lane is inactive.
+  void SetAllowInactiveLane(bool allow) { m_allow_inactive_lane = allow; }
+  bool AllowsInactiveLane() const { return m_allow_inactive_lane; }
+
   /// Return the current stop thread value.
   /// \return
   ///     The thread id for which the breakpoint hit will stop,
@@ -708,6 +713,7 @@ private:
 
   std::string m_kind_description;
   bool m_resolve_indirect_symbols;
+  bool m_allow_inactive_lane = false;
 
   /// Number of times this breakpoint has been hit. This is kept separately
   /// from the locations hit counts, since locations can go away when their

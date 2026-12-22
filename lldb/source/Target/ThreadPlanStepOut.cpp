@@ -185,6 +185,8 @@ void ThreadPlanStepOut::SetupReturnAddress(
       if (return_bp->IsHardware() && !return_bp->HasResolvedLocations())
         m_could_not_resolve_hw_bp = true;
       return_bp->SetThreadID(m_tid);
+      if (ABISP abi_sp = m_process.GetABI())
+        return_bp->SetAllowInactiveLane(abi_sp->ReturnsAffectInactiveLanes());
       m_return_bp_id = return_bp->GetID();
       return_bp->SetBreakpointKind("step-out");
     }
