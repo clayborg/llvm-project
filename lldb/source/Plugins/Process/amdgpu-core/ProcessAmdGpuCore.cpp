@@ -386,15 +386,27 @@ bool ProcessAmdGpuCore::initRocm() {
                               /*flat_aperture=*/std::nullopt,
                               /*is_pointee_default=*/true});
   m_address_spaces.push_back({"region", (uint64_t)DW_ASPACE_AMDGPU::region,
-                              /*is_thread_specific=*/false});
+                              /*is_thread_specific=*/false,
+                              /*flat_aperture=*/std::nullopt,
+                              /*is_pointee_default=*/false,
+                              /*null_address=*/g_amdgpu_null_address_32});
   m_address_spaces.push_back({"local", (uint64_t)DW_ASPACE_AMDGPU::local,
-                              /*is_thread_specific=*/true});
+                              /*is_thread_specific=*/true,
+                              /*flat_aperture=*/std::nullopt,
+                              /*is_pointee_default=*/false,
+                              /*null_address=*/g_amdgpu_null_address_32});
   m_address_spaces.push_back({"private_lane",
                               (uint64_t)DW_ASPACE_AMDGPU::private_lane,
-                              /*is_thread_specific=*/true});
+                              /*is_thread_specific=*/true,
+                              /*flat_aperture=*/std::nullopt,
+                              /*is_pointee_default=*/false,
+                              /*null_address=*/g_amdgpu_null_address_32});
   m_address_spaces.push_back({"private_wave",
                               (uint64_t)DW_ASPACE_AMDGPU::private_wave,
-                              /*is_thread_specific=*/true});
+                              /*is_thread_specific=*/true,
+                              /*flat_aperture=*/std::nullopt,
+                              /*is_pointee_default=*/false,
+                              /*null_address=*/g_amdgpu_null_address_32});
 
   return true;
 }

@@ -1795,17 +1795,9 @@ ValueObject::ProcessAddrAndType ValueObject::GetPointeeProcessAddress() {
     return {ProcessAddress(), type};
   ExecutionContext exe_ctx(GetExecutionContextRef());
   Process *process = exe_ctx.GetProcessPtr();
-  // A null pointer points to the null address. 0 is a null pointer in the
-  // address space pointers point into by default, such as AMDGPU's generic
-  // address space; in others, such as AMDGPU private or local memory, 0 is a
-  // valid address.
-  if (pointer == 0 && process &&
-      process->GetDefaultPointeeAddressSpace() == address_space)
-    return {ProcessAddress(0), type};
   if (!process)
     return {MakeProcessAddress(*this, pointer, address_space), type};
-  // A pointer into an address space with a flat aperture maps to the default
-  // address space; in one without, the pointer's value is the address.
+  // The process handles null representations and flat aperture mappings.
   llvm::Expected<ProcessAddress> load_addr =
       process->PointerToLoadAddress(pointer, address_space);
   if (!load_addr) {

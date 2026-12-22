@@ -795,7 +795,8 @@ The response is a JSON array of dictionaries, one per address space:
 ```
     [
       {"name":"global","space_id":1,"is_thread_specific":false},
-      {"name":"local","space_id":2,"is_thread_specific":true}
+      {"name":"local","space_id":2,"is_thread_specific":true,
+       "null_address":4294967295}
     ]
 ```
 
@@ -804,6 +805,13 @@ Each dictionary has the following keys:
 * `name`: the human readable name of the address space.
 * `space_id`: the integer identifier of the address space.
 * `is_thread_specific`: true if the address space is thread specific.
+* `is_pointee_default`: optional, true if pointers whose type names no address
+  space point into this address space, such as generic pointers on AMDGPU. At
+  most one address space sets it.
+* `null_address`: optional, the integer representation of a null pointer in
+  this address space. An explicit `0` means zero is null. If omitted, zero is
+  null only in the default pointee address space and remains a valid offset
+  in other advertised address spaces.
 
 The client only sends this packet when the server advertised `address-spaces+`
 in its `qSupported` response. If a server that advertised the feature has no
