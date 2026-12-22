@@ -56,6 +56,7 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
 
   // A resume attempt abandons the previous all-stop operation, even if
   // re-enabling wave creation fails.
+  const bool partial_stop = m_stopping_all_waves;
   m_stopping_all_waves = false;
   m_waves_pending_stop.clear();
   m_interrupt_pending = false;
@@ -181,6 +182,17 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
       continue;
 
     const bool single_step = wave_action.resume_state == eStateStepping;
+    // After a partial stop a wave may still be running or have exited.
+    // Neither needs another continue.
+    if (partial_stop && !single_step) {
+      amd_dbgapi_wave_state_t state;
+      amd_dbgapi_status_t status = amd_dbgapi_wave_get_info(
+          wave->GetWaveID(), AMD_DBGAPI_WAVE_INFO_STATE, sizeof(state), &state);
+      if (status == AMD_DBGAPI_STATUS_ERROR_INVALID_WAVE_ID ||
+          (status == AMD_DBGAPI_STATUS_SUCCESS &&
+           state != AMD_DBGAPI_WAVE_STATE_STOP))
+        continue;
+    }
     Status resume_result = wave->Resume(single_step);
     if (resume_result.Fail())
       return Status::FromErrorStringWithFormat(
@@ -204,11 +216,36 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
 }
 
 Status ProcessAMDGPU::Halt() {
+  if (!IsRunning())
+    return Status();
+
+  const bool initial_interrupt = m_interrupt_pending && !m_stopping_all_waves;
+  llvm::Expected<bool> all_waves_stopped = AdvanceStopAllWaves();
+  if (!all_waves_stopped) {
+    // During a loader update LLDB may interrupt the GPU to set a breakpoint.
+    // An error reply would close the GPU connection.
+    if (initial_interrupt && !m_debugger->HasPendingLoaderUpdate()) {
+      m_interrupt_pending = false;
+      return Status::FromError(all_waves_stopped.takeError());
+    }
+
+    // Preserve the original stop instead of waiting indefinitely after an
+    // error. Some waves may still be running in this fallback case.
+    m_stopping_all_waves = true;
+    LLDB_LOG_ERROR(GetLog(GDBRLog::Plugin), all_waves_stopped.takeError(),
+                   "Failed to stop all GPU waves: {0}");
+  } else if (!*all_waves_stopped) {
+    return Status();
+  }
+
+  UpdateThreads();
   SetState(StateType::eStateStopped, true);
   return Status();
 }
 
 Status ProcessAMDGPU::Detach() {
+  m_debugger->FinishLoaderBreakpoint();
+
   // Detaching from the AMD debug library resumes every stopped wave, as
   // ROCgdb's detach does. The native process stays under the debugger.
   if (llvm::Error err = RunAmdDbgApiCommand(
@@ -240,17 +277,7 @@ Status ProcessAMDGPU::Interrupt() {
     return Status();
 
   m_interrupt_pending = true;
-  llvm::Expected<bool> all_waves_stopped = AdvanceStopAllWaves();
-  if (!all_waves_stopped) {
-    m_interrupt_pending = false;
-    return Status::FromError(all_waves_stopped.takeError());
-  }
-
-  if (*all_waves_stopped) {
-    UpdateThreads();
-    Halt();
-  }
-  return Status();
+  return Halt();
 }
 
 Status ProcessAMDGPU::Kill() { return Status(); }
@@ -870,9 +897,6 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Unknown event kind: %d", eventKind);
     break;
   }
-
-  if (eventKind != AMD_DBGAPI_EVENT_KIND_NONE)
-    amd_dbgapi_event_processed(eventId);
 
   return result;
 }

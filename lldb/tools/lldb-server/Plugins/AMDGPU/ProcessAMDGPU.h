@@ -112,6 +112,7 @@ public:
 
   bool handleWaveStop(amd_dbgapi_event_id_t eventId);
 
+  /// The caller owns the event and decides when to acknowledge it.
   bool handleDebugEvent(amd_dbgapi_event_id_t eventId,
                         amd_dbgapi_event_kind_t eventKind);
 

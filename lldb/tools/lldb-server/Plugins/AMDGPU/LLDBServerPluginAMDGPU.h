@@ -18,6 +18,7 @@
 #include "ProcessAMDGPU.h"
 #include "llvm/ADT/StringRef.h"
 #include <amd-dbgapi/amd-dbgapi.h>
+#include <optional>
 
 namespace lldb_private {
 
@@ -58,12 +59,18 @@ public:
   llvm::StringRef GetPluginName() override;
   GPUActions GetInitializeActions() override;
   std::optional<struct GPUActions> NativeProcessIsStopping() override;
+  void NativeProcessWillResume(lldb::pid_t pid) override;
   void NativeProcessDidExit(const WaitStatus &exit_status) override;
   llvm::Expected<GPUPluginBreakpointHitResponse>
   BreakpointWasHit(GPUPluginBreakpointHitArgs &args) override;
   std::optional<LLDBSettings> GetLLDBSettings() override;
   std::optional<GPUDynamicLoaderResponse>
   GetGPUDynamicLoaderLibraryInfos(const GPUDynamicLoaderArgs &args) override;
+
+  /// Complete a pending code object update before host resume or GPU detach.
+  void FinishLoaderBreakpoint();
+
+  bool HasPendingLoaderUpdate() const { return m_loader_stop.has_value(); }
 
   /// Called by the GPU process once it has detached from the AMD debug
   /// library, which closes the notifier that the plug-in watches.
@@ -132,6 +139,13 @@ private:
   bool ReadyToAttachDebugLibrary();
   bool ReadyToSetGpuLoaderBreakpointByAddress();
   ProcessAMDGPU *GetGPUProcess() const;
+
+  // ROCr serializes changes to the code object list.
+  struct LoaderStop {
+    lldb::pid_t pid;
+    amd_dbgapi_event_id_t update_id;
+  };
+  std::optional<LoaderStop> m_loader_stop;
 
   Status m_main_loop_status;
   MainLoopBase::ReadHandleUP m_gpu_event_read_up;
