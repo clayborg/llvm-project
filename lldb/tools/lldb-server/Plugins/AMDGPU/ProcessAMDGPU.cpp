@@ -111,6 +111,7 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
     WaveResumeAction &wave_action = wave_actions[gpu_thread->GetWave()];
     wave_action.lanes.push_back(gpu_thread);
     gpu_thread->SetImplicitlyResumed(false);
+    gpu_thread->m_requested_step = action && action->state == eStateStepping;
 
     if (action == nullptr) {
       LLDB_LOG(log, "no action specified for pid {0} tid {1}", GetID(),
