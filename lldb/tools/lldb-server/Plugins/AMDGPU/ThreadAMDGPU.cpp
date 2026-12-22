@@ -27,10 +27,13 @@ ThreadAMDGPU::CreateGPUShadowThread(ProcessAMDGPU &process) {
   auto shadow_thread = std::make_unique<ThreadAMDGPU>(
       process, AMDGPU_SHADOW_THREAD_ID,
       std::make_shared<WaveAMDGPU>(AMD_DBGAPI_WAVE_NONE), AMD_DBGAPI_LANE_NONE);
-  // The shadow thread's SIGTRAP is only for the initial stop. An interrupt
-  // with no waves should report SIGSTOP just like one with live waves.
-  if (!process.IsInterruptPending())
+  if (process.DidSteppingWaveExit()) {
+    // When stepping a second wave, LLDB may have suspended the shadow
+    // thread. Tell it to discard the previous exit before reporting this one.
+    shadow_thread->SetImplicitlyResumed(true);
+  } else if (!process.IsInterruptPending()) {
     shadow_thread->SetStopReason(lldb::eStopReasonSignal, SIGTRAP);
+  }
   return shadow_thread;
 }
 
@@ -63,7 +66,7 @@ bool ThreadAMDGPU::GetStopReason(ThreadStopInfo &stop_info,
   // shadow thread), LLDB would immediately continue past the end of the step.
   if (process.DidSteppingWaveExit() &&
       process.GetCurrentThreadID() == GetID() &&
-      (IsShadowThread() || stop_info.reason == lldb::eStopReasonNone)) {
+      stop_info.reason == lldb::eStopReasonNone) {
     stop_info.reason = lldb::eStopReasonSignal;
     stop_info.signo = SIGTRAP;
     description = "stepped wave exited";

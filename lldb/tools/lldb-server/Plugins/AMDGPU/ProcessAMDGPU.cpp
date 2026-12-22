@@ -111,12 +111,12 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
     const bool is_thread_specific_action =
         action && action->tid != LLDB_INVALID_THREAD_ID;
 
-    // The shadow thread is LLDB's placeholder before real GPU lanes are
-    // materialized. It has no backing wave to resume, but a resume action for
-    // it still means the GPU process should transition to running below.
+    // The shadow thread has no backing wave. After a step it can coexist
+    // with suspended lanes, so preserve any action already seen for them.
     if (gpu_thread->IsShadowThread()) {
-      had_resume_action = action && (action->state == eStateRunning ||
-                                     action->state == eStateStepping);
+      if (action &&
+          (action->state == eStateRunning || action->state == eStateStepping))
+        had_resume_action = true;
       continue;
     }
 
@@ -492,20 +492,19 @@ lldb::tid_t ProcessAMDGPU::ChooseCurrentThread() {
   return current_thread ? current_thread->GetID() : m_threads.front()->GetID();
 }
 
-// Choose which thread is the current thread and update the current thread ID to
-// match.
-void ProcessAMDGPU::UpdateCurrentThread() {
-  lldb::tid_t tid = ChooseCurrentThread();
-  SetCurrentThreadID(tid);
-  m_pending_notification_wave_id.reset();
-}
-
 size_t ProcessAMDGPU::UpdateThreads() {
   UpdateThreadListFromWaves();
-  if (m_threads.empty()) {
+  // If no wave reported a new stop, the remaining lanes may still be
+  // suspended at a breakpoint. Report the step on a separate thread so
+  // LLDB observes the exit without consuming those lanes' stop reasons.
+  if (m_threads.empty() ||
+      (m_stepping_wave_exited && !m_pending_notification_wave_id)) {
     m_threads.push_back(ThreadAMDGPU::CreateGPUShadowThread(*this));
+    SetCurrentThreadID(ThreadAMDGPU::AMDGPU_SHADOW_THREAD_ID);
+  } else {
+    SetCurrentThreadID(ChooseCurrentThread());
   }
-  UpdateCurrentThread();
+  m_pending_notification_wave_id.reset();
   return m_threads.size();
 }
 

@@ -240,7 +240,6 @@ private:
   void UpdateThreadListFromWaves();
   ThreadAMDGPU *FindThread(std::function<bool(ThreadAMDGPU &)> pred);
   lldb::tid_t ChooseCurrentThread();
-  void UpdateCurrentThread();
 
   // Return the address LLDB asked to watch for a watchpoint that the stopped
   // wave triggered. A write anywhere in a block triggers every watchpoint on
