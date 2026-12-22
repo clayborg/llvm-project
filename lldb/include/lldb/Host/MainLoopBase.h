@@ -13,6 +13,7 @@
 #include "lldb/Utility/Status.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/ErrorHandling.h"
+#include <cassert>
 #include <chrono>
 #include <functional>
 #include <mutex>
@@ -38,6 +39,7 @@ namespace lldb_private {
 class MainLoopBase {
 private:
   class ReadHandle;
+  class ClientHandle;
 
 public:
   using TimePoint = std::chrono::time_point<std::chrono::steady_clock,
@@ -47,6 +49,7 @@ public:
   virtual ~MainLoopBase() = default;
 
   typedef std::unique_ptr<ReadHandle> ReadHandleUP;
+  typedef std::unique_ptr<ClientHandle> ClientHandleUP;
 
   typedef std::function<void(MainLoopBase &)> Callback;
 
@@ -82,6 +85,15 @@ public:
   // This should only be performed from a callback. Do not attempt to terminate
   // the processing from another thread.
   virtual void RequestTermination() { m_terminate_request = true; }
+
+  // Register a client, such as a connection that this loop serves. The
+  // returned handle keeps the loop running: when the last client handle is
+  // destroyed, the loop terminates as if RequestTermination() were called.
+  // Like RequestTermination(), destroy a handle only from a callback.
+  ClientHandleUP RegisterClient() {
+    ++m_num_clients;
+    return ClientHandleUP(new ClientHandle(*this));
+  }
 
 protected:
   ReadHandleUP CreateReadHandle(const lldb::IOObjectSP &object_sp) {
@@ -121,6 +133,28 @@ private:
     ReadHandle(const ReadHandle &) = delete;
     const ReadHandle &operator=(const ReadHandle &) = delete;
   };
+
+  class ClientHandle {
+  public:
+    ~ClientHandle() { m_mainloop.UnregisterClient(); }
+
+  private:
+    ClientHandle(MainLoopBase &mainloop) : m_mainloop(mainloop) {}
+
+    MainLoopBase &m_mainloop;
+
+    friend class MainLoopBase;
+    ClientHandle(const ClientHandle &) = delete;
+    const ClientHandle &operator=(const ClientHandle &) = delete;
+  };
+
+  void UnregisterClient() {
+    assert(m_num_clients > 0);
+    if (--m_num_clients == 0)
+      RequestTermination();
+  }
+
+  unsigned m_num_clients = 0;
 
   MainLoopBase(const MainLoopBase &) = delete;
   const MainLoopBase &operator=(const MainLoopBase &) = delete;

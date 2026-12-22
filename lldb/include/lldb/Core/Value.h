@@ -11,6 +11,7 @@
 
 #include "lldb/Symbol/CompilerType.h"
 #include "lldb/Utility/DataBufferHeap.h"
+#include "lldb/Utility/ProcessAddress.h"
 #include "lldb/Utility/Scalar.h"
 #include "lldb/Utility/Status.h"
 #include "lldb/lldb-enumerations.h"
@@ -133,6 +134,12 @@ public:
 
   uint64_t GetValueByteSize(Status *error_ptr, ExecutionContext *exe_ctx);
 
+  /// Return the address held by this value as \a exe_ctx's thread sees it.
+  /// An address in the default address space carries no thread.
+  ProcessAddress GetProcessAddress(const ExecutionContext *exe_ctx) const {
+    return GetProcessAddress(exe_ctx, m_value.ULongLong(LLDB_INVALID_ADDRESS));
+  }
+
   Status GetValueAsData(ExecutionContext *exe_ctx, DataExtractor &data,
                         Module *module); // Can be nullptr
 
@@ -202,6 +209,11 @@ protected:
   DataBufferHeap m_data_buffer;
   uint64_t m_data_buffer_bit_offset = 0;
   std::optional<uint64_t> m_address_space_id;
+
+private:
+  /// Use an already resolved address without changing the stored file address.
+  ProcessAddress GetProcessAddress(const ExecutionContext *exe_ctx,
+                                   lldb::addr_t address) const;
 };
 
 class ValueList {

@@ -61,6 +61,7 @@
 #include "lldb/Target/StructuredDataPlugin.h"
 #include "lldb/Target/SystemRuntime.h"
 #include "lldb/Target/Target.h"
+#include "lldb/Target/TargetGroup.h"
 #include "lldb/Target/TargetList.h"
 #include "lldb/Target/Thread.h"
 #include "lldb/Target/ThreadGroupSIMD.h"
@@ -1310,6 +1311,12 @@ StateType Process::GetState() {
     return m_public_state.GetValue();
 }
 
+bool Process::IsStoppedForUser() {
+  ProcessRunLock::ProcessRunLocker locker;
+  return locker.TryLock(&GetRunLock()) &&
+         m_user_stop_state == UserStopState::Stopped;
+}
+
 void Process::SetPublicState(StateType new_state, bool restarted) {
   const bool new_state_is_stopped = StateIsStoppedState(new_state, false);
   if (new_state_is_stopped) {
@@ -1351,6 +1358,14 @@ void Process::SetPublicState(StateType new_state, bool restarted) {
 }
 
 Status Process::Resume() {
+  std::shared_ptr<TargetGroupWithRunControl> group_sp =
+      GetTarget().GetFirstTargetGroupOfType<TargetGroupWithRunControl>();
+  if (group_sp)
+    return group_sp->Resume(*this);
+  return ResumeSingleProcess();
+}
+
+Status Process::ResumeSingleProcess() {
   Log *log(GetLog(LLDBLog::State | LLDBLog::Process));
   LLDB_LOGF(log, "(plugin = %s) -- locking run lock", GetPluginName().data());
   if (!m_public_run_lock.SetRunning()) {
@@ -3577,7 +3592,7 @@ Status Process::Halt(bool clear_thread_plans, bool use_run_lock) {
 
   EventSP event_sp;
 
-  SendAsyncInterrupt();
+  InterruptSingleProcess();
 
   if (m_public_state.GetValue() == eStateAttaching) {
     // Don't hijack and eat the eStateExited as the code that was doing the
@@ -3603,6 +3618,11 @@ Status Process::Halt(bool clear_thread_plans, bool use_run_lock) {
     return Status::FromErrorStringWithFormat("Halt timed out. State = %s",
                                              StateAsCString(GetState()));
   }
+
+  // The group ignores stops delivered to the halt listener. Report a
+  // user halt after restoring the original listener.
+  if (use_run_lock && state == eStateStopped)
+    PublishUserStop(ProcessEventData::GetInterruptedFromEvent(event_sp.get()));
 
   BroadcastEvent(event_sp);
 
@@ -3680,7 +3700,7 @@ Status Process::StopForDestroyOrDetach(lldb::EventSP &exit_event_sp) {
         Listener::MakeListener("lldb.Process.StopForDestroyOrDetach.hijack"));
     HijackProcessEvents(listener_sp);
 
-    SendAsyncInterrupt();
+    InterruptSingleProcess();
 
     // Consume the interrupt event.
     StateType state = WaitForProcessToStop(GetInterruptTimeout(),
@@ -4176,6 +4196,13 @@ void Process::ControlPrivateStateThread(uint32_t signal) {
 }
 
 void Process::SendAsyncInterrupt(Thread *thread) {
+  if (!thread && !m_mod_id.IsRunningExpression() &&
+      TargetGroupWithRunControl::HandleInterrupt(*this))
+    return;
+  InterruptSingleProcess(thread);
+}
+
+void Process::InterruptSingleProcess(Thread *thread) {
   if (thread != nullptr)
     m_interrupt_tid = thread->GetProtocolID();
   else
@@ -4588,6 +4615,12 @@ bool Process::ProcessEventData::ForwardEventToPendingListeners(
   return m_update_state > 1;
 }
 
+void Process::PublishUserStop(bool interrupted) {
+  m_user_stop_state = UserStopState::Publishing;
+  TargetGroupWithRunControl::ProcessDidStop(*this, interrupted);
+  m_user_stop_state = UserStopState::Stopped;
+}
+
 void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
   // We only have work to do for state changed events:
   if (event_ptr->GetType() != Process::eBroadcastBitStateChanged)
@@ -4610,6 +4643,24 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
   if (m_update_state != 1)
     return;
   m_update_state++;
+
+  // An expression can stop and restart inside a breakpoint condition.
+  // Only the enclosing stop should affect the group.
+  const bool in_expression = process_sp->GetModIDRef().IsRunningExpression();
+  if (!in_expression)
+    process_sp->m_user_stop_state = UserStopState::None;
+
+  // SetPublicState runs before breakpoint commands and stop hooks. Wait
+  // until they have decided whether to resume before notifying the group.
+  auto finish_stop = llvm::make_scope_exit([&] {
+    if (in_expression || m_state != eStateStopped)
+      return;
+    if (m_restarted) {
+      TargetGroupWithRunControl::ProcessDidRestart(*process_sp);
+      return;
+    }
+    process_sp->PublishUserStop(m_interrupted);
+  });
 
   process_sp->SetPublicState(
       m_state, Process::ProcessEventData::GetRestartedFromEvent(event_ptr));

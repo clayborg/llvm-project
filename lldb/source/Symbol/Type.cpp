@@ -590,13 +590,12 @@ bool Type::ResolveCompilerType(ResolveState compiler_type_resolve_state) {
     encoding_type = GetEncodingType();
     auto make_pointer_type = [this](CompilerType pointee_type) {
       if (m_payload != LLDB_DEFAULT_ADDRESS_SPACE_ID) {
-        if (llvm::Expected<CompilerType> qualified_or_err =
-                pointee_type.AddAddressSpaceModifier(m_payload)) {
-          pointee_type = *qualified_or_err;
-        } else {
-          LLDB_LOG_ERROR(GetLog(LLDBLog::Symbols), qualified_or_err.takeError(),
+        if (llvm::Expected<CompilerType> pointer_or_err =
+                pointee_type.GetPointerTypeInAddressSpace(m_payload))
+          return *pointer_or_err;
+        else
+          LLDB_LOG_ERROR(GetLog(LLDBLog::Symbols), pointer_or_err.takeError(),
                          "Unable to add address space modifier: {0}");
-        }
       }
       return pointee_type.GetPointerType();
     };

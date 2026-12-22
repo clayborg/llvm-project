@@ -33,7 +33,8 @@ enum {
   BreakpointIDThirdStop = 4,
   BreakpointIDResumeAndWaitForResume = 5,
   BreakpointIDWaitForStop = 6,
-  BreakpointIDHaltNativeProcess = 7
+  BreakpointIDHaltNativeProcess = 7,
+  BreakpointIDStopGPUWhenRunning = 8
 };
 
 LLDBServerPluginMockGPU::LLDBServerPluginMockGPU(
@@ -72,6 +73,13 @@ LLDBServerPluginMockGPU::~LLDBServerPluginMockGPU() {
 
 llvm::StringRef LLDBServerPluginMockGPU::GetPluginName() {
   return "mock-gpu";
+}
+
+std::optional<LLDBSettings> LLDBServerPluginMockGPU::GetLLDBSettings() {
+  std::optional<LLDBSettings> settings = LLDBServerPlugin::GetLLDBSettings();
+  if (const char *sync = std::getenv("LLDB_MOCK_GPU_TARGET_GROUP_SYNC"))
+    settings->target_group_sync = llvm::StringRef(sync) == "1";
+  return settings;
 }
 
 void LLDBServerPluginMockGPU::CloseFDs() {
@@ -135,6 +143,10 @@ std::optional<GPUPluginConnectionInfo> LLDBServerPluginMockGPU::CreateConnection
     if (const char *url = std::getenv("LLDB_MOCK_GPU_CONNECT_URL"))
       connection_info.connect_url = url;
     connection_info.copy_cpu_breakpoints_during_attaching = true;
+    // Tests set LLDB_MOCK_GPU_SYNCHRONOUS_CONNECT to have lldb wait for the
+    // GPU's first stop, as it does for the AMDGPU plug-in.
+    connection_info.synchronous =
+        std::getenv("LLDB_MOCK_GPU_SYNCHRONOUS_CONNECT") != nullptr;
     LLDB_LOGF(log, "%s listening to %u", __PRETTY_FUNCTION__, listen_port);
     
     m_listen_socket = std::move(*sock);
@@ -254,25 +266,38 @@ LLDBServerPluginMockGPU::BreakpointWasHit(GPUPluginBreakpointHitArgs &args) {
   } else if (bp_identifier == BreakpointIDHaltNativeProcess) {
     // Halt the native process while it runs, as a GPU plug-in does when its
     // GPU stops. It stays stopped at this breakpoint until the client resumes
-    // it.
-    HaltNativeProcessWhenItRuns();
+    // it. Wait out a single step as well: an interrupt that comes during one
+    // can be lost to the stop that ends the step.
+    CallWhenRunning([this] { return m_native_process.GetCurrentProcess(); },
+                    [this] { HaltNativeProcessIfNeeded(); });
+  } else if (bp_identifier == BreakpointIDStopGPUWhenRunning) {
+    // Make the GPU stop on its own once it runs, as a real GPU does at a
+    // breakpoint or an exception.
+    CallWhenRunning([this] { return GetGPUProcess(); },
+                    [this] {
+                      GetGPUProcess()->StopWith(eStopReasonException, 0,
+                                                "mock GPU exception");
+                    });
   }
 
   return response;
 }
 
-void LLDBServerPluginMockGPU::HaltNativeProcessWhenItRuns() {
+void LLDBServerPluginMockGPU::CallWhenRunning(
+    std::function<NativeProcessProtocol *()> get_process,
+    std::function<void()> fn) {
   NativeProcessProtocol *native_process = m_native_process.GetCurrentProcess();
   if (!native_process || !native_process->IsAlive())
     return;
-  // Wait out a single step as well: an interrupt that comes during one can be
-  // lost to the stop that ends the step.
-  if (native_process->GetState() == eStateRunning) {
-    HaltNativeProcessIfNeeded();
+  NativeProcessProtocol *process = get_process();
+  if (process && process->GetState() == eStateRunning) {
+    fn();
     return;
   }
   m_main_loop.AddCallback(
-      [this](MainLoopBase &) { HaltNativeProcessWhenItRuns(); },
+      [this, get_process, fn](MainLoopBase &) {
+        CallWhenRunning(get_process, fn);
+      },
       std::chrono::milliseconds(100));
 }
 
@@ -301,6 +326,12 @@ GPUActions LLDBServerPluginMockGPU::GetInitializeActions() {
     GPUBreakpointInfo bp;
     bp.identifier = BreakpointIDHaltNativeProcess;
     bp.name_info = {"a.out", "gpu_halt_native_process"};
+    init_actions.breakpoints.emplace_back(std::move(bp));
+  }
+  {
+    GPUBreakpointInfo bp;
+    bp.identifier = BreakpointIDStopGPUWhenRunning;
+    bp.name_info = {"a.out", "gpu_stop_when_running"};
     init_actions.breakpoints.emplace_back(std::move(bp));
   }
   // Add some symbols to the GPU actions that should be delivered to the

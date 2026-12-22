@@ -89,22 +89,23 @@ llvm::json::Value toJSON(const GPUBreakpointInfo &data) {
 bool fromJSON(const llvm::json::Value &value, LLDBSettings &data,
               llvm::json::Path path) {
   ObjectMapper o(value, path);
-  return o && 
-         o.map("dyld_plugin_name", data.dyld_plugin_name) &&
-         o.map("gpu_plugin_name", data.gpu_plugin_name) && 
-         o.map("send_dyld_packet_to_gpu",
-               data.send_dyld_packet_to_gpu) &&
-         o.mapOptional("kill_should_detach", data.kill_should_detach);
+  return o && o.map("dyld_plugin_name", data.dyld_plugin_name) &&
+         o.map("gpu_plugin_name", data.gpu_plugin_name) &&
+         o.map("send_dyld_packet_to_gpu", data.send_dyld_packet_to_gpu) &&
+         o.mapOptional("kill_should_detach", data.kill_should_detach) &&
+         o.mapOptional("target_group_sync", data.target_group_sync);
 }
 
 llvm::json::Value toJSON(const LLDBSettings &data) {
-  return json::Value(Object{
+  Object settings{
       {"dyld_plugin_name", data.dyld_plugin_name},
       {"gpu_plugin_name", data.gpu_plugin_name},
-      {"send_dyld_packet_to_gpu",
-       data.send_dyld_packet_to_gpu},
+      {"send_dyld_packet_to_gpu", data.send_dyld_packet_to_gpu},
       {"kill_should_detach", data.kill_should_detach},
-  });
+  };
+  if (data.target_group_sync)
+    settings["target_group_sync"] = *data.target_group_sync;
+  return settings;
 }
 
 //------------------------------------------------------------------------------

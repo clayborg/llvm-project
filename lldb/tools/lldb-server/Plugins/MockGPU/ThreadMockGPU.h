@@ -21,8 +21,6 @@ class ProcessMockGPU;
 class NativeProcessLinux;
 
 class ThreadMockGPU : public NativeThreadProtocol {
-  friend class ProcessMockGPU;
-
 public:
   ThreadMockGPU(ProcessMockGPU &process, lldb::tid_t tid, lldb::tid_t lane_id,
                 lldb::tid_t simd_id);
@@ -55,9 +53,14 @@ public:
 
   const ProcessMockGPU &GetProcess() const;
 
+  /// Set the reason this thread reports at the next stop. An empty
+  /// \p description reports the default one, unless \p reason is
+  /// eStopReasonNone.
+  void SetStopReason(lldb::StopReason reason, uint32_t signo = 0,
+                     llvm::StringRef description = {});
+
 private:
   // Member Variables
-  lldb::StateType m_state;
   ThreadStopInfo m_stop_info;
   RegisterContextMockGPU m_reg_context;
   std::string m_stop_description;

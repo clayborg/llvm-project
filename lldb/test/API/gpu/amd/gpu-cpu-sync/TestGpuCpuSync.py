@@ -67,3 +67,7 @@ class GpuCpuSyncTestCase(AmdGpuTestCaseBase):
         self.assertGreater(
             len(gpu_threads), 0, "At least one GPU thread stopped at breakpoint"
         )
+
+        # Leave the CPU running. When the host unloads the code object at
+        # exit, the wave from the breakpoint stop no longer exists.
+        self.continue_gpu_to_exit()

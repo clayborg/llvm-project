@@ -153,6 +153,20 @@ class AmdGpuTestCaseBase(GpuTestCaseBase):
             self.gpu_process, gpu_bkpt_id
         )
 
+    def continue_gpu_to_exit(self):
+        """Continue only the GPU and check that both processes exit cleanly."""
+        listener = self.dbg.GetListener()
+        self.assertState(self.cpu_process.GetState(), lldb.eStateRunning)
+        self.assertSuccess(self.gpu_process.Continue())
+        lldbutil.expect_state_changes(
+            self, listener, self.gpu_process, [lldb.eStateRunning, lldb.eStateExited]
+        )
+        lldbutil.expect_state_changes(
+            self, listener, self.cpu_process, [lldb.eStateExited]
+        )
+        self.assertEqual(self.cpu_process.GetExitStatus(), 0)
+        self.assertEqual(self.gpu_process.GetExitStatus(), 0)
+
     def stop_cpu_if_running(self, listener: lldb.SBListener):
         if self.cpu_process.GetState() != lldb.eStateRunning:
             return

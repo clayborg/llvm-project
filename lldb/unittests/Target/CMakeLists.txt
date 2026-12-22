@@ -13,6 +13,7 @@ add_lldb_unittest(TargetTests
   RemoteAwarePlatformTest.cpp
   SectionLoadListTest.cpp
   StackFrameRecognizerTest.cpp
+  StackIDTest.cpp
   SummaryStatisticsTest.cpp
   TargetGroupTest.cpp
   ThreadPlanStackTest.cpp

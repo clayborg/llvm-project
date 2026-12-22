@@ -82,6 +82,23 @@ class TestMockGPUDetach(GpuTestCaseBase):
         self.assertState(gpu_process.GetState(), lldb.eStateDetached)
         self.assertState(process.GetState(), lldb.eStateExited)
 
+    def test_detach_the_gpu_target_after_the_process_exits(self):
+        """lldb-server keeps serving the GPU target after the process exits,
+        until lldb is done with it, although the plug-in's GDB server shares
+        lldb-server's main loop. Here the mock GPU process outlives the
+        process, so lldb can still detach from it."""
+        # lldb-server inherits this, and the mock GPU process then stays when
+        # the process exits.
+        os.environ["LLDB_MOCK_GPU_OUTLIVE_NATIVE_PROCESS"] = "1"
+        self.addTearDownHook(
+            lambda: os.environ.pop("LLDB_MOCK_GPU_OUTLIVE_NATIVE_PROCESS")
+        )
+        process, gpu_process = self.run_to_the_gpu_target()
+        self.assertSuccess(process.Continue())
+        self.assertState(process.GetState(), lldb.eStateExited)
+        self.assertSuccess(gpu_process.Detach())
+        self.assertState(gpu_process.GetState(), lldb.eStateDetached)
+
     def test_kill_the_gpu_target(self):
         """Killing the GPU target detaches it instead, since the process owns
         the program and the mock GPU plug-in keeps the default

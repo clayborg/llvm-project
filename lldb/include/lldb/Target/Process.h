@@ -42,6 +42,7 @@
 #include "lldb/Target/Memory.h"
 #include "lldb/Target/MemoryTagManager.h"
 #include "lldb/Target/QueueList.h"
+#include "lldb/Target/StackID.h"
 #include "lldb/Target/ThreadList.h"
 #include "lldb/Target/ThreadPlanStack.h"
 #include "lldb/Target/Trace.h"
@@ -324,8 +325,9 @@ public:
                   "  m_running_user_expression: {5}\n"
                   "  m_running_utility_function: {6}\n",
                   m_stop_id, m_last_natural_stop_id, m_resume_id, m_memory_id,
-                  m_last_user_expression_resume, m_running_user_expression,
-                  m_running_utility_function);
+                  m_last_user_expression_resume,
+                  m_running_user_expression.load(),
+                  m_running_utility_function.load());
   }
 
 private:
@@ -334,8 +336,10 @@ private:
   uint32_t m_resume_id = 0;
   uint32_t m_memory_id = 0;
   uint32_t m_last_user_expression_resume = 0;
-  uint32_t m_running_user_expression = false;
-  uint32_t m_running_utility_function = 0;
+  // A target group reads these from other threads. See
+  // TargetGroupWithRunControl.
+  std::atomic<uint32_t> m_running_user_expression = 0;
+  std::atomic<uint32_t> m_running_utility_function = 0;
   lldb::EventSP m_last_natural_stop_event;
 };
 
@@ -361,6 +365,7 @@ class Process : public std::enable_shared_from_this<Process>,
   friend class ProcessEventData;
   friend class StopInfo;
   friend class Target;
+  friend class TargetGroupWithRunControl;
   friend class ThreadList;
   friend class MemoryCache;
 
@@ -856,6 +861,9 @@ public:
   /// Resumes all of a process's threads as configured using the Thread run
   /// control functions.
   ///
+  /// With group synchronization enabled, all live members must be stopped.
+  /// Resume them in group order without waiting for their running events.
+  ///
   /// Threads for a process should be updated with one of the run control
   /// actions (resume, step, or suspend) that they should take when the
   /// process is resumed. If no run control action is given to a thread it
@@ -1301,6 +1309,15 @@ public:
   /// \see lldb::StateType
   lldb::StateType GetState();
 
+  /// Return true after stop actions finish and before the next resume
+  /// takes the run lock.
+  bool IsStoppedForUser();
+
+  /// Return true while the group handles this process's final stop.
+  bool IsPublishingStop() const {
+    return m_user_stop_state == UserStopState::Publishing;
+  }
+
   lldb::ExpressionResults
   RunThreadPlan(ExecutionContext &exe_ctx, lldb::ThreadPlanSP &thread_plan_sp,
                 const EvaluateExpressionOptions &options,
@@ -1494,6 +1511,15 @@ public:
   /// alternative to randomly picking FixCode/FixData address. Which could break
   /// platforms where there is a difference (only Arm Thumb at this time).
   lldb::addr_t FixAnyAddress(lldb::addr_t pc);
+
+  /// Compares the call frame addresses of two frames.
+  ///
+  /// \return
+  ///     Younger if \p lhs is younger than \p rhs, Older if it is older, and
+  ///     NoOpinion if the process does not order the frames.
+  virtual CFAComparison CompareCFAs(const StackID &lhs, const StackID &rhs) {
+    return CFAComparison::NoOpinion;
+  }
 
   /// Get the Modification ID of the process.
   ///
@@ -3378,6 +3404,17 @@ protected:
   std::vector<PreResumeCallbackAndBaton> m_pre_resume_actions;
   ProcessRunLock m_public_run_lock;
   ProcessRunLock m_private_run_lock;
+  // Public state can already be stopped while a stop hook can still resume us.
+  // Only the final decision to stay stopped starts publication.
+  enum class UserStopState {
+    None,       // Running or still deciding whether to stop.
+    Publishing, // The group is interrupting peers or labeling our stop.
+    Stopped,    // Eligible for a group resume once the run lock is free.
+  };
+  std::atomic<UserStopState> m_user_stop_state = UserStopState::None;
+
+  /// Keep the process stopped while the group finalizes its stop reason.
+  void PublishUserStop(bool interrupted);
   bool m_currently_handling_do_on_removals;
   bool m_resume_requested; // If m_currently_handling_event or
                            // m_currently_handling_do_on_removals are true,
@@ -3519,6 +3556,13 @@ protected:
   void SetAddressableBitMasks(AddressableBits bit_masks);
 
 private:
+  /// Resume this process under its public run lock. The caller has already
+  /// decided which members of the group to resume.
+  Status ResumeSingleProcess();
+
+  /// Send a process-local interrupt for a group stop or internal operation.
+  void InterruptSingleProcess(Thread *thread = nullptr);
+
   Status DestroyImpl(bool force_kill);
 
 #ifndef NDEBUG

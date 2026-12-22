@@ -82,6 +82,10 @@ public:
     return std::nullopt;
   };
 
+  /// Called after the client updates breakpoints and immediately before
+  /// lldb-server attempts to resume the native process.
+  virtual void NativeProcessWillResume(lldb::pid_t pid) {}
+
   /// Get the GPU plug-in notified when the native process exits.
   ///
   /// This function will get called when the native process exits. This allows

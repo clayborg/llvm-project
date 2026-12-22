@@ -490,6 +490,33 @@ TEST_F(MainLoopTest, TimedCallbackShortensSleep) {
   EXPECT_FALSE(long_callback_called);
 }
 
+TEST_F(MainLoopTest, ClientsKeepLoopRunning) {
+  MainLoop loop;
+  MainLoop::ClientHandleUP first = loop.RegisterClient();
+  MainLoop::ClientHandleUP second = loop.RegisterClient();
+  bool ran_after_first_client_left = false;
+  loop.AddPendingCallback([&](MainLoopBase &loop) {
+    first.reset();
+    // The second client keeps the loop running.
+    loop.AddCallback(
+        [&](MainLoopBase &) {
+          ran_after_first_client_left = true;
+          second.reset();
+        },
+        std::chrono::milliseconds(10));
+  });
+  ASSERT_THAT_ERROR(loop.Run().takeError(), llvm::Succeeded());
+  EXPECT_TRUE(ran_after_first_client_left);
+}
+
+TEST_F(MainLoopTest, RequestTerminationWithClients) {
+  MainLoop loop;
+  MainLoop::ClientHandleUP client = loop.RegisterClient();
+  loop.AddPendingCallback(
+      [](MainLoopBase &loop) { loop.RequestTermination(); });
+  ASSERT_THAT_ERROR(loop.Run().takeError(), llvm::Succeeded());
+}
+
 #ifdef LLVM_ON_UNIX
 TEST_F(MainLoopTest, DetectsEOF) {
 

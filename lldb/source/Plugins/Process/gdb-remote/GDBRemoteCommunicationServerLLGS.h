@@ -142,6 +142,8 @@ public:
 protected:
   MainLoop &m_mainloop;
   MainLoop::ReadHandleUP m_network_handle_up;
+  /// Keeps the main loop running while this server's client needs it.
+  MainLoop::ClientHandleUP m_client_up;
   NativeProcessProtocol::Manager &m_process_manager;
   lldb::tid_t m_current_tid = LLDB_INVALID_THREAD_ID;
   lldb::tid_t m_continue_tid = LLDB_INVALID_THREAD_ID;
@@ -392,9 +394,9 @@ private:
 
   void DataAvailableCallback();
 
-  /// Close the connection of a GPU plug-in's server once its client has gone,
-  /// and tell the plug-in, which decides whether its main loop ends.
-  void HandlePluginClientDisconnect();
+  /// Close the connection once the client has gone, and tell the plug-in of
+  /// this server, if any.
+  void HandleClientDisconnect();
 
   void SendProcessOutput();
 

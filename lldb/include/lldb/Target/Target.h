@@ -1226,6 +1226,16 @@ public:
                             lldb::addr_t *load_addr_ptr = nullptr,
                             bool *did_read_live_memory = nullptr);
 
+  /// Read memory at \a addr, in its address space and as its thread sees it.
+  /// With \a force_live_memory, read directly from the process without
+  /// falling back to the file cache. Otherwise, use the Address overload for
+  /// the default address space (including unloaded files) and for sections
+  /// that resolve without a thread in other address spaces. All other reads
+  /// go to the process with the original address and thread ID.
+  /// If a process is required but unavailable, return zero and set \a error.
+  size_t ReadMemory(const ProcessAddress &addr, void *dst, size_t dst_len,
+                    Status &error, bool force_live_memory = false);
+
   size_t ReadCStringFromMemory(const Address &addr, std::string &out_str,
                                Status &error, bool force_live_memory = false);
 
@@ -1355,6 +1365,9 @@ public:
 
   bool ResolveFileAddress(lldb::addr_t load_addr, Address &so_addr);
 
+  /// Resolve \a load_addr to the section loaded at it in its address space.
+  /// An address in a thread specific address space of the process resolves
+  /// only with a thread.
   bool ResolveLoadAddress(const ProcessAddress &load_addr, Address &so_addr,
                           uint32_t stop_id = SectionLoadHistory::eStopIDNow,
                           bool allow_section_end = false);

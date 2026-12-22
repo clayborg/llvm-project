@@ -27,7 +27,10 @@ ThreadAMDGPU::CreateGPUShadowThread(ProcessAMDGPU &process) {
   auto shadow_thread = std::make_unique<ThreadAMDGPU>(
       process, AMDGPU_SHADOW_THREAD_ID,
       std::make_shared<WaveAMDGPU>(AMD_DBGAPI_WAVE_NONE), AMD_DBGAPI_LANE_NONE);
-  shadow_thread->SetStopReason(lldb::eStopReasonSignal, SIGTRAP);
+  // The shadow thread's SIGTRAP is only for the initial stop. An interrupt
+  // with no waves should report SIGSTOP just like one with live waves.
+  if (!process.IsInterruptPending())
+    shadow_thread->SetStopReason(lldb::eStopReasonSignal, SIGTRAP);
   return shadow_thread;
 }
 
@@ -45,6 +48,15 @@ bool ThreadAMDGPU::GetStopReason(ThreadStopInfo &stop_info,
                                  std::string &description) {
   if (!m_wave->GetStopReason(stop_info, description))
     return false;
+
+  // amd-dbgapi reports a watchpoint hit for the whole wave without saying
+  // which lane made the access. One lane reports it, or LLDB would count one
+  // access once per lane. Lanes that ran implicitly didn't request the step.
+  if ((stop_info.reason == lldb::eStopReasonWatchpoint && !ReportsWaveStop()) ||
+      (stop_info.reason == lldb::eStopReasonTrace && GetImplicitlyResumed())) {
+    stop_info.reason = lldb::eStopReasonNone;
+    description.clear();
+  }
 
   ProcessAMDGPU &process = GetProcess();
   // amd_dbgapi reports no stop reason for waves stopped by a debugger request.
@@ -90,4 +102,8 @@ bool ThreadAMDGPU::GetIsActive() const {
     return true;
 
   return m_wave->GetExecMask() & (1ULL << m_lane_id);
+}
+
+bool ThreadAMDGPU::ReportsWaveStop() const {
+  return m_lane_id == m_wave->GetReportingLane();
 }

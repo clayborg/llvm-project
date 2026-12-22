@@ -147,6 +147,13 @@ struct MockProcess : Process {
   using addr_t = lldb::addr_t;
 
   MockMemory m_memory;
+  std::vector<ProcessAddress> m_reads;
+
+  /// Allow file addresses to resolve to the stopped process's load addresses.
+  void SetStopped() {
+    m_public_state.SetValue(lldb::eStateStopped);
+    m_private_state.SetValue(lldb::eStateStopped);
+  }
 
   MockProcess(lldb::TargetSP target_sp, lldb::ListenerSP listener_sp,
               MockMemory memory)
@@ -170,6 +177,7 @@ struct MockProcess : Process {
   }
   size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
                       size_t size, Status &error) override {
+    m_reads.push_back(process_addr);
     std::optional<uint64_t> address_space;
     if (!process_addr.IsInDefaultAddressSpace())
       address_space = process_addr.GetAddressSpace();
@@ -1416,6 +1424,53 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_piece_end) {
       ExpectHostAddress({0x11, 0x22, 0x33, 0x44, 0x11, 0x22, 0x33, 0x44}));
 }
 
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_push_lane) {
+  TestContext test_ctx;
+  // A 4-lane "vector register" with a 32-bit element per lane.
+  constexpr uint8_t vgpr[] = {0x10, 0, 0, 0, 0x11, 0, 0, 0,
+                              0x12, 0, 0, 0, 0x13, 0, 0, 0};
+  ASSERT_TRUE(CreateTestContext(
+      &test_ctx, "i386-pc-linux",
+      RegisterValue(llvm::ArrayRef<uint8_t>(vgpr), lldb::eByteOrderLittle)));
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+  auto Eval = [&](llvm::ArrayRef<uint8_t> expr_data) {
+    ExecutionContext exe_ctx(test_ctx.thread_sp);
+    return Evaluate(expr_data, {}, &dwarf5, &exe_ctx,
+                    test_ctx.reg_ctx_sp.get());
+  };
+
+  // Without a lane there is nothing to push.
+  EXPECT_THAT_ERROR(Eval({DW_OP_LLVM_user, DW_OP_LLVM_push_lane}).takeError(),
+                    llvm::FailedWithMessage(
+                        "could not evaluate DW_OP_LLVM_user: "
+                        "DW_OP_LLVM_push_lane needs a thread that is a SIMD "
+                        "lane"));
+
+  // The thread's lane, as a value.
+  test_ctx.thread_sp->SetLaneID(2);
+  EXPECT_THAT_EXPECTED(
+      Eval({DW_OP_LLVM_user, DW_OP_LLVM_push_lane, DW_OP_stack_value}),
+      ExpectScalar(32, 2, false));
+
+  // The lane's element of a vector register, as compilers describe a
+  // variable kept in one.
+  llvm::Expected<Value> element =
+      Eval({DW_OP_reg0, DW_OP_LLVM_user, DW_OP_LLVM_push_lane, DW_OP_lit4,
+            DW_OP_mul, DW_OP_LLVM_user, DW_OP_LLVM_offset});
+  ASSERT_THAT_EXPECTED(element, llvm::Succeeded());
+  EXPECT_EQ(element->GetScalar().UInt() & 0xff, 0x12u);
+  test_ctx.thread_sp->SetLaneID(3);
+  element = Eval({DW_OP_reg0, DW_OP_LLVM_user, DW_OP_LLVM_push_lane, DW_OP_lit4,
+                  DW_OP_mul, DW_OP_LLVM_user, DW_OP_LLVM_offset});
+  ASSERT_THAT_EXPECTED(element, llvm::Succeeded());
+  EXPECT_EQ(element->GetScalar().UInt() & 0xff, 0x13u);
+}
+
+TEST(DWARFExpression, DW_OP_LLVM_nop) {
+  EXPECT_THAT_EXPECTED(Evaluate({DW_OP_lit7, DW_OP_LLVM_user, DW_OP_LLVM_nop}),
+                       ExpectScalar(32, 7, false));
+}
+
 TEST(DWARFExpression, DW_OP_LLVM_piece_end_multiple) {
   EXPECT_THAT_ERROR(
       Evaluate({DW_OP_const1u, 0xaa, DW_OP_piece, 1, DW_OP_LLVM_user,
@@ -1537,6 +1592,65 @@ TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_form_aspace_address) {
               testing::ContainerEq(memory[{8, 4, 5}]));
 }
 
+TEST_F(DWARFExpressionMockProcessTest, DW_OP_piece_in_address_space) {
+  // A piece in memory is read in the address space its location names.
+  TestContext test_ctx;
+  MockMemory::Map memory = {
+      {{0x8, 4, 5}, {0xa, 0xb, 0xc, 0xd}},
+      {{0x8, 4}, {0xee, 0xee, 0xee, 0xee}},
+      {{0x10, 2}, {0x1, 0x2}},
+  };
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, memory));
+  // Pieces are read through the target, so it needs the process.
+  struct TargetHack : Target {
+    void SetProcess(lldb::ProcessSP process) {
+      m_process_sp = std::move(process);
+    }
+  };
+  static_cast<TargetHack *>(test_ctx.target_sp.get())
+      ->SetProcess(test_ctx.process_sp);
+  ExecutionContext exe_ctx(test_ctx.thread_sp);
+  MockDwarfDelegate dwarf5 = MockDwarfDelegate::Dwarf5();
+
+  // A whole value and its pieces must use the same thread at the same offset.
+  const ProcessAddress expected(8, 5, test_ctx.thread_sp->GetID());
+  auto &process = static_cast<MockProcess &>(*test_ctx.process_sp);
+  auto value = Evaluate(
+      {DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address},
+      {}, &dwarf5, &exe_ctx);
+  ASSERT_THAT_EXPECTED(value, ExpectLoadAddress(8));
+  EXPECT_EQ(value->GetProcessAddress(&exe_ctx), expected);
+  EXPECT_EQ(value->GetProcessAddress(nullptr), ProcessAddress(8, 5));
+  ExecutionContext no_thread(test_ctx.process_sp);
+  EXPECT_EQ(value->GetProcessAddress(&no_thread), ProcessAddress(8, 5));
+  EXPECT_THAT(GetValueAsData(*value, &exe_ctx, 4),
+              testing::ContainerEq(memory[{8, 4, 5}]));
+
+  // Neither an implicit nor an explicit default address space needs a thread.
+  Value plain(Scalar(8u));
+  plain.SetValueType(Value::ValueType::LoadAddress);
+  EXPECT_EQ(plain.GetProcessAddress(&exe_ctx), ProcessAddress(8));
+  plain.SetAddressSpaceId(LLDB_DEFAULT_ADDRESS_SPACE_ID);
+  EXPECT_EQ(plain.GetProcessAddress(&exe_ctx), ProcessAddress(8));
+
+  // 4 bytes at 8 in address space 5, then 2 bytes at 0x10 in the default one.
+  EXPECT_THAT_EXPECTED(
+      Evaluate({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+                DW_OP_LLVM_form_aspace_address, DW_OP_piece, 4, DW_OP_lit16,
+                DW_OP_lit0, DW_OP_LLVM_user, DW_OP_LLVM_form_aspace_address,
+                DW_OP_piece, 2},
+               {}, &dwarf5, &exe_ctx),
+      ExpectHostAddress({0xa, 0xb, 0xc, 0xd, 0x1, 0x2}));
+  EXPECT_THAT_EXPECTED(
+      Evaluate({DW_OP_lit8, DW_OP_lit5, DW_OP_LLVM_user,
+                DW_OP_LLVM_form_aspace_address, DW_OP_bit_piece, 32, 0},
+               {}, &dwarf5, &exe_ctx),
+      ExpectHostAddress({0xa, 0xb, 0xc, 0xd}));
+  EXPECT_THAT(
+      process.m_reads,
+      testing::ElementsAre(expected, expected, ProcessAddress(0x10), expected));
+}
+
 TEST_F(DWARFExpressionMockProcessTest, DW_OP_stack_value_load_addr) {
   // A file address that becomes a value must be relocated to where its section
   // is loaded. AMDGPU describes globals this way:
@@ -1566,7 +1680,11 @@ Sections:
   ASSERT_TRUE(data_sp);
 
   TestContext test_ctx;
-  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux"));
+  MockMemory::Map memory = {
+      {{0x1004, 4}, {0xee, 0xee, 0xee, 0xee}},
+      {{0x7004, 4}, {1, 2, 3, 4}},
+  };
+  ASSERT_TRUE(CreateTestContext(&test_ctx, "i386-pc-linux", {}, memory));
   test_ctx.target_sp->SetSectionLoadAddress(data_sp, 0x7000);
   ExecutionContext exe_ctx(test_ctx.process_sp);
 
@@ -1583,6 +1701,20 @@ Sections:
   EXPECT_EQ(value->GetScalar().ULongLong(), 0x7004u);
   // Address space 0 (DW_ASPACE_LLVM_none) is the default address space.
   EXPECT_FALSE(value->GetAddressSpaceId().has_value());
+
+  // Reading a file address must use its relocated address without changing
+  // the file address stored in the value.
+  static_cast<MockProcess &>(*test_ctx.process_sp).SetStopped();
+  MockTypeSystem types;
+  Value file_value(Scalar(0x1004u));
+  file_value.SetValueType(Value::ValueType::FileAddress);
+  file_value.SetCompilerType(types.GetInt());
+  DataExtractor data;
+  ASSERT_THAT_ERROR(
+      file_value.GetValueAsData(&exe_ctx, data, module_sp.get()).takeError(),
+      llvm::Succeeded());
+  EXPECT_THAT(data.GetData(), testing::ContainerEq(memory[{0x7004, 4}]));
+  EXPECT_EQ(file_value.GetScalar().ULongLong(), 0x1004u);
 }
 
 TEST_F(DWARFExpressionMockProcessTest, DW_OP_LLVM_offset) {

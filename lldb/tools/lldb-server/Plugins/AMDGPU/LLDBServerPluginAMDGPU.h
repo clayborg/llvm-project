@@ -18,6 +18,7 @@
 #include "ProcessAMDGPU.h"
 #include "llvm/ADT/StringRef.h"
 #include <amd-dbgapi/amd-dbgapi.h>
+#include <optional>
 
 namespace lldb_private {
 
@@ -58,12 +59,18 @@ public:
   llvm::StringRef GetPluginName() override;
   GPUActions GetInitializeActions() override;
   std::optional<struct GPUActions> NativeProcessIsStopping() override;
+  void NativeProcessWillResume(lldb::pid_t pid) override;
   void NativeProcessDidExit(const WaitStatus &exit_status) override;
   llvm::Expected<GPUPluginBreakpointHitResponse>
   BreakpointWasHit(GPUPluginBreakpointHitArgs &args) override;
   std::optional<LLDBSettings> GetLLDBSettings() override;
   std::optional<GPUDynamicLoaderResponse>
   GetGPUDynamicLoaderLibraryInfos(const GPUDynamicLoaderArgs &args) override;
+
+  /// Complete a pending code object update before host resume or GPU detach.
+  void FinishLoaderBreakpoint();
+
+  bool HasPendingLoaderUpdate() const { return m_loader_stop.has_value(); }
 
   /// Called by the GPU process once it has detached from the AMD debug
   /// library, which closes the notifier that the plug-in watches.
@@ -112,6 +119,8 @@ private:
   std::optional<GPUPluginConnectionInfo> CreateConnection();
   GPUActions SetGpuLoaderBreakpointByAddress();
   GPUActions SetConnectionInfo();
+  /// Stop the waves of a program that ran before the attach, and wait for them.
+  void StopWavesAfterAttach();
   Status HandleAmdDbgApiAttachError(llvm::StringRef error_msg,
                                     amd_dbgapi_status_t status);
 
@@ -131,11 +140,20 @@ private:
   bool ReadyToSetGpuLoaderBreakpointByAddress();
   ProcessAMDGPU *GetGPUProcess() const;
 
+  // ROCr serializes changes to the code object list.
+  struct LoaderStop {
+    lldb::pid_t pid;
+    amd_dbgapi_event_id_t update_id;
+  };
+  std::optional<LoaderStop> m_loader_stop;
+
   Status m_main_loop_status;
   MainLoopBase::ReadHandleUP m_gpu_event_read_up;
   std::vector<MainLoopBase::ReadHandleUP> m_read_handles;
   std::unique_ptr<TCPSocket> m_listen_socket; // Keep socket alive for main_loop
   std::shared_ptr<GPUIOObject> m_gpu_event_io_obj_sp;
+  /// Set at the attach stop, so that the waves stop when lldb connects.
+  bool m_stop_waves_on_connect = false;
 
   amd_dbgapi_process_id_t m_gpu_pid = AMD_DBGAPI_PROCESS_NONE;
   static constexpr int INVALID_NOTIFIER_ID = -1;

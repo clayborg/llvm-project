@@ -17,9 +17,11 @@
 
 #include "lldb/Host/common/NativeThreadProtocol.h"
 #include "lldb/lldb-enumerations.h"
+#include "llvm/ADT/bit.h"
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <memory>
 #include <signal.h>
+#include <string>
 
 namespace lldb_private {
 namespace lldb_server {
@@ -55,11 +57,25 @@ public:
 
   amd_dbgapi_wave_id_t GetWaveID() { return m_wave_id; }
 
-  lldb::tid_t GetPreferredLaneThreadID() const {
-    return m_preferred_lane_thread_id;
+  void SetResumedLane(amd_dbgapi_lane_id_t lane) {
+    m_lane_specified = lane != AMD_DBGAPI_LANE_NONE;
+    if (m_lane_specified)
+      m_preferred_lane = lane;
   }
-  void SetPreferredLaneThreadID(lldb::tid_t tid) {
-    m_preferred_lane_thread_id = tid;
+
+  amd_dbgapi_lane_id_t GetReportingLane() const {
+    // LLDB ignores a watchpoint stop from a lane it suspended.
+    if (m_lane_specified && IsStoppedByWatchpoint())
+      return m_preferred_lane;
+    const uint64_t mask = GetExecMask();
+    if (m_preferred_lane != AMD_DBGAPI_LANE_NONE &&
+        (mask & (1ULL << m_preferred_lane)))
+      return m_preferred_lane;
+    return mask ? llvm::countr_zero(mask) : 0;
+  }
+
+  bool IsStoppedByWatchpoint() const {
+    return m_stop_info.reason == lldb::eStopReasonWatchpoint;
   }
 
   bool GetStopReason(ThreadStopInfo &stop_info, std::string &description) {
@@ -96,12 +112,20 @@ public:
 
   void UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason);
 
+  /// Report a watchpoint stop. LLDB finds the watchpoint from
+  /// \a watched_addr, the address it asked to watch.
+  void SetStoppedByWatchpoint(lldb::addr_t watched_addr) {
+    SetStopReason(lldb::eStopReasonWatchpoint, std::to_string(watched_addr));
+  }
+
 private:
   amd_dbgapi_wave_id_t m_wave_id;
   // Logical lane preferred for reporting stops from this physical wave. A
   // thread-specific resume replaces it; a default all-thread resume preserves
   // it.
-  lldb::tid_t m_preferred_lane_thread_id = LLDB_INVALID_THREAD_ID;
+  amd_dbgapi_lane_id_t m_preferred_lane = AMD_DBGAPI_LANE_NONE;
+  // Whether the latest resume explicitly selected a lane.
+  bool m_lane_specified = false;
   DbgApiWaveInfo m_wave_info;
   ThreadStopInfo m_stop_info;
   std::string m_stop_description;
