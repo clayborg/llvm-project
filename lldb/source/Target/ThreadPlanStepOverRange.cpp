@@ -118,13 +118,12 @@ bool ThreadPlanStepOverRange::IsEquivalentContext(
     if (m_addr_context.function) {
       if (m_addr_context.function != context.function)
         return false;
-      // It is okay to return to a different block of a straight function, we
-      // only have to be more careful if returning from one inlined block to
-      // another.
-      if (m_addr_context.block->GetInlinedFunctionInfo() == nullptr &&
-          context.block->GetInlinedFunctionInfo() == nullptr)
-        return true;
-      return m_addr_context.block == context.block;
+      // A lexical block inside the caller, such as a loop around an
+      // inlined call, is still part of the same inline frame.
+      if (!m_addr_context.block || !context.block)
+        return m_addr_context.block == context.block;
+      return m_addr_context.block->GetContainingInlinedBlock() ==
+             context.block->GetContainingInlinedBlock();
     }
   }
   // Fall back to symbol if we have no decision from comp_unit/function/block.
