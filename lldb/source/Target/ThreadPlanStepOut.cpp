@@ -353,10 +353,11 @@ bool ThreadPlanStepOut::DoPlanExplainsStop(Event *event_ptr) {
         }
 
         if (done) {
-          if (InvokeShouldStopHereCallback(eFrameCompareOlder, m_status)) {
-            CalculateReturnValue();
+          // Stepping past line zero can change both the active lanes and
+          // the return registers.
+          CalculateReturnValue();
+          if (InvokeShouldStopHereCallback(eFrameCompareOlder, m_status))
             SetPlanComplete();
-          }
         }
 
         // If there was only one owner, then we're done.  But if we also hit
@@ -548,11 +549,10 @@ bool ThreadPlanStepOut::QueueInlinedStepPlan(bool queue_now) {
 }
 
 void ThreadPlanStepOut::CalculateReturnValue() {
-  if (m_return_valobj_sp)
-    return;
-
   if (!m_calculate_return_value)
     return;
+  // An inactive lane has no return value, even if it becomes active later.
+  m_calculate_return_value = false;
 
   if (m_immediate_step_from_function != nullptr) {
     CompilerType return_compiler_type =

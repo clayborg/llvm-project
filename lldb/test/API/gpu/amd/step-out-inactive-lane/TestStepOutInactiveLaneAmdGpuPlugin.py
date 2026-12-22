@@ -25,6 +25,20 @@ class StepOutInactiveLaneAmdGpuTestCase(AmdGpuTestCaseBase):
             line_number(SOURCE, marker),
         )
 
+    def test_inactive_lane_return_through_line_zero(self):
+        lane = self.select_lane("// RETURN TO LINE ZERO")
+        self.assertFalse(lane.IsActive())
+        self.runCmd("finish")
+        self.check_stop(lane, "// AFTER LINE ZERO")
+        self.assertTrue(lane.IsActive())
+        self.assertFalse(lane.GetStopReturnValue().IsValid())
+
+    def test_active_lane_return_through_line_zero(self):
+        lane = self.select_lane("// RETURN TO LINE ZERO", lane_id=1)
+        self.runCmd("finish")
+        self.check_stop(lane, "// AFTER LINE ZERO")
+        self.assertEqual(lane.GetStopReturnValue().GetValueAsSigned(), 38)
+
     def test_step_out_inactive_lane(self):
         lane = self.select_lane("// ODD LANE BREAKPOINT")
         self.assertFalse(lane.IsActive())
