@@ -103,9 +103,7 @@ class TestDAPAMDReverseRequest(lldbdap_testcase.DAPTestCaseBase):
         self.assertGreater(config["targetId"], 1, "GPU target ID should be > 1")
 
     def test_gpu_breakpoint_hit(self):
-        """
-        Test that we can hit a breakpoint in GPU debugging session spawned through reverse requests.
-        """
+        """A CPU continue resumes the group and hits the GPU breakpoint."""
         self.build()
         log_file_path = self.getBuildArtifact("dap.txt")
         program = self.getBuildArtifact("a.out")
@@ -126,20 +124,8 @@ class TestDAPAMDReverseRequest(lldbdap_testcase.DAPTestCaseBase):
         # Set CPU breakpoint.
         breakpoint_ids = self.set_source_breakpoints(source, [cpu_breakpoint_line])
 
-        # Continue - with lazy GPU target creation, the process may first stop
-        # at the internal GPU loader breakpoint (_loader_debug_state) before
-        # reaching the user breakpoint. The internal breakpoint stop triggers
-        # the startDebugging reverse request which creates the GPU child session.
-        stopped_events = self.continue_to_next_stop()
-        body = stopped_events[0].get("body", {}) if stopped_events else {}
-        hit_bp_ids = body.get("hitBreakpointIds", [])
-
-        # If we stopped at an internal breakpoint (negative ID), continue
-        # to the user breakpoint.
-        if not any(str(bp_id) in breakpoint_ids for bp_id in hit_bp_ids):
-            self.continue_to_breakpoints(breakpoint_ids)
-
-        # We should have a GPU child session automatically spawned now
+        # The initial loader stop creates the GPU child session.
+        self.continue_to_next_stop()
         self.assertEqual(
             len(self.dap_server.get_child_sessions()), 1, "Expected 1 child GPU session"
         )
@@ -158,11 +144,23 @@ class TestDAPAMDReverseRequest(lldbdap_testcase.DAPTestCaseBase):
             gpu_target_id, source, [gpu_breakpoint_line], wait_for_resolve=False
         )
 
-        # Continue both GPU and CPU sessions
-        self.do_continue_on(gpu_target_id)
+        # Configuring the child resumes the group from the loader stop.
+        child = self.dap_server.get_child_sessions()[gpu_target_id]
+        response = child.request_configurationDone()
+        self.assertTrue(response["success"], response)
+        self.verify_breakpoint_hit(breakpoint_ids)
+        self.assertEqual(
+            [event["body"]["reason"] for event in child.wait_for_stopped()],
+            ["target sync"],
+        )
+
+        # A single CPU continue should also resume the GPU.
         self.do_continue()
-        # Verify that the GPU breakpoint is hit in the child session
         self.verify_breakpoint_hit_on(gpu_target_id, gpu_breakpoint_ids)
+        self.assertEqual(
+            [event["body"]["reason"] for event in self.dap_server.wait_for_stopped()],
+            ["target sync"],
+        )
 
         # Manually disconnect sessions - must terminate debuggee to prevent
         # orphaned processes that hang indefinitely waiting on GPU synchronization.
