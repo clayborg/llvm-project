@@ -3445,14 +3445,14 @@ bool TypeSystemClang::IsPointerOrReferenceType(
       if (pointee_type)
         pointee_type->SetCompilerType(
             weak_from_this(), llvm::cast<clang::LValueReferenceType>(qual_type)
-                                  ->desugar()
+                                  ->getPointeeType()
                                   .getAsOpaquePtr());
       return true;
     case clang::Type::RValueReference:
       if (pointee_type)
         pointee_type->SetCompilerType(
             weak_from_this(), llvm::cast<clang::RValueReferenceType>(qual_type)
-                                  ->desugar()
+                                  ->getPointeeType()
                                   .getAsOpaquePtr());
       return true;
     default:

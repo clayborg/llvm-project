@@ -706,6 +706,36 @@ CompilerType::AddAddressSpaceModifier(lldb::addr_space_t address_space) const {
   return llvm::createStringError(std::errc::invalid_argument, "invalid type");
 }
 
+llvm::Expected<CompilerType> CompilerType::GetPointerTypeInAddressSpace(
+    lldb::addr_space_t address_space) const {
+  llvm::Expected<CompilerType> qualified_or_err =
+      AddAddressSpaceModifier(address_space);
+  if (!qualified_or_err)
+    return qualified_or_err.takeError();
+  return qualified_or_err->GetPointerType();
+}
+
+/// Return this pointer type with the source's pointee address space, preserving
+/// any non-default address space on the destination pointee.
+llvm::Expected<CompilerType>
+CompilerType::KeepPointeeAddressSpaceOf(const CompilerType &from) const {
+  if (!from.IsPointerType() || !IsPointerType())
+    return *this;
+
+  const auto from_space =
+      from.GetPointeeType().GetTargetAddressSpace().value_or(
+          LLDB_DEFAULT_ADDRESS_SPACE_ID);
+  if (from_space == LLDB_DEFAULT_ADDRESS_SPACE_ID)
+    return *this;
+
+  // GetPointeeType preserves typedefs when rebuilding the destination pointer.
+  const CompilerType pointee = GetPointeeType();
+  const auto to_space = pointee.GetTargetAddressSpace();
+  if (to_space && *to_space != LLDB_DEFAULT_ADDRESS_SPACE_ID)
+    return *this;
+  return pointee.GetPointerTypeInAddressSpace(from_space);
+}
+
 CompilerType CompilerType::GetLValueReferenceType() const {
   if (IsValid())
     if (auto type_system_sp = GetTypeSystem())

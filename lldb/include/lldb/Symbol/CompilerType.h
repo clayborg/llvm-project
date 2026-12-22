@@ -403,6 +403,25 @@ public:
   /// space qualifier.
   llvm::Expected<CompilerType>
   AddAddressSpaceModifier(lldb::addr_space_t address_space) const;
+
+  /// Return a pointer that points into target address space \p address_space.
+  /// The qualifier applies to the pointee (this type), not the pointer itself.
+  /// Qualifying the pointer would specify where it is stored, not where it
+  /// points. Passing LLDB_DEFAULT_ADDRESS_SPACE_ID removes the pointee's
+  /// address space qualifier.
+  llvm::Expected<CompilerType>
+  GetPointerTypeInAddressSpace(lldb::addr_space_t address_space) const;
+
+  /// Return this pointer type with the pointee address space of \p from.
+  ///
+  /// Return this type unchanged if either type is not a pointer, the source
+  /// pointee is in the default address space, or the destination pointee
+  /// already specifies a non-default address space.
+  ///
+  /// An unqualified destination always inherits the source's non-default
+  /// pointee address space, so this method cannot remove that qualifier.
+  llvm::Expected<CompilerType>
+  KeepPointeeAddressSpaceOf(const CompilerType &from) const;
   /// \}
 
   /// Exploring the type.

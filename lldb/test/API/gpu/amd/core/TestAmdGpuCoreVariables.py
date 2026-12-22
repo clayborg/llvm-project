@@ -137,6 +137,85 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
         )
 
     @skipIfRemote
+    def test_wave0_address_of(self):
+        """&x points into the address space x is in, at x's address there, and
+        a cast of it still points to x."""
+        gpu_target, gpu_process = self.load_core()
+        wave = self.get_wave(gpu_process, 0)
+        gpu_process.SetSelectedThread(wave)
+        frame = wave.GetFrameAtIndex(0)
+        error = lldb.SBError()
+        uchar_ptr = gpu_target.GetBasicType(
+            lldb.eBasicTypeUnsignedChar
+        ).GetPointerType()
+        for array, index, space_name, expected in [
+            ("thread_array", 2, "private_lane", 2),
+            ("shared_array", 5, "local", 5),
+        ]:
+            space = gpu_process.GetAddressSpaceID(space_name, error)
+            self.assertSuccess(error, f"{space_name} address space")
+            element = frame.FindVariable(array).GetChildAtIndex(index)
+            address = element.AddressOf()
+            self.assertSuccess(address.GetError(), f"&{array}[{index}]")
+            self.assertEqual(
+                address.GetTypeName(),
+                f"__attribute__((address_space({space}))) int *",
+                f"&{array}[{index}]",
+            )
+            self.assertEqual(
+                address.GetValueAsUnsigned(),
+                element.GetLoadAddress(),
+                f"&{array}[{index}]",
+            )
+            self.assertEqual(
+                address.Dereference().GetValueAsSigned(),
+                expected,
+                f"*&{array}[{index}]",
+            )
+            # *&x's type already names x's address space; &*&x is &x.
+            address_again = address.Dereference().AddressOf()
+            self.assertSuccess(address_again.GetError(), f"&*&{array}[{index}]")
+            self.assertEqual(
+                address_again.GetTypeName(),
+                address.GetTypeName(),
+                f"&*&{array}[{index}]",
+            )
+            self.assertEqual(
+                address_again.GetValueAsUnsigned(),
+                address.GetValueAsUnsigned(),
+                f"&*&{array}[{index}]",
+            )
+            cast = address.Cast(uchar_ptr)
+            self.assertEqual(
+                cast.GetTypeName(),
+                f"__attribute__((address_space({space}))) unsigned char *",
+                f"(uchar *)&{array}[{index}]",
+            )
+            pointee = cast.Dereference()
+            self.assertSuccess(pointee.GetError(), f"*(uchar *)&{array}[{index}]")
+            self.assertEqual(
+                pointee.GetValueAsUnsigned(), expected, f"*(uchar *)&{array}[{index}]"
+            )
+            # A reference into x's address space is as narrow as a pointer
+            # there, and reads x.
+            reference_type = address.GetType().GetPointeeType().GetReferenceType()
+            self.assertEqual(reference_type.GetByteSize(), 4, reference_type.GetName())
+            reference = element.CreateValueFromData(
+                "reference",
+                lldb.SBData.CreateDataFromUInt32Array(
+                    lldb.eByteOrderLittle, 8, [element.GetLoadAddress()]
+                ),
+                reference_type,
+            )
+            referent = reference.Dereference()
+            self.assertSuccess(referent.GetError(), f"reference to {array}[{index}]")
+            self.assertEqual(
+                referent.GetValueAsSigned(),
+                expected,
+                f"reference to {array}[{index}]",
+            )
+
+    @skipIfRemote
     def test_wave0_shared_struct(self):
         """Wave 0 shared struct: shared_struct = {100, 200}."""
         gpu_target, gpu_process = self.load_core()
