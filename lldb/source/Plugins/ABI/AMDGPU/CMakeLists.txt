@@ -7,6 +7,7 @@ add_lldb_library(lldbPluginABIAMDGPU PLUGIN
     TargetParser
   LINK_LIBS
     lldbCore
+    lldbInterpreter
     lldbSymbol
     lldbTarget
     lldbValueObject

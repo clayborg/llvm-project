@@ -53,6 +53,8 @@ public:
 
   bool ReturnsAffectInactiveLanes() const override { return true; }
 
+  bool StepOverStopsOnInactiveLanes() const override;
+
   // A CFA is an offset into the lane's private segment, which starts at 0 with
   // the kernel's frame.
   bool CallFrameAddressIsValid(lldb::addr_t cfa) override {

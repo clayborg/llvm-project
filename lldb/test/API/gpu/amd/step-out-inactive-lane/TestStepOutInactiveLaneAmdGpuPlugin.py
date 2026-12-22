@@ -73,3 +73,14 @@ class StepOutInactiveLaneAmdGpuTestCase(AmdGpuTestCaseBase):
         pc = lane.GetFrameAtIndex(0).GetPCAddress()
         inst = self.gpu_target.ReadInstructions(pc, 1).GetInstructionAtIndex(0)
         self.assertEqual(inst.GetMnemonic(self.gpu_target), "s_endpgm")
+
+    def test_step_over_physical_path(self):
+        lane = self.select_lane("// EVEN LANE")
+        setting = "plugin.process.amdgpu.lane-divergence-support"
+        self.expect(f"settings show {setting}", substrs=["= true"])
+        self.runCmd(f"settings set {setting} false")
+        self.runCmd("next")
+        self.check_stop(lane, "// ODD LANE CALL")
+        self.assertFalse(lane.IsActive())
+        self.runCmd(f"settings clear {setting}")
+        self.expect(f"settings show {setting}", substrs=["= true"])

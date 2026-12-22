@@ -10,6 +10,8 @@
 
 #include "lldb/Core/Disassembler.h"
 #include "lldb/Core/PluginManager.h"
+#include "lldb/Interpreter/OptionValueBoolean.h"
+#include "lldb/Interpreter/OptionValueProperties.h"
 #include "lldb/Symbol/CompilerType.h"
 #include "lldb/Symbol/Function.h"
 #include "lldb/Target/ExecutionContext.h"
@@ -33,6 +35,40 @@ using namespace lldb;
 using namespace lldb_private;
 
 LLDB_PLUGIN_DEFINE(ABIAMDGPU)
+
+static constexpr llvm::StringLiteral g_lane_divergence_support =
+    "lane-divergence-support";
+
+static void RegisterSettings(Debugger &debugger) {
+  llvm::StringRef name = ABIAMDGPU::GetPluginNameStatic();
+  if (PluginManager::GetSettingForProcessPlugin(debugger, name))
+    return;
+
+  auto properties_sp = std::make_shared<OptionValueProperties>(name);
+  properties_sp->AppendProperty(
+      g_lane_divergence_support,
+      "Follow the selected lane when stepping over source lines. Disable to "
+      "follow the wave even when the selected lane is inactive. Does not "
+      "affect 'thread step-out' or 'thread until'.",
+      /*is_global=*/true, std::make_shared<OptionValueBoolean>(true));
+  PluginManager::CreateSettingForProcessPlugin(debugger, properties_sp,
+                                               "Settings for AMDGPU processes.",
+                                               /*is_global_property=*/true);
+}
+
+bool ABIAMDGPU::StepOverStopsOnInactiveLanes() const {
+  ProcessSP process_sp = GetProcessSP();
+  if (!process_sp)
+    return false;
+  OptionValuePropertiesSP settings_sp =
+      PluginManager::GetSettingForProcessPlugin(
+          process_sp->GetTarget().GetDebugger(), GetPluginNameStatic());
+  if (!settings_sp)
+    return false;
+  OptionValueSP option_sp =
+      settings_sp->GetValueForKey(nullptr, g_lane_divergence_support);
+  return option_sp && !option_sp->GetValueAs<bool>().value_or(true);
+}
 
 ValueObjectSP ABIAMDGPU::GetReturnValueObjectImpl(Thread &thread,
                                                   CompilerType &type) const {
@@ -99,6 +135,8 @@ std::vector<addr_t> ABIAMDGPU::GetFrameExitAddresses(StackFrame &frame) const {
 ABISP ABIAMDGPU::CreateInstance(ProcessSP process_sp, const ArchSpec &arch) {
   if (arch.GetTriple().getArch() != llvm::Triple::amdgcn)
     return {};
+  if (process_sp)
+    RegisterSettings(process_sp->GetTarget().GetDebugger());
 
   // The AMDGPU plug-in can be built without the LLVM AMDGPU backend.
   // The process supplies the registers we need to read return values.

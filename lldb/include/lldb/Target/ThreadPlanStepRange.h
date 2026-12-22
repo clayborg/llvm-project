@@ -90,6 +90,7 @@ protected:
   // The process stop generation in which m_next_branch_bp_sp was created.
   uint32_t m_next_branch_bp_stop_id = LLDB_INVALID_STOP_ID;
   bool m_use_fast_step;
+  bool m_allow_inactive_lane = false;
   bool m_given_ranges_only;
   bool m_found_calls = false; // When we set the next branch breakpoint for
                               // step over, we now extend them past call insns
