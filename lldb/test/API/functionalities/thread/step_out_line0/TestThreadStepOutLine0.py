@@ -33,3 +33,6 @@ class ThreadStepOutLine0TestCase(TestBase):
             correct_stepped_out_line,
             "Step-out lost control of execution, ran too far",
         )
+
+        # The caller adds 7 on line zero. The result belongs to the callee.
+        self.assertEqual(thread.GetStopReturnValue().GetValueAsSigned(), 8)
