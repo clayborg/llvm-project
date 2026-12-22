@@ -73,6 +73,40 @@ class TestMockGPUMemorySpace(GpuTestCaseBase):
             bytes_data, b"2222222222222222", "Thread space should return '2' bytes"
         )
 
+    def test_memory_space_write(self):
+        """Test that "memory write --space" writes the address space it names,
+        and in "Thread" memory, the memory of the selected thread."""
+        # "memory write" needs the GPU process stopped.
+        if self.gpu_process.GetState() != lldb.eStateStopped:
+            lldbutil.expect_state_changes(
+                self, self.dbg.GetListener(), self.gpu_process, [lldb.eStateStopped]
+            )
+        self.select_gpu()
+        self.runCmd("memory write --space Global --size 1 0x2000 0x61 0x62")
+        self.runCmd("memory write --space Thread --size 1 0x2001 0x63")
+
+        error = lldb.SBError()
+        global_id = self.gpu_process.GetAddressSpaceID("Global", error)
+        self.assertSuccess(error)
+        thread_id = self.gpu_process.GetAddressSpaceID("Thread", error)
+        self.assertSuccess(error)
+        self.assertEqual(
+            self.gpu_process.ReadMemory(
+                lldb.SBProcessAddress(0x2000, global_id), 4, error
+            ),
+            b"ab11",
+        )
+        self.assertSuccess(error)
+        self.assertEqual(
+            self.gpu_process.ReadMemory(
+                lldb.SBProcessAddress(0x2000, thread_id, self.mock_gpu_thread),
+                4,
+                error,
+            ),
+            b"2c22",
+        )
+        self.assertSuccess(error)
+
     def test_invalid_memory_space_name_is_rejected(self):
         """Test that invalid memory space names are properly rejected."""
         error = lldb.SBError()
