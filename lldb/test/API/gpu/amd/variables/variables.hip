@@ -54,6 +54,12 @@ __global__ void test_variables_kernel(int *output, int num_elements) {
   thread_struct.x = tid * 10;
   thread_struct.y = tid * 20;
 
+  // Thread local string
+  char thread_str[8];
+  for (int i = 0; i < 7; i++)
+    thread_str[i] = 'a' + (tid + i) % 26;
+  thread_str[7] = 0;
+
   // ====== SHARED VARIABLES ======
   // These are shared among all threads in the same block
 
@@ -66,11 +72,17 @@ __global__ void test_variables_kernel(int *output, int num_elements) {
   // Shared struct
   __shared__ Point shared_struct;
 
+  // Shared string
+  __shared__ char shared_str[8];
+
   // Initialize shared variables (let thread 0 do this)
   if (tid == 0) {
     shared_scalar = bid + 1000;
     shared_struct.x = bid + 100;
     shared_struct.y = bid + 200;
+    for (int i = 0; i < 7; i++)
+      shared_str[i] = 'A' + i;
+    shared_str[7] = 0;
   }
 
   // Each thread initializes its own element in shared array
@@ -95,6 +107,9 @@ __global__ void test_variables_kernel(int *output, int num_elements) {
   // Null pointers: dereferencing them must be an error, not a read of 0.
   int *null_ptr = nullptr;
   Point *null_struct = nullptr;
+  // Generic pointers to strings in private and shared memory.
+  char *thread_str_ptr = thread_str;
+  char *shared_str_ptr = shared_str;
 
   // ====== COMPUTE OUTPUT ======
   // Combine all variable types for demonstration

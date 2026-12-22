@@ -2017,28 +2017,28 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
           const Value::ValueType curr_piece_source_value_type =
               curr_piece_source_value.GetValueType();
           Scalar &scalar = curr_piece_source_value.GetScalar();
-          lldb::addr_t addr = scalar.ULongLong(LLDB_INVALID_ADDRESS);
           switch (curr_piece_source_value_type) {
           case Value::ValueType::Invalid:
             return llvm::createStringError("invalid value type");
           case Value::ValueType::FileAddress:
-            if (target) {
-              curr_piece_source_value.ConvertToLoadAddress(module_sp.get(),
-                                                           target);
-              addr = scalar.ULongLong(LLDB_INVALID_ADDRESS);
-            } else {
+            if (!target)
               return llvm::createStringError(
                   "unable to convert file address 0x%" PRIx64
                   " to load address "
                   "for %s(%" PRIu64 "): "
                   "no target available",
-                  addr, is_bit_piece ? "DW_OP_bit_piece" : "DW_OP_piece",
+                  static_cast<lldb::addr_t>(
+                      scalar.ULongLong(LLDB_INVALID_ADDRESS)),
+                  is_bit_piece ? "DW_OP_bit_piece" : "DW_OP_piece",
                   is_bit_piece ? piece_bit_size : piece_byte_size);
-            }
+            curr_piece_source_value.ConvertToLoadAddress(module_sp.get(),
+                                                         target);
             [[fallthrough]];
           case Value::ValueType::LoadAddress: {
             if (target) {
               if (curr_piece.ResizeData(piece_byte_size) == piece_byte_size) {
+                const ProcessAddress addr =
+                    curr_piece_source_value.GetProcessAddress(exe_ctx);
                 if (target->ReadMemory(addr, curr_piece.GetBuffer().GetBytes(),
                                        piece_byte_size, error,
                                        /*force_live_memory=*/false) !=
@@ -2052,7 +2052,7 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
                       ") from %s address 0x%" PRIx64,
                       is_bit_piece ? "DW_OP_bit_piece" : "DW_OP_piece",
                       is_bit_piece ? piece_bit_size : piece_byte_size,
-                      addr_type, addr);
+                      addr_type, addr.GetValue());
                 }
               } else {
                 return llvm::createStringError(
@@ -2068,7 +2068,9 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
                 "failed to read memory %s(%" PRIu64
                 ") from host address 0x%" PRIx64,
                 is_bit_piece ? "DW_OP_bit_piece" : "DW_OP_piece",
-                is_bit_piece ? piece_bit_size : piece_byte_size, addr);
+                is_bit_piece ? piece_bit_size : piece_byte_size,
+                static_cast<lldb::addr_t>(
+                    scalar.ULongLong(LLDB_INVALID_ADDRESS)));
           } break;
 
           case Value::ValueType::Scalar: {

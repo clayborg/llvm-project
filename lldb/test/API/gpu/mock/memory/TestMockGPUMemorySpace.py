@@ -145,6 +145,28 @@ class TestMockGPUMemorySpace(GpuTestCaseBase):
         self.assertSuccess(pointee.GetError(), f"*({thread_space} int *)0")
         self.assertEqual(pointee.GetData().ReadRawData(error, 0, 4), b"2222")
 
+    def test_string_at_address_zero(self):
+        """Test that a string at address 0 is read where 0 isn't a null
+        pointer, such as "Thread" memory, as dereferencing reads it."""
+        if self.gpu_process.GetState() != lldb.eStateStopped:
+            lldbutil.expect_state_changes(
+                self, self.dbg.GetListener(), self.gpu_process, [lldb.eStateStopped]
+            )
+        register = self.mock_gpu_thread.GetFrameAtIndex(0).FindRegister("R0")
+
+        def string_pointer(qualifier):
+            pointer_type = self.cpu_target.EvaluateExpression(f"({qualifier} char *)0")
+            self.assertSuccess(pointer_type.GetError(), f"({qualifier} char *)0")
+            data = lldb.SBData.CreateDataFromUInt64Array(lldb.eByteOrderLittle, 8, [0])
+            return register.CreateValueFromData("pointer", data, pointer_type.GetType())
+
+        # Mock "Thread" memory reads as '2's.
+        summary = string_pointer("__attribute__((address_space(2)))").GetSummary()
+        self.assertIsNotNone(summary)
+        self.assertTrue(summary.startswith('"2222'), summary)
+        # 0 is a null pointer in "Global" memory, where pointers point.
+        self.assertIsNone(string_pointer("").GetSummary())
+
     def test_cpu_process_rejects_gpu_memory_space_operations(self):
         """Test that CPU processes reject GPU memory space API calls."""
         error = lldb.SBError()
