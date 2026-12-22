@@ -20,6 +20,7 @@
 #include "llvm/MC/MCRegisterInfo.h"
 
 #include <optional>
+#include <vector>
 
 namespace llvm {
 class Type;
@@ -102,6 +103,18 @@ public:
   virtual lldb::UnwindPlanSP CreateFunctionEntryUnwindPlan() = 0;
 
   virtual lldb::UnwindPlanSP CreateDefaultUnwindPlan() = 0;
+
+  /// Instructions at which an outermost frame terminates without returning
+  /// to a caller. An empty result means no such exit is known.
+  virtual std::vector<lldb::addr_t>
+  GetFrameExitAddresses(StackFrame &frame) const {
+    return {};
+  }
+
+  /// Does a return instruction also return inactive lanes to the caller?
+  virtual bool ReturnsAffectInactiveLanes() const { return false; }
+
+  virtual bool StepOverStopsOnInactiveLanes() const { return false; }
 
   virtual bool RegisterIsVolatile(const RegisterInfo *reg_info) = 0;
 

@@ -11,7 +11,7 @@
 
 #include "lldb/Target/ABI.h"
 
-/// AMDGPU device calls. Unwinding uses the compiler's CFI.
+/// AMDGPU device calls and kernel exits. Unwinding uses the compiler's CFI.
 class ABIAMDGPU : public lldb_private::RegInfoBasedABI {
 public:
   size_t GetRedZoneSize() const override { return 0; }
@@ -47,6 +47,13 @@ public:
   bool RegisterIsVolatile(const lldb_private::RegisterInfo *reg_info) override {
     return false;
   }
+
+  std::vector<lldb::addr_t>
+  GetFrameExitAddresses(lldb_private::StackFrame &frame) const override;
+
+  bool ReturnsAffectInactiveLanes() const override { return true; }
+
+  bool StepOverStopsOnInactiveLanes() const override;
 
   // A CFA is an offset into the lane's private segment, which starts at 0 with
   // the kernel's frame.

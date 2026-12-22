@@ -12,6 +12,7 @@
 #include "lldb/Core/Disassembler.h"
 #include "lldb/Symbol/Function.h"
 #include "lldb/Symbol/Symbol.h"
+#include "lldb/Target/ABI.h"
 #include "lldb/Target/ExecutionContext.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
@@ -51,6 +52,12 @@ ThreadPlanStepRange::ThreadPlanStepRange(ThreadPlanKind kind, const char *name,
 ThreadPlanStepRange::~ThreadPlanStepRange() { ClearNextBranchBreakpoint(); }
 
 void ThreadPlanStepRange::DidPush() {
+  // Stepping out of an inline frame uses a private step-over plan.
+  if (GetKind() == eKindStepOverRange && !GetPrivate() &&
+      GetThread().GetLaneID()) {
+    if (ABISP abi_sp = m_process.GetABI())
+      m_allow_inactive_lane = abi_sp->StepOverStopsOnInactiveLanes();
+  }
   // See if we can find a "next range" breakpoint:
   SetNextBranchBreakpoint();
 }
@@ -469,6 +476,7 @@ bool ThreadPlanStepRange::SetNextBranchBreakpoint() {
           }
         }
         m_next_branch_bp_sp->SetThreadID(m_tid);
+        m_next_branch_bp_sp->SetAllowInactiveLane(m_allow_inactive_lane);
         m_next_branch_bp_sp->SetBreakpointKind("next-branch-location");
         m_next_branch_bp_stop_id = m_process.GetStopID();
 
@@ -594,5 +602,5 @@ bool ThreadPlanStepRange::IsPlanStale() {
 }
 
 bool ThreadPlanStepRange::ShouldContinueForThreadActivity() {
-  return !GetThread().GetIsActive();
+  return !m_allow_inactive_lane && !GetThread().GetIsActive();
 }
