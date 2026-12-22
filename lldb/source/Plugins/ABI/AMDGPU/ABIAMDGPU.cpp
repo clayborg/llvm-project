@@ -8,10 +8,15 @@
 
 #include "ABIAMDGPU.h"
 
+#include "lldb/Core/Disassembler.h"
 #include "lldb/Core/PluginManager.h"
 #include "lldb/Symbol/CompilerType.h"
+#include "lldb/Symbol/Function.h"
+#include "lldb/Target/ExecutionContext.h"
 #include "lldb/Target/Process.h"
 #include "lldb/Target/RegisterContext.h"
+#include "lldb/Target/StackFrame.h"
+#include "lldb/Target/Target.h"
 #include "lldb/Target/Thread.h"
 #include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/Flags.h"
@@ -64,6 +69,31 @@ ValueObjectSP ABIAMDGPU::GetReturnValueObjectImpl(Thread &thread,
   return ValueObjectConstResult::Create(
       &thread, type, ConstString(""), data, eByteOrderLittle,
       thread.GetProcess()->GetAddressByteSize());
+}
+
+std::vector<addr_t> ABIAMDGPU::GetFrameExitAddresses(StackFrame &frame) const {
+  // A kernel has no return PC. Stop before the wave disappears if it never
+  // reaches the requested line.
+  Function *function = frame.GetSymbolContext(eSymbolContextFunction).function;
+  if (!function)
+    return {};
+
+  ExecutionContext exe_ctx(frame);
+  DisassemblerSP disasm_sp = function->GetInstructions(exe_ctx, nullptr);
+  if (!disasm_sp)
+    return {};
+
+  std::vector<addr_t> exits;
+  for (const InstructionSP &inst :
+       disasm_sp->GetInstructionList().Instructions()) {
+    if (llvm::StringRef(inst->GetMnemonic(&exe_ctx)) != "s_endpgm")
+      continue;
+    addr_t addr = inst->GetAddress().GetLoadAddress(exe_ctx.GetTargetPtr());
+    if (addr == LLDB_INVALID_ADDRESS || addr == frame.GetStackID().GetPC())
+      return {};
+    exits.push_back(addr);
+  }
+  return exits;
 }
 
 ABISP ABIAMDGPU::CreateInstance(ProcessSP process_sp, const ArchSpec &arch) {

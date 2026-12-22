@@ -40,7 +40,8 @@ private:
   StackID m_stack_id;
   lldb::addr_t m_step_from_insn;
   lldb::break_id_t m_return_bp_id;
-  lldb::addr_t m_return_addr;
+  StackID m_return_stack_id;
+  bool m_has_exit_points = false;
   bool m_stepped_out;
   bool m_should_stop;
   bool m_ran_analyze;

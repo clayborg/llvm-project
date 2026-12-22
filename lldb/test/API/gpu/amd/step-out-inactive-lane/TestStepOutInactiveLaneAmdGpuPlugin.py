@@ -43,3 +43,33 @@ class StepOutInactiveLaneAmdGpuTestCase(AmdGpuTestCaseBase):
             self.runCmd("next")
             self.check_stop(lane, marker)
             self.assertTrue(lane.IsActive())
+
+    def test_until_returns_inactive_lane(self):
+        marker = "// ODD LANE BREAKPOINT"
+        lane = self.select_lane(marker)
+        self.assertFalse(lane.IsActive())
+        self.runCmd(f"thread until {line_number(SOURCE, marker)}")
+        self.check_stop(lane, "// ODD LANE CALL")
+        self.assertFalse(lane.IsActive())
+
+    def test_until_returns_to_recursive_caller(self):
+        marker = "// RECURSIVE BREAKPOINT"
+        lane = self.select_lane(marker)
+        self.assertFalse(lane.IsActive())
+        caller_cfa = lane.GetFrameAtIndex(1).GetCFA()
+        depth = lane.GetNumFrames()
+        self.runCmd(f"thread until {line_number(SOURCE, marker)}")
+        self.check_stop(lane, "// RECURSIVE CALL")
+        self.assertEqual(lane.GetNumFrames(), depth - 1)
+        self.assertEqual(lane.GetFrameAtIndex(0).GetCFA(), caller_cfa)
+
+    def test_until_in_kernel(self):
+        lane = self.select_lane("// EVEN LANE")
+        self.runCmd(f"thread until {line_number(SOURCE, '// STORE')}")
+        self.check_stop(lane, "// STORE")
+        # This line cannot execute again. Stop before losing the wave.
+        self.runCmd(f"thread until {line_number(SOURCE, '// EVEN LANE')}")
+        self.assertEqual(lane.GetStopReason(), lldb.eStopReasonPlanComplete)
+        pc = lane.GetFrameAtIndex(0).GetPCAddress()
+        inst = self.gpu_target.ReadInstructions(pc, 1).GetInstructionAtIndex(0)
+        self.assertEqual(inst.GetMnemonic(self.gpu_target), "s_endpgm")
