@@ -206,8 +206,16 @@ Status ProcessAMDGPU::Halt() {
   if (!IsRunning())
     return Status();
 
+  const bool initial_interrupt = m_interrupt_pending && !m_stopping_all_waves;
   llvm::Expected<bool> all_waves_stopped = AdvanceStopAllWaves();
   if (!all_waves_stopped) {
+    // During a loader update LLDB may interrupt the GPU to set a breakpoint.
+    // An error reply would close the GPU connection.
+    if (initial_interrupt && !m_debugger->HasPendingLoaderUpdate()) {
+      m_interrupt_pending = false;
+      return Status::FromError(all_waves_stopped.takeError());
+    }
+
     // Preserve the original stop instead of waiting indefinitely after an
     // error. Some waves may still be running in this fallback case.
     m_stopping_all_waves = true;

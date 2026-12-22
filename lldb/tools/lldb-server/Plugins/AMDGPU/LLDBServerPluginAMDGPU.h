@@ -70,6 +70,8 @@ public:
   /// Complete a pending code object update before host resume or GPU detach.
   void FinishLoaderBreakpoint();
 
+  bool HasPendingLoaderUpdate() const { return m_loader_stop.has_value(); }
+
   /// Called by the GPU process once it has detached from the AMD debug
   /// library, which closes the notifier that the plug-in watches.
   void GpuProcessDidDetach() { m_gpu_event_read_up.reset(); }
