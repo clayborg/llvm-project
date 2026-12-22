@@ -27,7 +27,6 @@
 #include "lldb/Breakpoint/Watchpoint.h"
 #include "lldb/Breakpoint/WatchpointAlgorithms.h"
 #include "lldb/Breakpoint/WatchpointResource.h"
-#include "lldb/Core/Architecture.h"
 #include "lldb/Core/Debugger.h"
 #include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleSpec.h"
@@ -241,15 +240,6 @@ std::chrono::seconds ProcessGDBRemote::GetPacketTimeout() {
 
 ArchSpec ProcessGDBRemote::GetSystemArchitecture() {
   return m_gdb_comm.GetHostArchitecture();
-}
-
-// Frame ordering is target policy, not part of the remote protocol.
-CFAComparison ProcessGDBRemote::CompareCFAs(const StackID &lhs,
-                                            const StackID &rhs) {
-  if (const auto *arch = GetTarget().GetArchitecturePlugin())
-    return arch->CompareCFAs(lhs.GetCallFrameAddressWithoutMetadata(),
-                             rhs.GetCallFrameAddressWithoutMetadata());
-  return CFAComparison::NoOpinion;
 }
 
 bool ProcessGDBRemote::CanDebug(lldb::TargetSP target_sp,

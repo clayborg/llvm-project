@@ -10,7 +10,6 @@
 #include "lldb/Core/PluginManager.h"
 #include "lldb/Utility/ArchSpec.h"
 
-using namespace lldb;
 using namespace lldb_private;
 
 LLDB_PLUGIN_DEFINE(ArchitectureAMDGPU)
@@ -32,13 +31,4 @@ std::unique_ptr<Architecture> ArchitectureAMDGPU::Create(const ArchSpec &arch) {
   if (arch.GetMachine() != llvm::Triple::amdgcn)
     return nullptr;
   return std::make_unique<ArchitectureAMDGPU>();
-}
-
-CFAComparison ArchitectureAMDGPU::CompareCFAs(addr_t lhs, addr_t rhs) const {
-  // Keep inline-frame and invalid-CFA handling in StackID. Zero is valid.
-  if (lhs == rhs || lhs == LLDB_INVALID_ADDRESS || rhs == LLDB_INVALID_ADDRESS)
-    return CFAComparison::NoOpinion;
-
-  // AMDGPU scratch stacks grow upward, so a larger CFA is younger.
-  return lhs > rhs ? CFAComparison::Younger : CFAComparison::Older;
 }

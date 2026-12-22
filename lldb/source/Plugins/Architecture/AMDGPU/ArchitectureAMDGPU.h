@@ -24,8 +24,8 @@ public:
 
   void OverrideStopInfo(Thread &thread) const override {}
 
-  /// Order frames on an upward-growing scratch stack.
-  CFAComparison CompareCFAs(lldb::addr_t lhs, lldb::addr_t rhs) const override;
+  /// AMDGPU scratch stacks grow upward.
+  bool StackGrowsUp() const override { return true; }
 
 private:
   static std::unique_ptr<Architecture> Create(const ArchSpec &arch);

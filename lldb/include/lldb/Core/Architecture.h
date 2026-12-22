@@ -13,7 +13,6 @@
 #include "lldb/Target/DynamicRegisterInfo.h"
 #include "lldb/Target/MemoryTagManager.h"
 #include "lldb/Target/RegisterContextUnwind.h"
-#include "lldb/Target/StackID.h"
 
 namespace lldb_private {
 
@@ -31,12 +30,8 @@ public:
   /// ARM CPUs.
   virtual void OverrideStopInfo(Thread &thread) const = 0;
 
-  /// Compare two CFAs with address metadata removed, when the architecture
-  /// has a special ordering rule. NoOpinion leaves the usual StackID
-  /// comparison, including equal-CFA inline frame ordering, in place.
-  virtual CFAComparison CompareCFAs(lldb::addr_t lhs, lldb::addr_t rhs) const {
-    return CFAComparison::NoOpinion;
-  }
+  /// Return true if younger frames have higher call frame addresses.
+  virtual bool StackGrowsUp() const { return false; }
 
   /// This method is used to get the number of bytes that should be
   /// skipped, from function start address, to reach the first
