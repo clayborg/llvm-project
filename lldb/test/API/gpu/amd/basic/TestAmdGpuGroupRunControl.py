@@ -13,7 +13,9 @@ class AmdGpuGroupRunControlTestCase(AmdGpuTestCaseBase):
         self.launch_to_gpu_target()
         self.setAsync(True)
         self.expect("settings show target-group.sync-enabled", substrs=["= auto"])
-        self.expect("target groups list", substrs=["synchronization on"])
+        self.expect(
+            "target groups list", substrs=["synchronization on", "asynchronous"]
+        )
 
     def expect_group_stop(self, initiator, peer):
         # Removing the initiating stop from the listener interrupts the peer.

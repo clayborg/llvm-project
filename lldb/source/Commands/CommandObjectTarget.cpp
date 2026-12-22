@@ -646,7 +646,9 @@ protected:
       if (auto *group =
               llvm::dyn_cast<TargetGroupWithRunControl>(group_sp.get()))
         strm.Format(" (synchronization {0})",
-                    group->IsRunControlEnabled() ? "on" : "off");
+                    group->IsRunControlEnabled()
+                        ? "on for asynchronous Continue and Step only"
+                        : "off");
       strm.EOL();
 
       for (const TargetSP &target_sp : group_sp->GetTargets()) {

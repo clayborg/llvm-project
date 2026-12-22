@@ -14,10 +14,10 @@ let Definition = "target_group" in {
       : Property<"sync-enabled", "Enum">,
         DefaultEnumValue<"eSyncAuto">,
         EnumValues<"OptionEnumValues(g_sync_modes)">,
-        Desc<
-            "Stop and resume a CPU and its accelerators together on the next "
-            "asynchronous Continue or Step. Auto uses the GPU server plug-in's "
-            "preference, which defaults to off.">;
+        Desc<"Synchronize a CPU and its accelerators only for asynchronous "
+             "Continue and Step. Synchronous commands resume only the selected "
+             "target. Auto uses the GPU server plug-in's preference, which "
+             "defaults to off.">;
   def StopTimeout
       : Property<"stop-timeout", "UInt64">,
         DefaultUnsignedValue<0>,
