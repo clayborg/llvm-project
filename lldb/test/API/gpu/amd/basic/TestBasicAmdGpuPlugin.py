@@ -70,6 +70,22 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             "all lanes should be active after every wave is stopped",
         )
 
+    def test_kernels(self):
+        """All waves of all_stop_kernel belong to a single dispatch."""
+        self.build()
+        self.run_to_gpu_breakpoint("hello_world.hip", "// ALL WAVES STOP BREAKPOINT")
+        self.select_gpu()
+        self.runCmd("process kernel list")
+        kernels = self.res.GetOutput().splitlines()
+        self.assertEqual(len(kernels), 1)
+        self.assertIn("grid = [128,1,1]", kernels[0])
+        self.assertIn("workgroup = [64,1,1]", kernels[0])
+        kernel_id = kernels[0].split()[1].rstrip(":")
+        self.expect(
+            f"process kernel info {kernel_id}",
+            substrs=["queue =", "packet =", "descriptor = 0x", "kernarg = 0x"],
+        )
+
     def test_gpu_basic_step_over(self):
         """Test that a GPU thread can step over a source line."""
         self.build()

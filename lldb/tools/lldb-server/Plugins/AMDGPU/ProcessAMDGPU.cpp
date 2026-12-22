@@ -16,6 +16,7 @@
 #include "lldb/Host/ProcessLaunchInfo.h"
 #include "lldb/Utility/AmdGpuAddressSpaces.h"
 #include "lldb/Utility/AmdGpuCoreUtils.h"
+#include "lldb/Utility/AmdGpuKernelInfo.h"
 #include "lldb/Utility/Log.h"
 #include "lldb/Utility/ProcessInfo.h"
 #include "lldb/Utility/State.h"
@@ -281,6 +282,10 @@ Status ProcessAMDGPU::Interrupt() {
 }
 
 Status ProcessAMDGPU::Kill() { return Status(); }
+
+std::optional<llvm::json::Value> ProcessAMDGPU::GetKernelInfos() {
+  return amdgpu::GetKernelInfos(GetDbgApiProcessID());
+}
 
 Status ProcessAMDGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
                                  size_t size, size_t &bytes_read) {

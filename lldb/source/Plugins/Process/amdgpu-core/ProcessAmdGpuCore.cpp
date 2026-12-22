@@ -20,6 +20,7 @@
 #include "lldb/Utility/AmdDbgApiUtils.h"
 #include "lldb/Utility/AmdGpuAddressSpaces.h"
 #include "lldb/Utility/AmdGpuCoreUtils.h"
+#include "lldb/Utility/AmdGpuKernelInfo.h"
 #include "lldb/Utility/DataBufferHeap.h"
 #include "lldb/Utility/DataExtractor.h"
 #include "lldb/Utility/LLDBLog.h"
@@ -704,6 +705,11 @@ llvm::Error ProcessAmdGpuCore::LoadModules() {
   target.ModulesDidLoad(loaded_modules);
 
   return llvm::Error::success();
+}
+
+StructuredData::ObjectSP ProcessAmdGpuCore::GetKernelInfos() {
+  llvm::json::Value value(amdgpu::GetKernelInfos(m_gpu_pid));
+  return StructuredData::ParseJSON(llvm::formatv("{0}", value).str());
 }
 
 bool ProcessAmdGpuCore::DoUpdateThreadList(ThreadList &,
