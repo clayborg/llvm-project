@@ -15,11 +15,11 @@
 #include "WaveAMDGPU.h"
 #include "lldb/Host/common/NativeProcessProtocol.h"
 #include "lldb/Utility/ProcessInfo.h"
-#include "llvm/ADT/SmallVector.h"
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <map>
 #include <optional>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace lldb_private {
@@ -112,18 +112,19 @@ public:
   /// Called when the native process exits to exit the GPU process
   void HandleNativeProcessExit(const WaitStatus &exit_status);
 
-  /// Collect actions until the entire batch of events has been acknowledged.
-  /// A new stop takes precedence over any deferred resumes in the same batch.
-  struct WaveEvents {
-    bool should_stop = false;
-    llvm::SmallVector<std::pair<amd_dbgapi_wave_id_t, lldb::StateType>, 0>
-        resumes;
+  struct StopAllWaves {};
+  struct DeferredResume {
+    amd_dbgapi_wave_id_t wave_id;
+    bool single_step;
   };
+  using EventAction =
+      std::variant<std::monostate, StopAllWaves, DeferredResume>;
 
-  /// The caller owns the event and decides when to acknowledge it.
-  void handleDebugEvent(amd_dbgapi_event_id_t eventId,
-                        amd_dbgapi_event_kind_t eventKind, WaveEvents &waves);
-  void FinishWaveEvents(const WaveEvents &waves);
+  /// Handle one event. The caller must acknowledge it before acting on the
+  /// result. An empty result requires no change to execution.
+  [[nodiscard]] EventAction handleDebugEvent(amd_dbgapi_event_id_t eventId,
+                                             amd_dbgapi_event_kind_t eventKind);
+  Status ResumeWave(const DeferredResume &resume);
 
   /// Read the code object list. Returns false if it can't be read.
   bool UpdateCodeObjectList();
@@ -156,13 +157,6 @@ public:
   LLDBServerPluginAMDGPU *m_debugger = nullptr;
   GpuModuleManager m_gpu_module_manager;
 
-  enum class State {
-    Initializing,
-    ModuleLoadStopped,
-    Running,
-    GPUStopped,
-  };
-  State m_gpu_state = State::Initializing;
   std::vector<amd_dbgapi_wave_id_t> m_wave_ids;
 
   ThreadAMDGPU *GetCurrentThreadAMDGPU() {
@@ -221,7 +215,7 @@ private:
 
   WaveAMDGPU &GetOrCreateWave(amd_dbgapi_wave_id_t wave_id);
   Status ResumeWave(WaveAMDGPU &wave, bool single_step);
-  bool handleWaveStop(amd_dbgapi_event_id_t eventId, WaveEvents &waves);
+  EventAction handleWaveStop(amd_dbgapi_event_id_t eventId);
   llvm::Error SetWaveCreationStopped(bool stopped);
   void UpdateWaveList();
   llvm::Expected<DbgApiClientMemoryPtr<amd_dbgapi_wave_id_t>>

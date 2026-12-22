@@ -16,6 +16,7 @@
 #include "lldb/Utility/GPUGDBRemotePackets.h"
 #include "lldb/Utility/Log.h"
 #include "lldb/Utility/Status.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/Threading.h"
 
@@ -29,6 +30,7 @@
 #include <sys/types.h>
 #include <thread>
 #include <unistd.h>
+#include <variant>
 
 using namespace lldb;
 using namespace lldb_private;
@@ -631,7 +633,8 @@ AmdDbgApiEventSet LLDBServerPluginAMDGPU::process_event_queue(
   LLDB_LOGF(GetLog(GDBRLog::Plugin), "Processing event queue");
   AmdDbgApiEventSet events;
   ProcessAMDGPU *process = GetGPUProcess();
-  ProcessAMDGPU::WaveEvents waves;
+  bool should_stop = false;
+  llvm::SmallVector<ProcessAMDGPU::DeferredResume, 0> resumes;
   while (true) {
     amd_dbgapi_event_id_t event_id;
     amd_dbgapi_event_kind_t event_kind;
@@ -653,13 +656,18 @@ AmdDbgApiEventSet LLDBServerPluginAMDGPU::process_event_queue(
                                    event_boundary == ProcessEventInclusive;
     events.SetLastEvent(event_id, event_kind);
     if (handle_this_event) {
-      process->handleDebugEvent(event_id, event_kind, waves);
+      auto action = process->handleDebugEvent(event_id, event_kind);
       status = amd_dbgapi_event_processed(event_id);
       if (status != AMD_DBGAPI_STATUS_SUCCESS &&
           event_kind == AMD_DBGAPI_EVENT_KIND_WAVE_STOP) {
         LLDB_LOGF(GetLog(GDBRLog::Plugin),
                   "Failed to acknowledge wave stop: %d", status);
-        waves.should_stop = true;
+        should_stop = true;
+      } else if (std::holds_alternative<ProcessAMDGPU::StopAllWaves>(action)) {
+        should_stop = true;
+      } else if (auto *resume =
+                     std::get_if<ProcessAMDGPU::DeferredResume>(&action)) {
+        resumes.push_back(*resume);
       }
     }
 
@@ -667,9 +675,20 @@ AmdDbgApiEventSet LLDBServerPluginAMDGPU::process_event_queue(
       break;
   }
 
-  // The loader and notifier drain the same queue. Either can receive
-  // the only stop event for a wave.
-  process->FinishWaveEvents(waves);
+  // The loader and notifier drain the same queue. A stop anywhere in this
+  // drain takes precedence over all deferred resumes, in either event order.
+  if (should_stop || process->IsStoppingAllWaves()) {
+    process->Halt();
+  } else {
+    for (const auto &resume : resumes) {
+      if (Status error = process->ResumeWave(resume); error.Fail()) {
+        LLDB_LOG(GetLog(GDBRLog::Plugin), "Failed to resume wave {0}: {1}",
+                 resume.wave_id.handle, error.AsCString());
+        process->Halt();
+        break;
+      }
+    }
+  }
 
   LLDB_LOGF(GetLog(GDBRLog::Plugin), "Processed events: %s",
             events.ToString().c_str());
