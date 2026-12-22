@@ -899,6 +899,20 @@ static Scalar DerefSizeExtractDataHelper(uint8_t *addr_bytes,
   return addr_data.GetAddress(&addr_data_offset);
 }
 
+/// \a addr in the address space of \a location, as the thread of \a exe_ctx
+/// sees it: an address space other than the default one, such as AMDGPU
+/// private or local memory, can name different memory in each thread.
+static ProcessAddress MakeProcessAddress(Value &location, lldb::addr_t addr,
+                                         ExecutionContext *exe_ctx) {
+  const lldb::addr_space_t addr_space =
+      location.GetAddressSpaceId().value_or(LLDB_DEFAULT_ADDRESS_SPACE_ID);
+  std::optional<lldb::tid_t> tid;
+  if (addr_space != LLDB_DEFAULT_ADDRESS_SPACE_ID && exe_ctx)
+    if (Thread *thread = exe_ctx->GetThreadPtr())
+      tid = thread->GetID();
+  return ProcessAddress(addr, addr_space, tid);
+}
+
 static llvm::Error Evaluate_DW_OP_deref_size(
     DWARFExpression::Stack &stack, ExecutionContext *exe_ctx,
     lldb::ModuleSP module_sp, Process *process, Target *target, uint8_t size,
@@ -1022,7 +1036,9 @@ static llvm::Error Evaluate_DW_OP_deref_size(
     uint8_t addr_bytes[sizeof(lldb::addr_t)];
     Status error;
 
-    if (process->ReadMemory(pointer_addr, &addr_bytes, size, error) != size)
+    if (process->ReadMemory(
+            MakeProcessAddress(stack.back(), pointer_addr, exe_ctx),
+            &addr_bytes, size, error) != size)
       return llvm::createStringError(
           "failed to dereference pointer from 0x%" PRIx64
           " for DW_OP_deref_size: %s\n",
@@ -1037,6 +1053,9 @@ static llvm::Error Evaluate_DW_OP_deref_size(
     return llvm::createStringError("invalid value for DW_OP_deref_size");
   }
 
+  // What the operation read is a value, whatever address space it was read
+  // from. Used as an address, it is in the default address space.
+  stack.back().ClearAddressSpaceId();
   return llvm::Error::success();
 }
 
@@ -1080,6 +1099,8 @@ static llvm::Error Evaluate_DW_OP_LLVM_user(DWARFExpression::Stack &stack,
     // address space ID.
     if (uint64_t address_space_id = address_space.GetScalar().ULongLong())
       stack.back().SetAddressSpaceId(address_space_id);
+    else
+      stack.back().ClearAddressSpaceId();
     break;
   }
   case DW_OP_LLVM_offset:
@@ -2039,10 +2060,20 @@ llvm::Expected<Value> DWARFExpression::Evaluate(
           case Value::ValueType::LoadAddress: {
             if (target) {
               if (curr_piece.ResizeData(piece_byte_size) == piece_byte_size) {
-                if (target->ReadMemory(addr, curr_piece.GetBuffer().GetBytes(),
-                                       piece_byte_size, error,
-                                       /*force_live_memory=*/false) !=
-                    piece_byte_size) {
+                const ProcessAddress process_addr =
+                    MakeProcessAddress(curr_piece_source_value, addr, exe_ctx);
+                size_t bytes_read = 0;
+                // Target::ReadMemory reads only the default address space, so
+                // read the others from the process.
+                if (process_addr.IsInDefaultAddressSpace())
+                  bytes_read = target->ReadMemory(
+                      addr, curr_piece.GetBuffer().GetBytes(), piece_byte_size,
+                      error, /*force_live_memory=*/false);
+                else if (process)
+                  bytes_read = process->ReadMemory(
+                      process_addr, curr_piece.GetBuffer().GetBytes(),
+                      piece_byte_size, error);
+                if (bytes_read != piece_byte_size) {
                   const char *addr_type = (curr_piece_source_value_type ==
                                            Value::ValueType::LoadAddress)
                                               ? "load"
