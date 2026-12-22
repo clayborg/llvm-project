@@ -5,12 +5,14 @@ add_lldb_unittest(ProcessGdbRemoteTests
   GDBRemoteCommunicationServerTest.cpp
   GDBRemoteCommunicationTest.cpp
   GDBRemoteTestUtils.cpp
+  ProcessGDBRemoteTest.cpp
 
   LINK_COMPONENTS
     Support
   LINK_LIBS
     lldbCore
     lldbHost
+    lldbPluginPlatformLinux
     lldbPluginPlatformMacOSX
     lldbPluginProcessUtility
     lldbPluginProcessGDBRemote
