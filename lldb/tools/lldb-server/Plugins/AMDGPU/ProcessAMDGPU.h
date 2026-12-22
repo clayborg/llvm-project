@@ -16,6 +16,7 @@
 #include "lldb/Host/common/NativeProcessProtocol.h"
 #include "lldb/Utility/ProcessInfo.h"
 #include <amd-dbgapi/amd-dbgapi.h>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -78,6 +79,16 @@ public:
   Status SetBreakpoint(lldb::addr_t addr, uint32_t size,
                        bool hardware) override;
   Status RemoveBreakpoint(lldb::addr_t addr, bool hardware = false) override;
+
+  // Watchpoint functions. AMD GPU data watchpoints belong to the process: every
+  // wave of the process, including waves created later, triggers them.
+  std::optional<std::pair<uint32_t, uint32_t>>
+  GetHardwareDebugSupportInfo() const override;
+
+  Status SetWatchpoint(lldb::addr_t addr, size_t size, uint32_t watch_flags,
+                       bool hardware) override;
+
+  Status RemoveWatchpoint(lldb::addr_t addr) override;
 
   llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>>
   GetAuxvData() const override;
@@ -159,6 +170,21 @@ private:
   amd_dbgapi_architecture_id_t m_architecture_id = AMD_DBGAPI_ARCHITECTURE_NONE;
   std::vector<uint8_t> m_breakpoint_trap_opcode;
   WaveIdMap<std::shared_ptr<WaveAMDGPU>> m_waves;
+
+  // A data watchpoint set in amd-dbgapi, which may cover a larger range than
+  // the one LLDB asked for.
+  struct DbgApiWatchpoint {
+    amd_dbgapi_watchpoint_id_t id;
+    size_t size;
+  };
+
+  // The data watchpoints, by the address LLDB asked to watch.
+  std::map<lldb::addr_t, DbgApiWatchpoint> m_dbgapi_watchpoints;
+
+  // True while memory accesses are precise: a wave waits for each access to
+  // complete, so a watchpoint stops it right after the access.
+  bool m_precise_memory = false;
+
   // Physical wave from the latest stop event awaiting current-thread
   // selection after its logical lane threads are refreshed.
   std::optional<amd_dbgapi_wave_id_t> m_pending_notification_wave_id;
@@ -186,6 +212,15 @@ private:
   ThreadAMDGPU *FindThread(std::function<bool(ThreadAMDGPU &)> pred);
   lldb::tid_t ChooseCurrentThread();
   void UpdateCurrentThread();
+
+  // Return the address LLDB asked to watch for a watchpoint that the stopped
+  // wave triggered. A write anywhere in a block triggers every watchpoint on
+  // that block, and amd-dbgapi doesn't say which address was written, so this
+  // returns the first one: LLDB takes one watchpoint per stop.
+  std::optional<lldb::addr_t>
+  GetTriggeredWatchpointAddress(amd_dbgapi_wave_id_t wave_id);
+
+  llvm::Error SetPreciseMemory(bool enable);
 };
 
 class ProcessManagerAMDGPU : public NativeProcessProtocol::Manager {
