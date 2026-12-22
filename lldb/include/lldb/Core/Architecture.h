@@ -30,6 +30,9 @@ public:
   /// ARM CPUs.
   virtual void OverrideStopInfo(Thread &thread) const = 0;
 
+  /// Return true if younger frames have higher call frame addresses.
+  virtual bool StackGrowsUp() const { return false; }
+
   /// This method is used to get the number of bytes that should be
   /// skipped, from function start address, to reach the first
   /// instruction after the prologue. If overrode, it must return

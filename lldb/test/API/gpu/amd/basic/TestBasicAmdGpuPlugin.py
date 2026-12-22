@@ -70,6 +70,22 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
             "all lanes should be active after every wave is stopped",
         )
 
+    def test_kernels(self):
+        """All waves of all_stop_kernel belong to a single dispatch."""
+        self.build()
+        self.run_to_gpu_breakpoint("hello_world.hip", "// ALL WAVES STOP BREAKPOINT")
+        self.select_gpu()
+        self.runCmd("process kernel list")
+        kernels = self.res.GetOutput().splitlines()
+        self.assertEqual(len(kernels), 1)
+        self.assertIn("grid = [128,1,1]", kernels[0])
+        self.assertIn("workgroup = [64,1,1]", kernels[0])
+        kernel_id = kernels[0].split()[1].rstrip(":")
+        self.expect(
+            f"process kernel info {kernel_id}",
+            substrs=["queue =", "packet =", "descriptor = 0x", "kernarg = 0x"],
+        )
+
     def test_gpu_basic_step_over(self):
         """Test that a GPU thread can step over a source line."""
         self.build()
@@ -80,6 +96,33 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         self.step_over_gpu_thread(
             gpu_threads[0], line_number(source, "// GPU STEP OVER")
         )
+
+    def test_gpu_step_over_with_other_lanes_running(self):
+        """A continued lane must not end a sibling's step with a trace stop."""
+        self.build()
+        source = "hello_world.hip"
+        threads = self.run_to_gpu_breakpoint(source, "// GPU STEP OVER")
+        self.assertGreater(len(threads), 1)
+        sibling, stepped = threads[:2]
+        self.assertTrue(sibling.IsActive() and stepped.IsActive())
+
+        self.prepare_for_gpu_step()
+        self.gpu_target.DeleteAllBreakpoints()
+        self.assertTrue(self.gpu_process.SetSelectedThread(stepped))
+        # Exercise single stepping even when LLDB can run to the next line.
+        self.runCmd("settings set target.use-fast-stepping false")
+        self.setAsync(False)
+        error = lldb.SBError()
+        stepped.StepOver(lldb.eAllThreads, error)
+        self.assertSuccess(error)
+        selected = self.gpu_process.GetSelectedThread()
+        self.assertEqual(selected.GetThreadID(), stepped.GetThreadID())
+        self.assertEqual(selected.GetStopReason(), lldb.eStopReasonPlanComplete)
+        self.assertEqual(
+            selected.GetFrameAtIndex(0).GetLineEntry().GetLine(),
+            line_number(source, "// GPU BREAKPOINT AFTER"),
+        )
+        self.assertEqual(sibling.GetStopReason(), lldb.eStopReasonNone)
 
     def test_step_off_end_of_wave(self):
         """Stepping s_endpgm stops the GPU even though the wave disappears."""
@@ -178,6 +221,12 @@ class BasicAmdGpuTestCase(AmdGpuTestCaseBase):
         self.assertEqual(
             stepped_tid, self.gpu_process.GetSelectedThread().GetThreadID()
         )
+
+        # The other lanes ran with the wave despite being suspended. They
+        # must not retain the old breakpoint or report the step as their own.
+        for thread in gpu_threads:
+            if thread.GetThreadID() != stepped_tid:
+                self.assertEqual(thread.GetStopReason(), lldb.eStopReasonNone)
 
         next_breakpoint_id = self.set_gpu_source_breakpoint(
             source, "// GPU BREAKPOINT AFTER"

@@ -143,6 +143,12 @@ class VariablesAmdGpuTestCase(AmdGpuTestCaseBase):
             ["global_struct_value.x = 50", "global_struct_value.y = 60"],
         )
 
+    def test_null_pointers(self):
+        """Check qualified pointers and nulls on a nonzero lane."""
+        thread = self.run_to_first_gpu_breakpoint()[1]
+        self.gpu_process.SetSelectedThread(thread)
+        check_null_pointers(self, thread.GetFrameAtIndex(0), lane=1)
+
     def test_pointers(self):
         """Test reading memory through pointers into each address space."""
         gpu_threads = self.run_to_first_gpu_breakpoint()

@@ -7,10 +7,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "lldb/Target/StackID.h"
+#include "lldb/Core/Architecture.h"
 #include "lldb/Symbol/Block.h"
 #include "lldb/Symbol/Symbol.h"
 #include "lldb/Symbol/SymbolContext.h"
 #include "lldb/Target/Process.h"
+#include "lldb/Target/Target.h"
 #include "lldb/Utility/Stream.h"
 
 using namespace lldb_private;
@@ -69,6 +71,7 @@ bool lldb_private::operator!=(const StackID &lhs, const StackID &rhs) {
   return !(lhs == rhs);
 }
 
+// Give the process first say before comparing CFAs and inline scopes.
 bool StackID::IsYoungerThan(const StackID &other, Process &process) const {
   switch (process.CompareCFAs(*this, other)) {
   case CFAComparison::Younger:
@@ -82,17 +85,15 @@ bool StackID::IsYoungerThan(const StackID &other, Process &process) const {
   const lldb::addr_t lhs_cfa = GetCallFrameAddressWithoutMetadata();
   const lldb::addr_t rhs_cfa = other.GetCallFrameAddressWithoutMetadata();
 
-  // FIXME: We are assuming that the stacks grow downward in memory.  That's not
-  // necessary, but true on
-  // all the machines we care about at present.  If this changes, we'll have to
-  // deal with that.  The ABI is the agent who knows this ordering, but the
-  // StackID has no access to the ABI. The most straightforward way to handle
-  // this is to add a "m_grows_downward" bool to the StackID, and set it in the
-  // constructor. But I'm not going to waste a bool per StackID on this till we
-  // need it.
-
-  if (lhs_cfa != rhs_cfa)
+  if (lhs_cfa != rhs_cfa) {
+    // Only reverse the usual ordering for two valid CFAs. Equal CFAs still
+    // need the inline scope comparison below.
+    const Architecture *arch = process.GetTarget().GetArchitecturePlugin();
+    if (arch && arch->StackGrowsUp() && lhs_cfa != LLDB_INVALID_ADDRESS &&
+        rhs_cfa != LLDB_INVALID_ADDRESS)
+      return lhs_cfa > rhs_cfa;
     return lhs_cfa < rhs_cfa;
+  }
 
   SymbolContextScope *lhs_scope = GetSymbolContextScope();
   SymbolContextScope *rhs_scope = other.GetSymbolContextScope();

@@ -48,6 +48,9 @@ struct AddressSpaceInfo {
   /// address in it. Addresses in the default address space name the same
   /// memory in it. At most one address space of a process sets this.
   bool is_pointee_default = false;
+  /// The null pointer representation, if specified. Otherwise only the
+  /// default pointee address space treats zero as a null pointer.
+  std::optional<lldb::addr_t> null_address = std::nullopt;
 };
 
 bool fromJSON(const llvm::json::Value &value, AddressSpaceInfo &data,

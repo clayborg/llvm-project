@@ -26,6 +26,7 @@ add_lldb_unittest(TargetTests
       lldbCore
       lldbHost
       lldbInterpreter
+      lldbPluginArchitectureAMDGPU
       lldbPluginObjectFileBreakpad
       lldbPluginObjectFileELF
       lldbPluginObjectFileMachO

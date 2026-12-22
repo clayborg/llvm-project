@@ -103,6 +103,8 @@ public:
 
   bool GetProcessInfo(ProcessInstanceInfo &info) override;
 
+  std::optional<llvm::json::Value> GetKernelInfos() override;
+
   // Custom accessors
   void SetLaunchInfo(ProcessLaunchInfo &launch_info);
 

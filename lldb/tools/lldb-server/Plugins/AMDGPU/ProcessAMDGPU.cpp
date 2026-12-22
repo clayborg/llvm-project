@@ -16,6 +16,7 @@
 #include "lldb/Host/ProcessLaunchInfo.h"
 #include "lldb/Utility/AmdGpuAddressSpaces.h"
 #include "lldb/Utility/AmdGpuCoreUtils.h"
+#include "lldb/Utility/AmdGpuKernelInfo.h"
 #include "lldb/Utility/Log.h"
 #include "lldb/Utility/ProcessInfo.h"
 #include "lldb/Utility/State.h"
@@ -122,6 +123,7 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
     WaveResumeAction &wave_action = wave_actions[gpu_thread->GetWave()];
     wave_action.lanes.push_back(gpu_thread);
     gpu_thread->SetImplicitlyResumed(false);
+    gpu_thread->m_requested_step = action && action->state == eStateStepping;
 
     if (action == nullptr) {
       LLDB_LOG(log, "no action specified for pid {0} tid {1}", GetID(),
@@ -299,6 +301,10 @@ Status ProcessAMDGPU::Interrupt() {
 
 Status ProcessAMDGPU::Kill() { return Status(); }
 
+std::optional<llvm::json::Value> ProcessAMDGPU::GetKernelInfos() {
+  return amdgpu::GetKernelInfos(GetDbgApiProcessID());
+}
+
 Status ProcessAMDGPU::ReadMemory(const ProcessAddress &process_addr, void *buf,
                                  size_t size, size_t &bytes_read) {
   const lldb::addr_t addr = process_addr.GetValue();
@@ -394,15 +400,27 @@ std::vector<AddressSpaceInfo> ProcessAMDGPU::GetAddressSpaces() {
                             /*flat_aperture=*/std::nullopt,
                             /*is_pointee_default=*/true});
   address_spaces.push_back({"region", (uint64_t)DW_ASPACE_AMDGPU::region,
-                            /*is_thread_specific=*/false});
+                            /*is_thread_specific=*/false,
+                            /*flat_aperture=*/std::nullopt,
+                            /*is_pointee_default=*/false,
+                            /*null_address=*/g_amdgpu_null_address_32});
   address_spaces.push_back({"local", (uint64_t)DW_ASPACE_AMDGPU::local,
-                            /*is_thread_specific=*/true});
+                            /*is_thread_specific=*/true,
+                            /*flat_aperture=*/std::nullopt,
+                            /*is_pointee_default=*/false,
+                            /*null_address=*/g_amdgpu_null_address_32});
   address_spaces.push_back({"private_lane",
                             (uint64_t)DW_ASPACE_AMDGPU::private_lane,
-                            /*is_thread_specific=*/true});
+                            /*is_thread_specific=*/true,
+                            /*flat_aperture=*/std::nullopt,
+                            /*is_pointee_default=*/false,
+                            /*null_address=*/g_amdgpu_null_address_32});
   address_spaces.push_back({"private_wave",
                             (uint64_t)DW_ASPACE_AMDGPU::private_wave,
-                            /*is_thread_specific=*/true});
+                            /*is_thread_specific=*/true,
+                            /*flat_aperture=*/std::nullopt,
+                            /*is_pointee_default=*/false,
+                            /*null_address=*/g_amdgpu_null_address_32});
 
   return address_spaces;
 }

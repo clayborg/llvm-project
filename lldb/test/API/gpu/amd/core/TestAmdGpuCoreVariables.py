@@ -21,6 +21,7 @@ Wave 0, default lane values (threadIdx.x = 0, blockIdx.x = 0):
 import lldb
 from lldbsuite.test.decorators import *
 from lldbsuite.test.tools.gpu.amdgpu_core_testbase import AmdGpuCoreTestBase
+from lldbsuite.test.tools.gpu.amdgpu_testcase import check_null_pointers
 
 SHARED_ARRAY_SIZE = 32
 
@@ -41,6 +42,14 @@ class TestAmdGpuCoreVariables(AmdGpuCoreTestBase):
             1,
             "variables.hip launches 1 block / 32 threads = 1 wave",
         )
+
+    @skipIfRemote
+    def test_wave0_null_pointers(self):
+        """Check qualified pointers and nulls on the core's default lane."""
+        _, gpu_process = self.load_core()
+        wave = self.get_wave(gpu_process, 0)
+        gpu_process.SetSelectedThread(wave)
+        check_null_pointers(self, wave.GetFrameAtIndex(0), lane=0)
 
     @skipIfRemote
     def test_read_variable_smoke(self):
