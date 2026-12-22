@@ -1,5 +1,6 @@
-from lldbsuite.test.lldbtest import TestBase
 import lldb
+from lldbsuite.test import lldbutil
+from lldbsuite.test.lldbtest import TestBase
 
 # Triple substrings that identify GPU targets.
 GPU_TRIPLE_PATTERNS = ("amdgcn", "r600", "nvptx", "mockgpu")
@@ -68,3 +69,13 @@ class GpuTestCaseBase(TestBase):
     def select_gpu(self):
         """Select the GPU target."""
         self.dbg.SetSelectedTarget(self.gpu_target)
+
+    def assert_target_sync(self, process, initiator):
+        """Exactly one thread should name the target that stopped the group."""
+        self.assertState(process.GetState(), lldb.eStateStopped)
+        synced = lldbutil.get_stopped_threads(process, lldb.eStopReasonTargetSync)
+        self.assertEqual(len(synced), 1)
+        self.assertEqual(
+            synced[0].GetStopDescription(256),
+            "target sync with target #%d" % self.dbg.GetIndexOfTarget(initiator),
+        )

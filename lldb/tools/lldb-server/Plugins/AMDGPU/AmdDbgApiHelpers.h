@@ -110,10 +110,6 @@ struct AmdDbgApiEventSet {
            m_events.end();
   }
 
-  bool HasWaveStopEvent() const {
-    return HasEvent(AMD_DBGAPI_EVENT_KIND_WAVE_STOP);
-  }
-
   bool HasBreakpointResumeEvent() const {
     return HasEvent(AMD_DBGAPI_EVENT_KIND_BREAKPOINT_RESUME);
   }

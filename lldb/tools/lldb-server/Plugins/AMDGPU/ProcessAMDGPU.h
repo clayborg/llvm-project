@@ -18,6 +18,8 @@
 #include <amd-dbgapi/amd-dbgapi.h>
 #include <map>
 #include <optional>
+#include <utility>
+#include <variant>
 #include <vector>
 
 namespace lldb_private {
@@ -112,11 +114,19 @@ public:
   /// Called when the native process exits to exit the GPU process
   void HandleNativeProcessExit(const WaitStatus &exit_status);
 
-  bool handleWaveStop(amd_dbgapi_event_id_t eventId);
+  struct StopAllWaves {};
+  struct DeferredResume {
+    amd_dbgapi_wave_id_t wave_id;
+    bool single_step;
+  };
+  using EventAction =
+      std::variant<std::monostate, StopAllWaves, DeferredResume>;
 
-  /// The caller owns the event and decides when to acknowledge it.
-  bool handleDebugEvent(amd_dbgapi_event_id_t eventId,
-                        amd_dbgapi_event_kind_t eventKind);
+  /// Handle one event. The caller must acknowledge it before acting on the
+  /// result. An empty result requires no change to execution.
+  [[nodiscard]] EventAction handleDebugEvent(amd_dbgapi_event_id_t eventId,
+                                             amd_dbgapi_event_kind_t eventKind);
+  Status ResumeWave(const DeferredResume &resume);
 
   /// Read the code object list. Returns false if it can't be read.
   bool UpdateCodeObjectList();
@@ -132,6 +142,7 @@ public:
 
   bool IsStoppingAllWaves() const { return m_stopping_all_waves; }
   bool IsInterruptPending() const { return m_interrupt_pending; }
+  bool DidSteppingWaveExit() const { return m_stepping_wave_exited; }
 
   bool HasDyldChangesToReport() const {
     return m_gpu_module_manager.HasChangedCodeObjects();
@@ -148,13 +159,6 @@ public:
   LLDBServerPluginAMDGPU *m_debugger = nullptr;
   GpuModuleManager m_gpu_module_manager;
 
-  enum class State {
-    Initializing,
-    ModuleLoadStopped,
-    Running,
-    GPUStopped,
-  };
-  State m_gpu_state = State::Initializing;
   std::vector<amd_dbgapi_wave_id_t> m_wave_ids;
 
   ThreadAMDGPU *GetCurrentThreadAMDGPU() {
@@ -192,8 +196,28 @@ private:
   // selection after its logical lane threads are refreshed.
   std::optional<amd_dbgapi_wave_id_t> m_pending_notification_wave_id;
 
-  // Waves with an outstanding amd_dbgapi_wave_stop request.
-  WaveIdSet m_waves_pending_stop;
+  // What the latest resume asked of a wave whose stop request is outstanding.
+  enum class AfterStop { StayStopped, Continue, Step };
+
+  // Wave commands. ROCdbgapi ends every amd_dbgapi_wave_stop request and
+  // every single step with exactly one event, either WAVE_STOP or
+  // WAVE_COMMAND_TERMINATED if the wave exited first. The client must
+  // remember which command was outstanding, because the wave id is
+  // invalid by then.
+  //
+  // - A stop request is tracked in m_waves_pending_stop from the request
+  //   until its event. It cannot be cancelled, so it survives Resume().
+  // - If Resume() runs first, the entry records what that resume asked of
+  //   the wave. A later WAVE_STOP with no reason of its own is
+  //   acknowledged, then the wave is resumed, stepped or left stopped.
+  // - A new all-stop, or any stop reason on the wave, takes the reply as
+  //   a normal stop instead.
+  // - A single step is tracked in m_stepping_waves until its event. If
+  //   that event is WAVE_COMMAND_TERMINATED, the process stops and
+  //   reports that the stepped wave exited.
+  WaveIdMap<AfterStop> m_waves_pending_stop;
+  WaveIdSet m_stepping_waves;
+  bool m_stepping_wave_exited = false;
 
   // True while waiting for every live wave to stop.
   bool m_stopping_all_waves = false;
@@ -206,6 +230,8 @@ private:
   bool m_wave_creation_stopped = false;
 
   WaveAMDGPU &GetOrCreateWave(amd_dbgapi_wave_id_t wave_id);
+  Status ResumeWave(WaveAMDGPU &wave, bool single_step);
+  EventAction handleWaveStop(amd_dbgapi_event_id_t eventId);
   llvm::Error SetWaveCreationStopped(bool stopped);
   void UpdateWaveList();
   llvm::Expected<DbgApiClientMemoryPtr<amd_dbgapi_wave_id_t>>
@@ -214,7 +240,6 @@ private:
   void UpdateThreadListFromWaves();
   ThreadAMDGPU *FindThread(std::function<bool(ThreadAMDGPU &)> pred);
   lldb::tid_t ChooseCurrentThread();
-  void UpdateCurrentThread();
 
   // Return the address LLDB asked to watch for a watchpoint that the stopped
   // wave triggered. A write anywhere in a block triggers every watchpoint on

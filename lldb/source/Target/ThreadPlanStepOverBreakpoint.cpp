@@ -161,7 +161,7 @@ void ThreadPlanStepOverBreakpoint::ReenableBreakpointSite() {
       // Let ThreadList track all threads stepping over this breakpoint.
       // It will re-enable the breakpoint only when ALL threads have finished.
       m_process.GetThreadList().ThreadFinishedSteppingOverBreakpoint(
-          m_breakpoint_addr, GetThread().GetID());
+          m_breakpoint_addr, m_tid);
     } else {
       // Default behavior: re-enable the breakpoint directly.
       if (BreakpointSiteSP bp_site_sp =

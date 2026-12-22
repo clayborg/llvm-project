@@ -51,16 +51,28 @@ ProcessAMDGPU::ProcessAMDGPU(lldb::pid_t pid, NativeDelegate &delegate,
   m_state = eStateStopped;
 }
 
+Status ProcessAMDGPU::ResumeWave(WaveAMDGPU &wave, bool single_step) {
+  Status status = wave.Resume(single_step);
+  if (status.Success() && single_step)
+    m_stepping_waves.insert(wave.GetWaveID());
+  return status;
+}
+
+Status ProcessAMDGPU::ResumeWave(const DeferredResume &resume) {
+  return ResumeWave(GetOrCreateWave(resume.wave_id), resume.single_step);
+}
+
 Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
   Log *log = GetLog(GDBRLog::Plugin);
   LLDB_LOG(log, "pid {0}", GetID());
 
-  // A resume attempt abandons the previous all-stop operation, even if
-  // re-enabling wave creation fails.
+  // A resume abandons the all-stop, but cannot cancel outstanding requests.
   const bool partial_stop = m_stopping_all_waves;
   m_stopping_all_waves = false;
-  m_waves_pending_stop.clear();
+  for (auto &pending : m_waves_pending_stop)
+    pending.second = AfterStop::StayStopped;
   m_interrupt_pending = false;
+  m_stepping_wave_exited = false;
 
   // Without precise memory, a wave keeps running after a store until the store
   // completes, so a watchpoint stop lands a few instructions later, possibly
@@ -99,12 +111,12 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
     const bool is_thread_specific_action =
         action && action->tid != LLDB_INVALID_THREAD_ID;
 
-    // The shadow thread is LLDB's placeholder before real GPU lanes are
-    // materialized. It has no backing wave to resume, but a resume action for
-    // it still means the GPU process should transition to running below.
+    // The shadow thread has no backing wave. After a step it can coexist
+    // with suspended lanes, so preserve any action already seen for them.
     if (gpu_thread->IsShadowThread()) {
-      had_resume_action = action && (action->state == eStateRunning ||
-                                     action->state == eStateStepping);
+      if (action &&
+          (action->state == eStateRunning || action->state == eStateStepping))
+        had_resume_action = true;
       continue;
     }
 
@@ -184,24 +196,29 @@ Status ProcessAMDGPU::Resume(const ResumeActionList &resume_actions) {
       continue;
 
     const bool single_step = wave_action.resume_state == eStateStepping;
-    // After a partial stop a wave may still be running or have exited.
-    // Neither needs another continue.
-    if (partial_stop && !single_step) {
-      amd_dbgapi_wave_state_t state;
-      amd_dbgapi_status_t status = amd_dbgapi_wave_get_info(
-          wave->GetWaveID(), AMD_DBGAPI_WAVE_INFO_STATE, sizeof(state), &state);
-      if (status == AMD_DBGAPI_STATUS_ERROR_INVALID_WAVE_ID ||
-          (status == AMD_DBGAPI_STATUS_SUCCESS &&
-           state != AMD_DBGAPI_WAVE_STATE_STOP))
-        continue;
+    const amd_dbgapi_wave_id_t id = wave->GetWaveID();
+    auto pending = m_waves_pending_stop.find(id);
+    if (pending != m_waves_pending_stop.end()) {
+      // ROCdbgapi requires us to acknowledge WAVE_STOP before resuming.
+      pending->second = single_step ? AfterStop::Step : AfterStop::Continue;
+    } else {
+      // After a partial stop a wave may still be running or have exited.
+      // Neither needs another continue.
+      if (partial_stop && !single_step) {
+        amd_dbgapi_wave_state_t state;
+        amd_dbgapi_status_t status = amd_dbgapi_wave_get_info(
+            id, AMD_DBGAPI_WAVE_INFO_STATE, sizeof(state), &state);
+        if (status == AMD_DBGAPI_STATUS_ERROR_INVALID_WAVE_ID ||
+            (status == AMD_DBGAPI_STATUS_SUCCESS &&
+             state != AMD_DBGAPI_WAVE_STATE_STOP))
+          continue;
+      }
+      if (Status error = ResumeWave(*wave, single_step); error.Fail())
+        return Status::FromErrorStringWithFormat(
+            "ProcessAMDGPU::%s: failed to resume wave "
+            "for pid %" PRIu64 ", tid %" PRIu64 ", error = %s",
+            __FUNCTION__, GetID(), id.handle, error.AsCString());
     }
-    Status resume_result = wave->Resume(single_step);
-    if (resume_result.Fail())
-      return Status::FromErrorStringWithFormat(
-          "NativeProcessLinux::%s: failed to resume wave "
-          "for pid %" PRIu64 ", tid %" PRIu64 ", error = %s",
-          __FUNCTION__, GetID(), wave->GetWaveID().handle,
-          resume_result.AsCString());
 
     wave->SetResumedLane(wave_action.preferred_lane);
     // Even a single step advances the wave. Let LLDB discard old stop reasons
@@ -475,20 +492,19 @@ lldb::tid_t ProcessAMDGPU::ChooseCurrentThread() {
   return current_thread ? current_thread->GetID() : m_threads.front()->GetID();
 }
 
-// Choose which thread is the current thread and update the current thread ID to
-// match.
-void ProcessAMDGPU::UpdateCurrentThread() {
-  lldb::tid_t tid = ChooseCurrentThread();
-  SetCurrentThreadID(tid);
-  m_pending_notification_wave_id.reset();
-}
-
 size_t ProcessAMDGPU::UpdateThreads() {
   UpdateThreadListFromWaves();
-  if (m_threads.empty()) {
+  // If no wave reported a new stop, the remaining lanes may still be
+  // suspended at a breakpoint. Report the step on a separate thread so
+  // LLDB observes the exit without consuming those lanes' stop reasons.
+  if (m_threads.empty() ||
+      (m_stepping_wave_exited && !m_pending_notification_wave_id)) {
     m_threads.push_back(ThreadAMDGPU::CreateGPUShadowThread(*this));
+    SetCurrentThreadID(ThreadAMDGPU::AMDGPU_SHADOW_THREAD_ID);
+  } else {
+    SetCurrentThreadID(ChooseCurrentThread());
   }
-  UpdateCurrentThread();
+  m_pending_notification_wave_id.reset();
   return m_threads.size();
 }
 
@@ -739,23 +755,35 @@ ProcessManagerAMDGPU::Attach(
   return llvm::createStringError("Unimplemented function");
 }
 
-bool ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
+ProcessAMDGPU::EventAction
+ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
   amd_dbgapi_wave_id_t wave_id;
   auto status = amd_dbgapi_event_get_info(eventId, AMD_DBGAPI_EVENT_INFO_WAVE,
                                           sizeof(wave_id), &wave_id);
   if (status != AMD_DBGAPI_STATUS_SUCCESS) {
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "amd_dbgapi_event_get_info failed: %d",
               status);
-    return false;
+    return StopAllWaves{};
   }
-  m_waves_pending_stop.erase(wave_id);
+  m_stepping_waves.erase(wave_id);
+  auto pending = m_waves_pending_stop.extract(wave_id);
   amd_dbgapi_wave_stop_reasons_t stop_reason;
   status = amd_dbgapi_wave_get_info(wave_id, AMD_DBGAPI_WAVE_INFO_STOP_REASON,
                                     sizeof(stop_reason), &stop_reason);
   if (status != AMD_DBGAPI_STATUS_SUCCESS) {
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "amd_dbgapi_wave_get_info failed: %d",
               status);
-    return false;
+    return StopAllWaves{};
+  }
+
+  // A late reply with no reason of its own belongs to the old all-stop.
+  // A breakpoint, exception or a new all-stop still needs the wave stopped.
+  if (pending && !m_stopping_all_waves && IsRunning() &&
+      stop_reason == AMD_DBGAPI_WAVE_STOP_REASON_NONE) {
+    if (pending.mapped() == AfterStop::Continue ||
+        pending.mapped() == AfterStop::Step)
+      return DeferredResume{wave_id, pending.mapped() == AfterStop::Step};
+    return {};
   }
 
   if ((stop_reason & AMD_DBGAPI_WAVE_STOP_REASON_BREAKPOINT) != 0) {
@@ -808,7 +836,7 @@ bool ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
   if (status != AMD_DBGAPI_STATUS_SUCCESS) {
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "amd_dbgapi_wave_get_info failed: %d",
               status);
-    return false;
+    return StopAllWaves{};
   }
 
   WaveAMDGPU &wave = GetOrCreateWave(wave_id);
@@ -824,14 +852,14 @@ bool ProcessAMDGPU::handleWaveStop(amd_dbgapi_event_id_t eventId) {
   if (stop_reason != AMD_DBGAPI_WAVE_STOP_REASON_NONE ||
       !m_pending_notification_wave_id)
     m_pending_notification_wave_id = wave_id;
-  return true;
+  return StopAllWaves{};
 }
 
-bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
-                                     amd_dbgapi_event_kind_t eventKind) {
+ProcessAMDGPU::EventAction
+ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
+                                amd_dbgapi_event_kind_t eventKind) {
   LLDB_LOGF(GetLog(GDBRLog::Plugin), "handleDebugEvent(%" PRIu64 ", %s)",
             eventId.handle, AmdDbgApiEventKindToString(eventKind));
-  bool result = false;
 
   // Handle event kinds
   switch (eventKind) {
@@ -843,24 +871,27 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Breakpoint resume event received");
     break;
 
-  case AMD_DBGAPI_EVENT_KIND_WAVE_STOP: {
+  case AMD_DBGAPI_EVENT_KIND_WAVE_STOP:
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Wave stop event received");
-
-    // Handle wave stop
-    result = handleWaveStop(eventId);
-    m_gpu_state = State::GPUStopped;
-    break;
-  }
+    return handleWaveStop(eventId);
 
   case AMD_DBGAPI_EVENT_KIND_WAVE_COMMAND_TERMINATED: {
     amd_dbgapi_wave_id_t wave_id;
     amd_dbgapi_status_t status = amd_dbgapi_event_get_info(
         eventId, AMD_DBGAPI_EVENT_INFO_WAVE, sizeof(wave_id), &wave_id);
-    if (status == AMD_DBGAPI_STATUS_SUCCESS)
-      m_waves_pending_stop.erase(wave_id);
-    else
+    if (status != AMD_DBGAPI_STATUS_SUCCESS) {
       LLDB_LOGF(GetLog(GDBRLog::Plugin), "amd_dbgapi_event_get_info failed: %d",
                 status);
+      break;
+    }
+    // Stepping off the end of a wave produces no WAVE_STOP. Complete the
+    // step even when the wave exited before a deferred step could start.
+    auto pending = m_waves_pending_stop.extract(wave_id);
+    if (m_stepping_waves.erase(wave_id) ||
+        (pending && pending.mapped() == AfterStop::Step)) {
+      m_stepping_wave_exited = true;
+      return StopAllWaves{};
+    }
     break;
   }
 
@@ -906,8 +937,7 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
 
   case AMD_DBGAPI_EVENT_KIND_CODE_OBJECT_LIST_UPDATED: {
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Code object event received");
-    if (!UpdateCodeObjectList())
-      return result;
+    UpdateCodeObjectList();
     break;
   }
 
@@ -915,8 +945,7 @@ bool ProcessAMDGPU::handleDebugEvent(amd_dbgapi_event_id_t eventId,
     LLDB_LOGF(GetLog(GDBRLog::Plugin), "Unknown event kind: %d", eventKind);
     break;
   }
-
-  return result;
+  return {};
 }
 
 bool ProcessAMDGPU::UpdateCodeObjectList() {
@@ -1167,7 +1196,7 @@ llvm::Expected<bool> ProcessAMDGPU::AdvanceStopAllWaves() {
     status = amd_dbgapi_wave_stop(wave_id);
     if (status == AMD_DBGAPI_STATUS_SUCCESS) {
       // Track the request until WAVE_STOP or WAVE_COMMAND_TERMINATED arrives.
-      m_waves_pending_stop.insert(wave_id);
+      m_waves_pending_stop.emplace(wave_id, AfterStop::StayStopped);
       continue;
     }
     if (status == AMD_DBGAPI_STATUS_ERROR_INVALID_WAVE_ID) {

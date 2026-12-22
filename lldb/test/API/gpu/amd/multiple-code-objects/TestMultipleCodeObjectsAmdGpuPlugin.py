@@ -2,42 +2,14 @@
 Tests for live AMDGPU processes with multiple code objects.
 """
 
-import lldb
-import lldbsuite.test.lldbutil as lldbutil
-from amdgpu_testcase import *
-from lldbsuite.test.lldbtest import *
+from amdgpu_testcase import AmdGpuTestCaseBase
 
 
 class MultipleCodeObjectsAmdGpuTestCase(AmdGpuTestCaseBase):
     def run_to_gpu_trap(self):
         self.build()
-
-        target = self.createTestTarget()
-        process = target.LaunchSimple(None, None, self.get_process_working_directory())
-        self.assertTrue(process.IsValid(), PROCESS_IS_VALID)
-        self.assertTrue(self.gpu_target.IsValid(), "GPU target should be valid")
-        self.assertTrue(self.gpu_process.IsValid(), "GPU process should be valid")
-
-        self.setAsync(True)
-        listener = self.dbg.GetListener()
-
-        self.select_gpu()
-        error = self.gpu_process.Continue()
-        self.assertSuccess(error, "continue GPU process")
-        lldbutil.expect_state_changes(
-            self, listener, self.gpu_process, [lldb.eStateRunning]
-        )
-
-        self.select_cpu()
-        error = self.cpu_process.Continue()
-        self.assertSuccess(error, "continue CPU process")
-        lldbutil.expect_state_changes(
-            self, listener, self.cpu_process, [lldb.eStateRunning]
-        )
-
-        lldbutil.expect_state_changes(
-            self, listener, self.gpu_process, [lldb.eStateStopped]
-        )
+        self.launch_to_gpu_target()
+        self.continue_to_gpu_stop()
 
     def get_frame_names(self, frame):
         names = []
