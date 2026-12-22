@@ -37,6 +37,21 @@ class StepOutInactiveLaneAmdGpuTestCase(AmdGpuTestCaseBase):
         self.check_stop(lane, "// SECOND BRANCH")
         self.assertTrue(lane.IsActive())
 
+    def test_user_breakpoints_at_return_address(self):
+        inactive = self.select_lane("// ODD LANE BREAKPOINT")
+        active = next(t for t in self.gpu_process if t.GetLaneID() == 1)
+        return_pc = inactive.GetFrameAtIndex(1).GetPC()
+        inactive_bp = self.gpu_target.BreakpointCreateByAddress(return_pc)
+        inactive_bp.SetThreadID(inactive.GetThreadID())
+        active_bp = self.gpu_target.BreakpointCreateByAddress(return_pc)
+        active_bp.SetThreadID(active.GetThreadID())
+
+        self.runCmd("finish")
+        self.check_stop(inactive, "// ODD LANE CALL")
+        for bp, count in [(inactive_bp, 0), (active_bp, 1)]:
+            self.assertEqual(bp.GetHitCount(), count)
+            self.assertEqual(bp.GetLocationAtIndex(0).GetHitCount(), count)
+
     def test_step_over_calls_in_other_lane(self):
         lane = self.select_lane("// EVEN LANE")
         for marker in ["// SECOND BRANCH", "// EVEN AGAIN", "// STORE"]:

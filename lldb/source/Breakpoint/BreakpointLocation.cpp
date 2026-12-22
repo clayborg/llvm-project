@@ -390,6 +390,11 @@ bool BreakpointLocation::ValidForThisThread(Thread &thread) {
 
 BreakpointLocationSP
 BreakpointLocation::WasHit(StoppointCallbackContext *context) {
+  // Another location at this site may have matched the stopping thread.
+  if (ThreadSP thread_sp = context->exe_ctx_ref.GetThreadSP();
+      thread_sp && !ValidForThisThread(*thread_sp))
+    return {};
+
   // Only the BreakpointResolverScripted provides WasHit.
   BreakpointResolverSP resolver_sp = GetBreakpoint().GetResolver();
   BreakpointResolverScripted *scripted =
@@ -417,11 +422,6 @@ BreakpointLocation::WasHit(StoppointCallbackContext *context) {
   }
   return return_loc_sp;
 }
-
-// RETURNS - true if we should stop at this breakpoint, false if we
-// should continue.  Note, we don't check the thread spec for the breakpoint
-// here, since if the breakpoint is not for this thread, then the event won't
-// even get reported, so the check is redundant.
 
 bool BreakpointLocation::ShouldStop(StoppointCallbackContext *context,
                                     lldb::BreakpointLocationSP &facade_loc_sp) {
