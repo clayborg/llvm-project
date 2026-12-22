@@ -1,5 +1,4 @@
 add_lldb_library(lldbPluginPlatformAMDGPU PLUGIN
-  CommandObjectProcessQueue.cpp
   PlatformAMDGPU.cpp
 
    LINK_LIBS

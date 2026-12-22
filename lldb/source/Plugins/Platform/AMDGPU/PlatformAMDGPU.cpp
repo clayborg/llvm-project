@@ -41,7 +41,7 @@ void PlatformAMDGPU::Initialize() {
     PluginManager::RegisterPlugin(
         PlatformAMDGPU::GetPluginNameStatic(false),
         PlatformAMDGPU::GetPluginDescriptionStatic(false),
-        PlatformAMDGPU::CreateInstance, PlatformAMDGPU::DebuggerInitialize);
+        PlatformAMDGPU::CreateInstance, nullptr);
   }
 }
 

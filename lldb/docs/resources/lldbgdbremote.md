@@ -238,8 +238,6 @@ The reply is a JSON dictionary with three keys:
   the kernel, and an `args` dictionary with the arguments the kernel was
   launched with, such as the grid coordinates and the arguments that were
   passed to the top level kernel in the GPU.
-  A stub without symbols can also send the kernel's load address as an integer
-  `entry`; lldb then uses the function at that address as the `name`.
 * `summary-format`: a summary string that uses the information from an entry in
   `kernel_infos` to display a one line summary of that kernel.
 * `info-format`: a summary string used to display detailed information about an

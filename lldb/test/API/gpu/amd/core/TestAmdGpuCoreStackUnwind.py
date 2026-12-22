@@ -61,13 +61,12 @@ class TestAmdGpuCoreStackUnwind(AmdGpuCoreTestBase):
         )
 
     @skipIfRemote
-    def test_queues_and_kernels(self):
+    def test_kernels(self):
         """Report the dispatch even when the wave stopped in a callee."""
         self.load_core()
-        self.expect("process queue list", patterns=[r"(?m)^\* .* HSA "])
         self.expect(
             "process kernel list",
-            substrs=["stack_unwind_kernel", "grid = [32,1,1]", "workgroup = [32,1,1]"],
+            substrs=["grid = [32,1,1]", "workgroup = [32,1,1]"],
         )
 
     # -----------------------------------------------------------------

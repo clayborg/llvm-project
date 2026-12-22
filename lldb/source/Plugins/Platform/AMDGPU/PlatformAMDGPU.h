@@ -22,8 +22,6 @@ public:
 
   static void Terminate();
 
-  static void DebuggerInitialize(Debugger &debugger);
-
   // lldb_private::PluginInterface functions
   static lldb::PlatformSP CreateInstance(bool force, const ArchSpec *arch);
 

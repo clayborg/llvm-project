@@ -696,18 +696,7 @@ llvm::Error ProcessAmdGpuCore::LoadModules() {
 }
 
 StructuredData::ObjectSP ProcessAmdGpuCore::GetKernelInfos() {
-  auto info = amdgpu::GetKernelInfos(m_gpu_pid);
-  // A core thread represents a wave. Only the selected wave needs a mapping.
-  if (ThreadSP thread = GetThreadList().GetSelectedThread()) {
-    auto wave = static_cast<ThreadAMDGPU *>(thread.get())->GetWaveId();
-    amd_dbgapi_queue_id_t queue;
-    if (wave && amd_dbgapi_wave_get_info(*wave, AMD_DBGAPI_WAVE_INFO_QUEUE,
-                                         sizeof(queue),
-                                         &queue) == AMD_DBGAPI_STATUS_SUCCESS)
-      info["amd_wave_queues"] =
-          llvm::json::Object{{std::to_string(wave->handle), queue.handle}};
-  }
-  llvm::json::Value value(std::move(info));
+  llvm::json::Value value(amdgpu::GetKernelInfos(m_gpu_pid));
   return StructuredData::ParseJSON(llvm::formatv("{0}", value).str());
 }
 
