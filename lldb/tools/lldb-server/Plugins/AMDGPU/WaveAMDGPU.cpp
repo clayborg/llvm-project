@@ -117,6 +117,12 @@ void WaveAMDGPU::SetDbgApiInfo(const DbgApiWaveInfo &wave_info) {
 }
 
 void WaveAMDGPU::UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason) {
+  // ROCdbgapi lets the debugger inspect the wave before delivering the fault
+  // to the runtime. Resuming with AMD_DBGAPI_EXCEPTION_NONE discards it.
+  m_pending_exception = AMD_DBGAPI_EXCEPTION_NONE;
+  if (stop_reason & AMD_DBGAPI_WAVE_STOP_REASON_MEMORY_VIOLATION)
+    m_pending_exception = AMD_DBGAPI_EXCEPTION_WAVE_MEMORY_VIOLATION;
+
   std::string description;
   lldb::StopReason reason =
       GetLldbStopReasonForDbgApiStopReason(stop_reason, &description);
@@ -124,14 +130,12 @@ void WaveAMDGPU::UpdateStopReason(amd_dbgapi_wave_stop_reasons_t stop_reason) {
 }
 
 Status WaveAMDGPU::Resume(bool single_step) {
-  // TODO: Handle forwarding or suppressing pending GPU exceptions on resume.
-  amd_dbgapi_exceptions_t exception = AMD_DBGAPI_EXCEPTION_NONE;
   llvm::Error err = RunAmdDbgApiCommand([&] {
     return amd_dbgapi_wave_resume(m_wave_id,
                                   single_step
                                       ? AMD_DBGAPI_RESUME_MODE_SINGLE_STEP
                                       : AMD_DBGAPI_RESUME_MODE_NORMAL,
-                                  exception);
+                                  m_pending_exception);
   });
   Status status = Status::FromError(std::move(err));
   if (status.Success())

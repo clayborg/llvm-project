@@ -55,10 +55,11 @@ class ExceptionAmdGpuTestCase(AmdGpuTestCaseBase):
         )
 
     def test_gpu_memory_violation(self):
-        """Test that a GPU memory violation reports the correct description."""
+        """Report the fault to LLDB, then deliver it to HIP on continue."""
         self.verify_exception_with_description(
             "memory_violation", "Memory access violation"
         )
+        self.continue_gpu_to_exit()
 
     def test_gpu_assert_trap(self):
         """Test that a GPU assert trap reports the correct description."""

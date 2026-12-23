@@ -105,7 +105,10 @@ public:
 
   Status Resume(bool single_step);
 
-  void ClearStopReason() { SetStopReason(lldb::eStopReasonNone); }
+  void ClearStopReason() {
+    SetStopReason(lldb::eStopReasonNone);
+    m_pending_exception = AMD_DBGAPI_EXCEPTION_NONE;
+  }
 
   uint64_t GetExecMask() const { return m_wave_info.exec_mask; }
   void SetExecMask(uint64_t exec_mask) { m_wave_info.exec_mask = exec_mask; }
@@ -127,6 +130,7 @@ private:
   // Whether the latest resume explicitly selected a lane.
   bool m_lane_specified = false;
   DbgApiWaveInfo m_wave_info;
+  amd_dbgapi_exceptions_t m_pending_exception = AMD_DBGAPI_EXCEPTION_NONE;
   ThreadStopInfo m_stop_info;
   std::string m_stop_description;
 };
