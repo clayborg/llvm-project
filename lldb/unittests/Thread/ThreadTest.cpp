@@ -353,6 +353,28 @@ TEST_F(ThreadTest, ThreadListFindThreadByIDDuplicateIDs) {
   EXPECT_EQ(list.FindThreadByID(7, false), first);
 }
 
+TEST_F(ThreadTest, ThreadListFindThreadByIDLargeValues) {
+  ThreadListTestProcess test;
+  ASSERT_TRUE(test.process_sp);
+  ThreadList list(*test.process_sp);
+
+  // Thread IDs come from the debug stub, the OS plugin or the core file, so
+  // they can be any 64-bit value, including the largest ones.
+  const lldb::tid_t max_tid = std::numeric_limits<lldb::tid_t>::max();
+  ThreadSP max_thread = test.MakeThread(max_tid);
+  ThreadSP max_minus_one_thread = test.MakeThread(max_tid - 1);
+  ThreadSP small_thread = test.MakeThread(1);
+  list.AddThread(max_thread);
+  list.AddThread(max_minus_one_thread);
+  list.AddThread(small_thread);
+  EXPECT_EQ(list.FindThreadByID(1, false), small_thread);
+  EXPECT_EQ(list.FindThreadByID(max_tid, false), max_thread);
+  EXPECT_EQ(list.FindThreadByID(max_tid - 1, false), max_minus_one_thread);
+  EXPECT_EQ(list.RemoveThreadByID(max_tid, false), max_thread);
+  EXPECT_EQ(list.FindThreadByID(max_tid, false), nullptr);
+  EXPECT_EQ(list.FindThreadByID(1, false), small_thread);
+}
+
 namespace {
 /// A thread backed by another thread, as the threads of an OS plugin are.
 class DummyBackedThread : public DummyThread {

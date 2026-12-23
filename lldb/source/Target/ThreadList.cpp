@@ -123,18 +123,35 @@ void ThreadList::InsertThread(const ThreadSP &thread_sp, uint32_t idx) {
   m_tid_to_index.clear();
 }
 
+/// Whether \a tid can be a key of m_tid_to_index. This DenseMap reserves two
+/// key values, so threads with those IDs are found with a linear scan.
+static bool CanIndexThreadID(lldb::tid_t tid) {
+  using KeyInfo = llvm::DenseMapInfo<lldb::tid_t>;
+  return tid != KeyInfo::getEmptyKey() && tid != KeyInfo::getTombstoneKey();
+}
+
 ThreadSP ThreadList::FindThreadByID(lldb::tid_t tid, bool can_update) {
   std::lock_guard<std::recursive_mutex> guard(GetMutex());
 
   if (can_update)
     m_process.UpdateThreadListIfNeeded();
 
+  if (!CanIndexThreadID(tid)) {
+    for (const ThreadSP &thread_sp : m_threads)
+      if (thread_sp->GetID() == tid)
+        return thread_sp;
+    return ThreadSP();
+  }
+
   if (m_tid_to_index.empty()) {
     const uint32_t num_threads = m_threads.size();
     m_tid_to_index.reserve(num_threads);
     // try_emplace keeps the first thread with a given ID.
-    for (uint32_t idx = 0; idx < num_threads; ++idx)
-      m_tid_to_index.try_emplace(m_threads[idx]->GetID(), idx);
+    for (uint32_t idx = 0; idx < num_threads; ++idx) {
+      const lldb::tid_t thread_id = m_threads[idx]->GetID();
+      if (CanIndexThreadID(thread_id))
+        m_tid_to_index.try_emplace(thread_id, idx);
+    }
   }
 
   auto pos = m_tid_to_index.find(tid);
