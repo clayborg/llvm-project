@@ -103,6 +103,9 @@ public:
 
   virtual lldb::UnwindPlanSP CreateDefaultUnwindPlan() = 0;
 
+  /// Does a return instruction also return inactive lanes to the caller?
+  virtual bool ReturnsAffectInactiveLanes() const { return false; }
+
   virtual bool RegisterIsVolatile(const RegisterInfo *reg_info) = 0;
 
   virtual bool RegisterIsSIMDScoped(const RegisterInfo *reg_info) {
