@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <sys/resource.h>
 
 constexpr int error_exit_code = -1;
 #define HIP_CHECK(condition)                                              \
@@ -68,8 +69,15 @@ int main(int argc, char *argv[]) {
   printf("Launching kernel: %s\n", scenario); // CPU BREAKPOINT - BEFORE LAUNCH
 
   if (strcmp(scenario, "memory_violation") == 0) {
+    // Disable core dumps so HIP returns the error to the caller instead of
+    // aborting in ROCr's VM fault handler.
+    const struct rlimit limit = {0, 0};
+    if (setrlimit(RLIMIT_CORE, &limit) != 0)
+      return 1;
+
     memory_violation_kernel<<<dim3(1), dim3(num_threads), 0,
                               hipStreamDefault>>>(d_buf, num_threads);
+    return hipDeviceSynchronize() == hipErrorIllegalAddress ? 0 : 1;
   } else if (strcmp(scenario, "assert_trap") == 0) {
     assert_trap_kernel<<<dim3(1), dim3(num_threads), 0,
                          hipStreamDefault>>>(d_buf, num_threads);
