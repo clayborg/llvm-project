@@ -8,6 +8,8 @@
 
 #include "ObjectFileELF.h"
 
+#include "ELFCoreFileBuilder.h"
+
 #include <algorithm>
 #include <cassert>
 #include <optional>
@@ -402,9 +404,9 @@ const uint32_t ObjectFileELF::g_core_uuid_magic(0xE210C);
 
 // Static methods.
 void ObjectFileELF::Initialize() {
-  PluginManager::RegisterPlugin(GetPluginNameStatic(),
-                                GetPluginDescriptionStatic(), CreateInstance,
-                                CreateMemoryInstance, GetModuleSpecifications);
+  PluginManager::RegisterPlugin(
+      GetPluginNameStatic(), GetPluginDescriptionStatic(), CreateInstance,
+      CreateMemoryInstance, GetModuleSpecifications, SaveCore);
 }
 
 void ObjectFileELF::Terminate() {
@@ -498,6 +500,41 @@ ObjectFile *ObjectFileELF::CreateMemoryInstance(
     return objfile_up.release();
 
   return nullptr;
+}
+
+bool ObjectFileELF::SaveCore(const lldb::ProcessSP &process_sp,
+                             lldb_private::SaveCoreOptions &options,
+                             lldb_private::Status &error) {
+  // Keep the existing default format until ELF is explicitly requested.
+  if (!options.GetPluginName())
+    return false;
+
+  const ArchSpec &arch = process_sp->GetTarget().GetArchitecture();
+  const auto *layout = ELFCoreArchitecture::Find(arch);
+  if (!layout) {
+    error = Status::FromErrorStringWithFormatv(
+        "Saving ELF core files is unsupported for '{0}'. "
+        "Try 'process save-core --plugin-name=minidump'.",
+        arch.GetTriple().str());
+    return true;
+  }
+
+  // Do not silently turn a restricted request into a full memory dump.
+  if ((options.GetStyle() != eSaveCoreUnspecified &&
+       options.GetStyle() != eSaveCoreFull) ||
+      options.HasSpecifiedThreads() ||
+      !options.GetCoreFileMemoryRanges().IsEmpty()) {
+    error = Status::FromErrorString(
+        "ELF core files require a full save without thread or memory filters");
+    return true;
+  }
+
+  options.SetStyle(eSaveCoreFull);
+  error = ELFCoreFileBuilder(options, *layout).Save();
+  // Once we have selected ELF, propagate any error to the caller.
+  if (error.Fail())
+    LLDB_LOG(GetLog(LLDBLog::Object), "Saving ELF core failed: {0}", error);
+  return true;
 }
 
 bool ObjectFileELF::MagicBytesMatch(DataBufferSP &data_sp,

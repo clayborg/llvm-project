@@ -38,6 +38,22 @@ class LinuxCoreTestCase(TestBase):
         """Test that lldb can read the process information from an aarch64 linux core file."""
         self.do_test("linux-aarch64", self._aarch64_pid, self._aarch64_regions, "a.out")
 
+    @skipIfLLVMTargetMissing("AArch64")
+    def test_save_unsupported_elf(self):
+        """An explicit ELF request explains how to use the default fallback."""
+        self.runCmd("target create --core linux-aarch64.core")
+        path = self.getBuildArtifact("unsupported-elf.core")
+        self.expect(
+            f"process save-core --plugin-name=elf {path}",
+            error=True,
+            substrs=["unsupported", "aarch64", "--plugin-name=minidump"],
+        )
+        self.assertFalse(os.path.exists(path))
+        path = self.getBuildArtifact("default.dmp")
+        self.runCmd(f"process save-core {path}")
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(4), b"MDMP")
+
     @skipIfLLVMTargetMissing("X86")
     def test_i386(self):
         """Test that lldb can read the process information from an i386 linux core file."""

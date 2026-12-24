@@ -15,6 +15,7 @@
 #include "lldb/Host/FileSystem.h"
 #include "lldb/Host/HostInfo.h"
 #include "lldb/Symbol/ObjectFile.h"
+#include "lldb/Utility/DataExtractor.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Object/OffloadBundle.h"
@@ -101,6 +102,21 @@ class ObjectContainerClangOffloadBundleTest : public ::testing::Test {
 };
 
 } // namespace
+
+TEST_F(ObjectContainerClangOffloadBundleTest, IgnoresELFCore) {
+  auto core = TestFile::fromYaml(R"(
+--- !ELF
+FileHeader:
+  Class: ELFCLASS64
+  Data: ELFDATA2LSB
+  Type: ET_CORE
+  Machine: EM_X86_64
+...
+)");
+  ASSERT_THAT_EXPECTED(core, llvm::Succeeded());
+  DataExtractor data(core->moduleSpec().GetData(), eByteOrderLittle, 8);
+  EXPECT_FALSE(ObjectContainerClangOffloadBundle::MagicBytesMatch(data));
+}
 
 TEST_F(ObjectContainerClangOffloadBundleTest, LoadsCompressedDeviceImage) {
   if (!llvm::compression::zlib::isAvailable())

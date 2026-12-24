@@ -122,7 +122,7 @@ private:
   struct NT_FILE_Entry {
     lldb::addr_t start;
     lldb::addr_t end;
-    lldb::addr_t file_ofs;
+    lldb::addr_t file_ofs; // In bytes, independent of the NT_FILE page size.
     std::string path;
   };
 

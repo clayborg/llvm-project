@@ -87,6 +87,12 @@ public:
   static bool MagicBytesMatch(lldb::DataBufferSP &data_sp, lldb::addr_t offset,
                               lldb::addr_t length);
 
+  /// Handle explicit ELF requests, including reporting unsupported options.
+  /// Return false to leave the default format to other plug-ins.
+  static bool SaveCore(const lldb::ProcessSP &process_sp,
+                       lldb_private::SaveCoreOptions &options,
+                       lldb_private::Status &error);
+
   // PluginInterface protocol
   llvm::StringRef GetPluginName() override { return GetPluginNameStatic(); }
 

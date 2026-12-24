@@ -1,4 +1,6 @@
 add_lldb_library(lldbPluginObjectFileELF PLUGIN
+  ELFCoreArchitecture.cpp
+  ELFCoreFileBuilder.cpp
   ELFHeader.cpp
   ObjectFileELF.cpp
 
@@ -11,4 +13,6 @@ add_lldb_library(lldbPluginObjectFileELF PLUGIN
     lldbHost
     lldbSymbol
     lldbTarget
+    lldbUtility
+    lldbPluginProcessUtility
   )

@@ -1,126 +1,39 @@
-//===-- ThreadElfCoreTest.cpp ------------------------------------*- C++
-//-*-===//
+//===-- ThreadElfCoreTest.cpp ---------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
-#include "Plugins/Process/elf-core/ThreadElfCore.h"
-#include "Plugins/Platform/Linux/PlatformLinux.h"
-#include "TestingSupport/TestUtilities.h"
-#include "lldb/Core/Debugger.h"
+#include "Plugins/Process/Utility/ELFLinuxCoreNotes.h"
 #include "lldb/Host/FileSystem.h"
+#include "lldb/Host/Host.h"
 #include "lldb/Host/HostInfo.h"
-#include "lldb/Target/Process.h"
-#include "lldb/Target/Target.h"
-#include "lldb/Target/Thread.h"
-#include "lldb/Utility/Listener.h"
-#include "llvm/TargetParser/Triple.h"
+#include "lldb/Utility/ProcessInfo.h"
 #include "gtest/gtest.h"
 
-#include <memory>
-#include <mutex>
 #include <sys/resource.h>
 #include <unistd.h>
-
-#ifndef HAVE_GETTID
-#include <sys/syscall.h>
-pid_t gettid() { return ((pid_t)syscall(SYS_gettid)); }
-#endif
 
 using namespace lldb_private;
 
 namespace {
-
 struct ElfCoreTest : public testing::Test {
-  static void SetUpTestCase() {
+  static void SetUpTestSuite() {
     FileSystem::Initialize();
     HostInfo::Initialize();
-    platform_linux::PlatformLinux::Initialize();
-    std::call_once(TestUtilities::g_debugger_initialize_flag,
-                   []() { Debugger::Initialize(nullptr); });
   }
-  static void TearDownTestCase() {
-    platform_linux::PlatformLinux::Terminate();
+  static void TearDownTestSuite() {
     HostInfo::Terminate();
     FileSystem::Terminate();
   }
 };
-
-struct DummyProcess : public Process {
-  DummyProcess(lldb::TargetSP target_sp, lldb::ListenerSP listener_sp)
-      : Process(target_sp, listener_sp) {
-    SetID(getpid());
-  }
-
-  bool CanDebug(lldb::TargetSP target, bool plugin_specified_by_name) override {
-    return true;
-  }
-  Status DoDestroy() override { return {}; }
-  void RefreshStateAfterStop() override {}
-  size_t DoReadMemory(const ProcessAddress &process_addr, void *buf,
-                      size_t size, Status &error) override {
-    return 0;
-  }
-  bool DoUpdateThreadList(ThreadList &old_thread_list,
-                          ThreadList &new_thread_list) override {
-    return false;
-  }
-  llvm::StringRef GetPluginName() override { return "Dummy"; }
-};
-
-struct DummyThread : public Thread {
-  using Thread::Thread;
-
-  ~DummyThread() override { DestroyThread(); }
-
-  void RefreshStateAfterStop() override {}
-
-  lldb::RegisterContextSP GetRegisterContext() override { return nullptr; }
-
-  lldb::RegisterContextSP
-  CreateRegisterContextForFrame(StackFrame *frame) override {
-    return nullptr;
-  }
-
-  bool CalculateStopInfo() override { return false; }
-};
-
-lldb::TargetSP CreateTarget(lldb::DebuggerSP &debugger_sp, ArchSpec &arch) {
-  lldb::PlatformSP platform_sp;
-  lldb::TargetSP target_sp;
-  debugger_sp->GetTargetList().CreateTarget(
-      *debugger_sp, "", arch, eLoadDependentsNo, platform_sp, target_sp);
-  return target_sp;
-}
-
-lldb::ThreadSP CreateThread(lldb::ProcessSP &process_sp) {
-  lldb::ThreadSP thread_sp =
-      std::make_shared<DummyThread>(*process_sp.get(), gettid());
-  if (thread_sp == nullptr) {
-    return nullptr;
-  }
-  process_sp->GetThreadList().AddThread(thread_sp);
-
-  return thread_sp;
-}
-
 } // namespace
 
 TEST_F(ElfCoreTest, PopulatePrpsInfoTest) {
-  ArchSpec arch{HostInfo::GetTargetTriple()};
-  lldb::DebuggerSP debugger_sp = Debugger::CreateInstance();
-  ASSERT_TRUE(debugger_sp);
-
-  lldb::TargetSP target_sp = CreateTarget(debugger_sp, arch);
-  ASSERT_TRUE(target_sp);
-
-  lldb::ListenerSP listener_sp(Listener::MakeListener("dummy"));
-  lldb::ProcessSP process_sp =
-      std::make_shared<DummyProcess>(target_sp, listener_sp);
-  ASSERT_TRUE(process_sp);
-  auto prpsinfo_opt = ELFLinuxPrPsInfo::Populate(process_sp);
+  ProcessInstanceInfo info;
+  ASSERT_TRUE(Host::GetProcessInfo(getpid(), info));
+  auto prpsinfo_opt = ELFLinuxPrPsInfo::Populate(info, lldb::eStateRunning);
   ASSERT_TRUE(prpsinfo_opt.has_value());
   ASSERT_EQ(prpsinfo_opt->pr_pid, getpid());
   ASSERT_EQ(prpsinfo_opt->pr_state, 0);
@@ -138,11 +51,13 @@ TEST_F(ElfCoreTest, PopulatePrpsInfoTest) {
   ASSERT_EQ(prpsinfo_opt->pr_pgrp, getpgrp());
   ASSERT_EQ(prpsinfo_opt->pr_sid, getsid(getpid()));
   ASSERT_EQ(std::string{prpsinfo_opt->pr_fname}, "ProcessElfCoreT");
-  ASSERT_TRUE(std::string{prpsinfo_opt->pr_psargs}.empty());
-  lldb_private::ProcessInstanceInfo info;
-  ASSERT_TRUE(process_sp->GetProcessInfo(info));
-  const char *args[] = {"a.out", "--foo=bar", "--baz=boo", nullptr};
-  info.SetArguments(args, true);
+  ASSERT_TRUE(llvm::StringRef(prpsinfo_opt->pr_psargs)
+                  .starts_with(info.GetArg0().take_front(
+                      sizeof(prpsinfo_opt->pr_psargs) - 1)));
+  info.SetArg0("a.out");
+  const char *args[] = {"--foo=bar", "--baz=boo", nullptr};
+  info.SetArguments(args, false);
+  info.GetExecutableFile().SetFile("a.out", FileSpec::Style::native);
   prpsinfo_opt =
       ELFLinuxPrPsInfo::Populate(info, lldb::StateType::eStateStopped);
   ASSERT_TRUE(prpsinfo_opt.has_value());
@@ -154,30 +69,52 @@ TEST_F(ElfCoreTest, PopulatePrpsInfoTest) {
   ASSERT_EQ(std::string{prpsinfo_opt->pr_psargs}, "a.out --foo=bar --baz=boo");
 }
 
+TEST_F(ElfCoreTest, PrPsInfoRealIDs) {
+  // A remote stub may provide only the real IDs or only the effective IDs.
+  ProcessInstanceInfo info;
+  info.SetUserID(123);
+  info.SetGroupID(456);
+  auto note = ELFLinuxPrPsInfo::Populate(info, lldb::eStateStopped);
+  ASSERT_TRUE(note);
+  EXPECT_EQ(note->pr_uid, 123u);
+  EXPECT_EQ(note->pr_gid, 456u);
+
+  ProcessInstanceInfo effective_only;
+  effective_only.SetEffectiveUserID(123);
+  effective_only.SetEffectiveGroupID(456);
+  note = ELFLinuxPrPsInfo::Populate(effective_only, lldb::eStateStopped);
+  ASSERT_TRUE(note);
+  EXPECT_EQ(note->pr_uid, 0u);
+  EXPECT_EQ(note->pr_gid, 0u);
+}
+
+TEST_F(ElfCoreTest, PrPsInfoCommandLine) {
+  ProcessInstanceInfo info;
+  auto note = ELFLinuxPrPsInfo::Populate(info, lldb::eStateStopped);
+  ASSERT_TRUE(note);
+  EXPECT_STREQ(note->pr_psargs, "");
+
+  info.SetArg0(std::string(100, 'x'));
+  note = ELFLinuxPrPsInfo::Populate(info, lldb::eStateStopped);
+  ASSERT_TRUE(note);
+  EXPECT_EQ(note->pr_psargs[sizeof(note->pr_psargs) - 1], '\0');
+  EXPECT_EQ(llvm::StringRef(note->pr_psargs), std::string(79, 'x'));
+}
+
 TEST_F(ElfCoreTest, PopulatePrStatusTest) {
-  ArchSpec arch{HostInfo::GetTargetTriple()};
-  lldb::DebuggerSP debugger_sp = Debugger::CreateInstance();
-  ASSERT_TRUE(debugger_sp);
-
-  lldb::TargetSP target_sp = CreateTarget(debugger_sp, arch);
-  ASSERT_TRUE(target_sp);
-
-  lldb::ListenerSP listener_sp(Listener::MakeListener("dummy"));
-  lldb::ProcessSP process_sp =
-      std::make_shared<DummyProcess>(target_sp, listener_sp);
-  ASSERT_TRUE(process_sp);
-  lldb::ThreadSP thread_sp = CreateThread(process_sp);
-  ASSERT_TRUE(thread_sp);
-  auto prstatus_opt = ELFLinuxPrStatus::Populate(thread_sp);
-  ASSERT_TRUE(prstatus_opt.has_value());
-  ASSERT_EQ(prstatus_opt->si_signo, 0);
-  ASSERT_EQ(prstatus_opt->si_code, 0);
-  ASSERT_EQ(prstatus_opt->si_errno, 0);
-  ASSERT_EQ(prstatus_opt->pr_cursig, 0);
-  ASSERT_EQ(prstatus_opt->pr_sigpend, 0UL);
-  ASSERT_EQ(prstatus_opt->pr_sighold, 0UL);
-  ASSERT_EQ(prstatus_opt->pr_pid, static_cast<uint32_t>(gettid()));
-  ASSERT_EQ(prstatus_opt->pr_ppid, static_cast<uint32_t>(getppid()));
-  ASSERT_EQ(prstatus_opt->pr_pgrp, static_cast<uint32_t>(getpgrp()));
-  ASSERT_EQ(prstatus_opt->pr_sid, static_cast<uint32_t>(getsid(gettid())));
+  ProcessInstanceInfo info;
+  info.SetParentProcessID(10);
+  info.SetProcessGroupID(20);
+  info.SetProcessSessionID(30);
+  auto status = ELFLinuxPrStatus::Populate(info, /*tid=*/42, /*signo=*/5);
+  EXPECT_EQ(status.si_signo, 5);
+  EXPECT_EQ(status.si_code, 0);
+  EXPECT_EQ(status.si_errno, 0);
+  EXPECT_EQ(status.pr_cursig, 5);
+  EXPECT_EQ(status.pr_sigpend, 0UL);
+  EXPECT_EQ(status.pr_sighold, 0UL);
+  EXPECT_EQ(status.pr_pid, 42u);
+  EXPECT_EQ(status.pr_ppid, 10u);
+  EXPECT_EQ(status.pr_pgrp, 20u);
+  EXPECT_EQ(status.pr_sid, 30u);
 }
